@@ -85,7 +85,11 @@ fn stale_profile_disappears_and_requires_readoption_and_reallow() {
     k.manage_adopt("page", "suggested", &access::digest(P2.as_bytes()), "mine")
         .unwrap();
     grant(&mut k, "t4");
-    assert!(k.start("local/c", "old", "mine", "{}", "hi").is_err());
+    let reason = match k.start("local/c", "old", "mine", "{}", "hi") {
+        Err(KernelError::Refused(rs)) => rs[0].reason.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(reason, "changed since the participant allowed it");
     k.manage_allow("page", "local/c", "mine").unwrap();
     grant(&mut k, "t5");
     assert!(k.check_named("local/c", "mine", "{}").is_empty());
