@@ -200,3 +200,15 @@ fn adv_s165_openai_dotdot_rule_is_refused() {
     ]);
     assert_eq!(fields(&k.check_named("page", "p", "{}")), ["allow"]);
 }
+
+#[test]
+fn regress_s169_openai_path_rule_refusal_names_the_rule() {
+    let mut k = kernel(&[
+        ("access/page", r#"["p"]"#),
+        ("profile/p", r#"{"backend":"openai","model":"gpt-5","allow":["Read(/etc/*)"],"deny":["Edit(/x/**)","Write(/y)"]}"#),
+    ]);
+    let rs = k.check_named("page", "p", "{}");
+    assert_eq!(fields(&rs), ["allow", "deny"], "{rs:?}");
+    assert!(rs[0].reason.contains("Read(/etc/*)"), "{rs:?}");
+    assert!(rs[1].reason.contains("Edit(/x/**)") && rs[1].reason.contains("Write(/y)"), "{rs:?}");
+}
