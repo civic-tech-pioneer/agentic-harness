@@ -74,6 +74,7 @@ pub struct StoredProfile {
     pub bytes: u32,
     pub offer: Option<String>,
     pub stale: bool,
+    pub gone: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Allowed {
@@ -648,6 +649,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 bytes: p.bytes,
                 offer: p.offer.map(|o| o.name),
                 stale: p.stale,
+                gone: p.gone,
             })
             .collect())
     }

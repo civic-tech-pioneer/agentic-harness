@@ -69,8 +69,14 @@ in the same commit):
   questions and answers, and reach text), `kernel/src/access.rs` (pinned
   entries and profile index), `kernel/src/offers.rs` (collect, adoption and
   stale marks), and `kernel/src/withdraw.rs` (grant removal and timer);
-  planned: `manager/` (the profile manager view of the kernel's page,
-  built into `ui/manager/`; 18.1)
+  built (S170): `manager/` (the profile manager view of the kernel's page,
+  built into `ui/manager/` by the console's toolchain, `console/vite.manager.config.ts`; 18.1);
+  the wrapper exports `manage` and routes an access stream's items and end to
+  9.10's answers (`kernel/wasm/src/map.rs`). Until watane F-P2 merges (15), world
+  `agent` links against host 19 as vendored, with no `caller.connection`, so every
+  `manage` call is `not-owner`; the cargo feature `agent-access` builds world `agent-f`
+  of `kernel/wasm/wit-pending/` (host 19 plus 2.1's `agent-access` and
+  `caller.connection`, and the `offers` collect), which becomes `agent` when F-P2 merges
 - planned: `kernel/src/broker.rs` (9.6, session allows) and
   `kernel/src/delegation.rs` (9.7: delegates, limits, counters)
 - built (S40): `kernel/src/openai/` (9.5: `wire.rs` the wire history,
@@ -390,7 +396,7 @@ record offered-profile { name: string, description: string, profile: string }   
 
 interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
   use sessions.{error};
-  record stored-profile { name: string, digest: string, rev: u32, bytes: u32, offer: option<string>, stale: bool }   // metadata; the text is `profile`
+  record stored-profile { name: string, digest: string, rev: u32, bytes: u32, offer: option<string>, stale: bool, gone: bool }   // metadata; the text is `profile`; `gone`: the index's mark (9.10 "What a collect shows"; #155, S170)
   enum standing { current, changed, stale }          // the entry pins the stored version (digest and rev); does not; the profile's offer changed
   record allowed { profile: string, digest: string, standing: standing }
   record client-info { identity: string, allowed: list<allowed>, asking: list<string> }   // `page` first
@@ -407,7 +413,7 @@ interface manage {                                   // the kernel's page, on th
   withdraw: func(client: string, profile: string) -> result<u32, error>;         // the turns not yet ended; the kernel ends them (9.10)
   offers: func(after: u32, max: u32) -> result<list<offer-info>, error>;         // collects; skips `after` kept offers; max at most 16
   offer-text: func(offer: string, digest: string) -> result<string, error>;      // one offered text
-  adopt: func(offer: string, digest: string, as: string) -> result<string, error>;   // asks the app (`store`); writes no access
+  adopt: func(offer: string, digest: string, %as: string) -> result<string, error>;   // asks the app (`store`); writes no access
 }
 ```
 
@@ -2991,7 +2997,7 @@ stage E).
 | An ask shows the tool call that will run | the ask carries the call's own id and input as the adapter read them (4.5, 9.6, 9.8); the host's items carry `tool_use_id` and `expires-at`, and no stdout line passes as a host item (4.5); the kernel reads host items strictly (9.8) | `kernel/src/adapters/`, `kernel/src/broker.rs`, watane `host/src/agent/claude/control.rs` |
 | A session allow can be taken back | the kernel holds it, `claude` never gets it as a rule (9.6) | `kernel/src/broker.rs` |
 | A session allow covers only what the participant saw | each tool's scope function (9.6): a later call is allowed only when its key, computed afresh from the input that will run, equals a stored (tool, key) exactly; a tool with no scope function (`Task`, `WebSearch`, `mcp__watane__<tool>` until that tool names its key) and an input with a key the function does not know get no key and always ask; file keys rely on the host resolving symlinks first (the kernel reads only the item's resolved `path`, under the record's `folder` from the first `system/init`'s `cwd`, never the input's path; no `folder` or no `path`, no key); a session allow is refused unless its key renders to the `reach` its ask was opened with (S36 r1) and an `mcp__watane__` key on `--strict-mcp-config` (15) | `kernel/src/broker.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`; watane `host/src/agent/claude/control.rs`, `run.rs` |
-| The console has no power a client lacks | its code calls only `sessions` of 2.3, as the kernel's page identity (18.1); that identity holds no power over profiles or access: the profile manager in the same page reads and proposes only on a lease the participant opened in the app, bound to its page connection, and each change and each allowance takes effect only on the host's answer to a question about exactly it (9.10, "The manager's authority"), so a script in the page or a loopback client acting as it can raise questions, never answer one; its one first-run default, the built-in `scratch` profile for `page` while `access/page` is absent (9.1), grants less than any profile a participant makes (PLAN R-B4) | `wit/world.wit` (staged as `kernel/wasm/wit/world.wit`, 1), `mod.toml`, `kernel/src/lib.rs`, `kernel/src/manage.rs` (the lease check), `kernel/src/access.rs`, `kernel/src/offers.rs`, `kernel/wasm/src/lib.rs` (`caller.connection()`), `console/`, `manager/` (planned, 1), `ui/` |
+| The console has no power a client lacks | its code calls only `sessions` of 2.3, as the kernel's page identity (18.1); that identity holds no power over profiles or access: the profile manager in the same page reads and proposes only on a lease the participant opened in the app, bound to its page connection, and each change and each allowance takes effect only on the host's answer to a question about exactly it (9.10, "The manager's authority"), so a script in the page or a loopback client acting as it can raise questions, never answer one; its one first-run default, the built-in `scratch` profile for `page` while `access/page` is absent (9.1), grants less than any profile a participant makes (PLAN R-B4) | `wit/world.wit` (staged as `kernel/wasm/wit/world.wit`, 1), `mod.toml`, `kernel/src/lib.rs`, `kernel/src/manage.rs` (the lease check), `kernel/src/access.rs`, `kernel/src/offers.rs`, `kernel/wasm/src/lib.rs`, `kernel/wasm/src/component.rs` (`caller.connection()`, the `manage` export), `kernel/wasm/src/map.rs` (an access stream's items reach only 9.10's answers), `kernel/wasm/wit-pending/`, `kernel/src/call.rs` (the call's host passes the host's answers through), `console/`, `manager/`, `ui/` |
 | Only the participant gives a client a profile (S151) | one writer: `manage`, callable only by `page` on the participant's lease (9.10); a profile is stored, edited, restored, adopted or deleted only on the host's granted item of a `store` or `remove` question about that exact text, and an access entry only on a granted `allow` question whose words the app owns and which names the client and the installation as watane knows them, the profile and its reach (the host ends the question if that installation changes); a client is listed only by its own call; an entry pins the profile's version (its digest and the index's `rev`), and a changed, restored or stale profile allows no new input or launch until a new allow; capacity counts open questions, and a write past 64 entries writes nothing; absent or unreadable entries allow none; adopting an offer writes no entry; `withdraw` refuses new input at once, the kernel's own timer ends the running turns, children included, without the page, and until it completes no session it will end takes new work, a re-allow of the same version included (9.10, 9.7 "Revoking") | `kernel/src/manage.rs`, `kernel/src/access.rs` (pinned entries and profile index), `kernel/src/offers.rs` (adoption and stale state), `kernel/src/withdraw.rs` (grant removal and timer), `kernel/src/named.rs` (the pinned entries read by `start`, `check`, `profiles`), `kernel/src/sessions.rs` (`may_work`: the record's `profile-digest`; the `withdraw` timer), `kernel/wasm/src/lib.rs` (`manage`'s owner and lease check by `caller.identity()` and `caller.connection()`, the access stream's routing), `kernel/wasm/wit/world.wit`; watane `host/` (`agent-access`, `caller.connection`, planned), `app/` (its consent words) |
 | A profile or overlay cannot widen what the participant set | compilation and the refuse table (9.2, 11; AGT-F-3, AGT-F-4) | `kernel/src/profile.rs` (also the OpenAI rule names, 9.6), `kernel/src/overlay.rs`, `kernel/src/refuse.rs`, `kernel/src/check.rs`, `kernel/src/access.rs` (pinned versions), `kernel/src/named.rs` (`check` and `profiles` read `access/` first, 9.1), `kernel/src/error.rs` |
 
