@@ -1500,7 +1500,7 @@ mod tests {
         k.state
             .put(
                 "withdrawing",
-                br#"[{"client":"local/b","profiles":[{"name":"p","below":5}]}]"#.to_vec(),
+            br#"[{"client":"local/a","profiles":[{"name":"q","below":5}]},{"client":"local/b","profiles":[{"name":"p","below":5}]}]"#.to_vec(),
             )
             .unwrap();
         k.state.reset_counts();
@@ -1612,5 +1612,103 @@ mod tests {
             })
             .unwrap();
         assert!(!reach.contains("Changed since the version"));
+    }
+    #[test]
+    fn val_names_profile_names_only_that_profiles_entries_and_questions() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        for (n, name) in [(2, "p"), (3, "q")] {
+            k.manage_put_profile("page", name, "{}").unwrap();
+            k.manage_on_item(&format!("t{n}"), &serde_json::json!({"type":"granted"}));
+            k.manage_on_ended(&format!("t{n}"));
+        }
+        put(&mut k.state, "clients", &vec!["local/a", "local/b"]);
+        k.manage_allow("page", "local/a", "q").unwrap();
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t4");
+        k.manage_allow("page", "local/b", "q").unwrap();
+        k.manage_put_profile("page", "q", r#"{"max-turns":2}"#)
+            .unwrap();
+        assert!(k.names_profile("p", None).is_empty());
+        assert_eq!(
+            k.names_profile("q", None),
+            vec!["local/a", "local/b", "open question"]
+        );
+    }
+    #[test]
+    fn val_allow_supersedes_only_its_own_clients_question() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        put(&mut k.state, "clients", &vec!["local/a", "local/b"]);
+        k.manage_allow("page", "local/a", "p").unwrap();
+        k.manage_allow("page", "local/b", "p").unwrap();
+        assert_eq!(pending(&mut k.state), vec!["t3", "t4"]);
+    }
+    fn leased() -> Kernel<MemState, FakeHost> {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        put(&mut k.state, "clients", &vec!["local/c"]);
+        k
+    }
+    #[test]
+    fn regress_s169_remove_is_refused_while_allowed_and_rechecked_at_answer() {
+        let mut k = leased();
+        k.manage_allow("page", "local/c", "p").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        match k.manage_delete_profile("page", "p") {
+            Err(KernelError::Refused(rs)) => assert_eq!(rs[0].reason, "allowed for local/c"),
+            other => panic!("{other:?}"),
+        }
+        let mut k = leased();
+        k.manage_delete_profile("page", "p").unwrap(); // t3: remove asked
+        k.manage_allow("page", "local/c", "p").unwrap(); // t4
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        assert!(access::index(&mut k.state).iter().any(|r| r.name == "p"));
+    }
+    #[test]
+    fn regress_s169_forget_refuses_entry_question_and_withdrawal() {
+        let mut k = leased();
+        k.manage_allow("page", "local/c", "p").unwrap();
+        assert!(k.manage_forget("page", "local/c").is_err(), "open question");
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        assert!(k.manage_forget("page", "local/c").is_err(), "entry");
+        k.state
+            .put(
+                "withdrawing",
+                br#"[{"client":"local/c","profiles":[{"name":"p","below":5}]}]"#.to_vec(),
+            )
+            .unwrap();
+        put(&mut k.state, "access/local/c", &Vec::<AccessEntry>::new());
+        assert!(k.manage_forget("page", "local/c").is_err(), "withdrawing");
     }
 }

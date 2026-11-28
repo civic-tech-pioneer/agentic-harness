@@ -117,6 +117,37 @@ mod tests {
         assert!(index_checked(&mut state).is_none());
     }
     #[test]
+    fn val_index_rows_outside_the_bounds_poison_the_index() {
+        let d = digest(b"profile");
+        let row = |name: &str, digest: &str, rev: u64, bytes: u64| serde_json::json!({"name":name,"digest":digest,"rev":rev,"bytes":bytes});
+        let ok = row("p", &d, 1, 7);
+        let mut cases = vec![
+            vec![ok.clone(), row("", &d, 1, 7)],
+            vec![ok.clone(), row(&"x".repeat(65), &d, 1, 7)],
+            vec![ok.clone(), row("a b", &d, 1, 7)],
+            vec![ok.clone(), row("p", &d, 1, 7)],
+            vec![ok.clone(), row("q", &d.to_uppercase(), 1, 7)],
+            vec![ok.clone(), row("q", &d, 0, 7)],
+            vec![ok.clone(), row("q", &d, 1, 1_048_577)],
+        ];
+        cases.push((0..257).map(|n| row(&format!("p{n}"), &d, 1, 7)).collect());
+        for rows in cases {
+            let mut state = MemState::new();
+            state
+                .put("profiles", serde_json::to_vec(&rows).unwrap())
+                .unwrap();
+            assert!(index_checked(&mut state).is_none(), "{rows:?}");
+        }
+        let mut state = MemState::new();
+        let edge: Vec<_> = (0..256)
+            .map(|n| row(&format!("{n:0>64}"), &d, 1, 1_048_576))
+            .collect();
+        state
+            .put("profiles", serde_json::to_vec(&edge).unwrap())
+            .unwrap();
+        assert_eq!(index_checked(&mut state).unwrap().len(), 256);
+    }
+    #[test]
     fn ac1_legacy_and_malformed_entries_grant_nothing() {
         let mut state = MemState::new();
         for value in [

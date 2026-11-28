@@ -385,4 +385,93 @@ mod tests {
         assert_eq!(profile.offer.as_deref(), Some("ok"));
         assert!(!profile.stale);
     }
+    #[test]
+    fn val_adopt_over_a_profile_names_its_changed_fields_only() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..Default::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.host.offered_profiles.push(OfferedProfile {
+            name: "p".into(),
+            description: "d".into(),
+            profile: r#"{"backend":"claude","tools":[]}"#.into(),
+        });
+        let digest = k.manage_offers("page", 0, 1).unwrap()[0].digest.clone();
+        k.manage_adopt("page", "p", &digest, "mine").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        let last = |k: &Kernel<MemState, FakeHost>| {
+            k.host
+                .calls
+                .iter()
+                .rev()
+                .find_map(|c| match c {
+                    crate::HostCall::AccessAsk {
+                        question: crate::manage::AccessQuestion::Store { text, .. },
+                        ..
+                    } => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        k.host.offered_profiles[0].profile = r#"{"backend":"claude","tools":["Read"]}"#.into();
+        let digest = k.manage_offers("page", 0, 1).unwrap()[0].digest.clone();
+        k.manage_adopt("page", "p", &digest, "mine").unwrap();
+        assert!(last(&k).contains("\nChanged: tools\n"), "{}", last(&k));
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        k.manage_adopt("page", "p", &digest, "mine").unwrap();
+        assert!(!last(&k).contains("Changed:"), "{}", last(&k));
+    }
+    #[test]
+    fn regress_s169_collect_drops_a_valid_offer_over_64_kib() {
+        let wide = format!(
+            r#"{{"system-prompt":{{"append":"{}"}}}}"#,
+            "x".repeat(65_536)
+        );
+        assert!(crate::manage::valid_profile_text(&wide));
+        let kept = super::collect(vec![OfferedProfile {
+            name: "wide".into(),
+            description: "d".into(),
+            profile: wide,
+        }]);
+        assert!(kept.is_empty());
+    }
+    #[test]
+    fn regress_s169_adopt_as_refuses_made_and_other_offer_profiles() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..Default::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "made", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        for name in ["a", "b"] {
+            k.host.offered_profiles.push(OfferedProfile {
+                name: name.into(),
+                description: "d".into(),
+                profile: "{}".into(),
+            });
+        }
+        let d = crate::access::digest(b"{}");
+        k.manage_adopt("page", "a", &d, "froma").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        for target in ["made", "froma"] {
+            match k.manage_adopt("page", "b", &d, target) {
+                Err(crate::error::KernelError::Refused(rs)) => {
+                    assert_eq!(rs[0].field, "as", "{target}")
+                }
+                other => panic!("{target}: {other:?}"),
+            }
+        }
+    }
 }
