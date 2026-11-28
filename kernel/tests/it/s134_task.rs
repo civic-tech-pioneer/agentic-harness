@@ -1675,3 +1675,17 @@ fn s169_ac1_a_child_task_call_with_a_missing_root_is_refused_as_revoked() {
     );
     assert!(children(&mut k, &kid).is_empty());
 }
+
+#[test]
+fn adv_s169_refusal_reason_passes_the_tool_output_bound() {
+    let mut k = kernel("");
+    let deny: Vec<String> = (0..2000).map(|n| format!("Read(/{n:0>60})")).collect();
+    let foreman = openai(&format!(r#","deny":{}"#, serde_json::to_string(&deny).unwrap()));
+    k.state.put("profile/foreman", foreman.into_bytes()).unwrap();
+    let root = start_root(&mut k);
+    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let last = bodies(&k).last().unwrap().clone();
+    let out = output_of(&last, "c1");
+    assert!(children(&mut k, &root).is_empty());
+    assert!(out.to_string().len() <= 64 * 1024, "task output {} bytes", out.to_string().len());
+}
