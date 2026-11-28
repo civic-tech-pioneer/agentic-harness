@@ -104,7 +104,7 @@ mod tests {
     use crate::{active::Slots, FakeHost, Kernel};
 
     #[test]
-    fn ac1_invalid_index_name_poisoning_refuses_all_rows() {
+    fn ac2_invalid_index_name_poisoning_refuses_all_rows() {
         let mut state = MemState::new();
         let d = digest(b"profile");
         let rows = serde_json::json!([

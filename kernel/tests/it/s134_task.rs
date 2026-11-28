@@ -1658,13 +1658,20 @@ fn s169_ac1_a_child_task_call_with_a_missing_root_is_refused_as_revoked() {
     reply(&mut k, &root, &[task("c1", "foreman", "go")]);
     let kid = children(&mut k, &root)[0].clone();
     // The owner holds an entry for the child's own profile: a fallback to it would not say revoked.
-    crate::fixture_access::put(&mut k.state, "access/alice", br#"["root","foreman"]"#.to_vec())
-        .unwrap();
+    crate::fixture_access::put(
+        &mut k.state,
+        "access/alice",
+        br#"["root","foreman"]"#.to_vec(),
+    )
+    .unwrap();
     k.state.delete(&Record::key_of(&root));
     reply(&mut k, &kid, &[task("g1", "validator", "deeper")]);
     let last = bodies(&k).last().unwrap().clone();
     let out = output_of(&last, "g1");
     assert_eq!(first_refusals(&out), ["profile"]);
-    assert_eq!(out["err"]["refusals"][0]["reason"], "this client may not use this profile", "{out}");
+    assert_eq!(
+        out["err"]["refusals"][0]["reason"], "this client may not use this profile",
+        "{out}"
+    );
     assert!(children(&mut k, &kid).is_empty());
 }

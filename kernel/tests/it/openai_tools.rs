@@ -180,7 +180,7 @@ fn validator_withdraw_firing_starts_no_toolset_call() {
         .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
         .collect();
     let a = session_with_calls(&mut k, "alice", "k", &calls);
-    let _b = session_with_calls(&mut k, "bob", "k", &calls);
+    let b = session_with_calls(&mut k, "bob", "k", &calls);
     let c = session_with_calls(&mut k, "carol", "k", &calls);
     assert_eq!(jobs(&mut k, &c).len(), 0, "carol waits in the FIFO");
     k.state
@@ -201,7 +201,7 @@ fn validator_withdraw_firing_starts_no_toolset_call() {
         "the withdraw timer made no model request"
     );
     assert!(Slots::load(&mut k.state).drain_owed);
-    k.read("bob", &_b, 0, None, 10).unwrap();
+    k.read("bob", &b, 0, None, 10).unwrap();
     assert!(!Slots::load(&mut k.state).drain_owed);
     assert!(
         !calls_of(&k).is_empty(),
