@@ -27,19 +27,27 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166 merged.
+ S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168 merged.
 
 ## Sketched
 
-### S168: stage F, factory profiles in the kernel (F-P1, main line)
+### S169: agentic-harness upkeep after stage F-P1 (upkeep lane)
 
-Sketched 2026-11-28 by Deputy Rock. Builder codex by rule 3 (last two handed out: watane S167 claude, agentic-harness S166 codex); reviewer claude. In flight (cloud, Codex task https://chatgpt.com/local/6b0ac8e6-0d30-83ed-b093-a4e25ea3906a on GPT-6 Sol, 12:29 UTC; BLOCKED at 4caecfd7 12:31 UTC (9.10 item 2 "reads nothing else" vs reading `manage-ask`/`manage-lease`), answered 12:33 UTC by Deputy Rock, rung 1).
+Sketched 2026-11-28 by Deputy Paper. Builder codex by rule 3 (last two handed out: S168 codex, watane S167 claude); reviewer claude. In flight (cloud, builder codex). Exempt from size (upkeep).
 
-Story: Alice decides which of her profiles a client mod may use, sees what each grants, and can withdraw it; a mod never provisions itself. This is TECHNICAL 17's row F-P1, built from 9.10 as S151 designed it: `manage` with its owner and lease checks, `clients`, the pinned `access/` format (every test that seeds `access/` moves to it) and `access-fields/`, `profile-digest` and "Revoking" by digest, the questions (`manage`, `allow`, `store`, `remove`) and their answers on a fake `agent-access`, their restart cleanup, `withdraw` and its timer, the profile index, offers collect, `adopt` and stale, the reach text.
+Issues, guards first: #146 (pin the stage-F guards: land the validators' tests), #149 and #153 (core), then #147 (with the two risks accepted at S168's merge), #148, #150, #151, #152, #154, #142, #136, #112, #106, #102, #100, #97. Left for F-P3: #155. Outcomes: each issue's check (its test red before the fix, or for a spec item the line it names); the mutants #146 lists die; `factory/gate.sh` and CI green.
 
-Outcomes: cases 78 to 84 of 16 pass on the kernel with the host request and `caller.connection` faked in the kernel crate; an absent `access/` entry stays denied and no client writes its own; a withdrawn profile stops new starts; `factory/gate.sh` and CI green.
+Touches: `kernel/src/` (not `kernel/wasm/`), `kernel/tests/`, `design/`, `AGENTS.md`. Constraints: no interface change; no weaker boundary (`BLOCKED`). Protects: *guard* (#146), *core*, *polish*.
 
-Touches: `kernel/` (and `design/` only where the code shows 9.10 wrong: a fix to the spec line, named in the PR body). Interfaces: `agent-access` and `caller.connection` exactly as TECHNICAL 15 (S151-H, accepted) writes them; watane builds them in F-P2 later, so fake them, do not change them. Constraints: no change to the consent boundary of 14 beyond 9.10's words (`BLOCKED` with the clause); the manager view and wasm export are F-P3's, not this slice's. Boundary: consent (14), so the adversary runs. spec-check not run: 9.10 is S151's design, four review rounds and the human's S151-H answer; a contradiction the build meets comes back as `BLOCKED`.
+### S170: stage F, the profile manager view (F-P3, main line, consumer half)
+
+Sketched 2026-11-28 by Deputy Paper. Builder claude by rule 3 (last two: S169 codex, S168 codex); reviewer codex. In flight (cloud, builder claude).
+
+Story: Alice opens the profile manager and sees each profile, what it grants and which clients may use it, and allows, stores, removes and withdraws there (18.1). TECHNICAL 17 row F-P3: the manager view, the wrapper's `manage` export and the access stream's routing, AGT-J7 on `watane-dev serve` with the fake `claude`.
+
+Outcomes: case 86 passes; AGT-J7 on the fakes; a client mod never reaches the manager's authority (14); `factory/gate.sh` and CI green.
+
+Touches: `kernel/wasm/`, `manager/`, `ui/`, `console/` (the link). Interfaces: `agent-access` and `caller.connection` exactly as TECHNICAL 15 (S151-H) writes them. Constraints: F-P2 (watane's half) is not built yet: build against 15 as written with a fake host answer, and leave the real-host run of AGT-J7 to a last task once watane's F-P2 merges (the PR body says which outcome waits). Edit no `kernel/src/` file beyond a wiring line (S169 runs beside it). Decide #155 (`gone` on `stored-profile`) here. Boundary: consent (14), so the adversary runs. spec-check not run: 18.1 and 9.10 are S151's reviewed design.
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
@@ -64,6 +72,8 @@ Touches: `kernel/` (and `design/` only where the code shows 9.10 wrong: a fix to
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+
+- 2026-11-28 (Deputy Paper, S168 merge): two risks accepted, both outside what the vision promises and cheap to undo: integers above 2^53 in field digests compare as RFC 8785 doubles (the grant binds the exact bytes; at that size `max-tokens` and `ask-expiry` mean no limit); the FIFO jobs of a pre-stage-F loop on an edited profile run on (of a kind with TECHNICAL 14:3041). Lines in 14 via #147. Undo: a digest over exact integers; draining the FIFO on edit.
 
 - 2026-11-28 (Deputy Rock, S168 BLOCKED): `manage.open` reads `manage-ask` and `manage-lease`; "reads nothing else" in 9.10 item 2 means no profile, client, access or access-fields state. Clause: 9.10 item 2 itself (its same-connection, other-connection and lease rules) and the Bounds row. The build team rewords the sentence. Undo: reword back.
 
