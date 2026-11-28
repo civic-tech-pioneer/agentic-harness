@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/hash.mjs",
+    "build": "vite build && vite build -c vite.manager.config.ts && node scripts/hash.mjs",
     "test": "vitest run",
     "test:slow": "node test/slow.mjs",
     "test:host": "node test/host/stage_b.mjs",

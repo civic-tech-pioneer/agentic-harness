@@ -19,6 +19,8 @@ beforeAll(() => {
   // as `npm run build` runs it: not with the NODE_ENV=test that vitest sets, which gives React's development build
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "NODE_ENV" && !k.startsWith("VITEST")));
   execFileSync(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "build", "--outDir", ui, "--emptyOutDir", "--logLevel", "error"], { cwd: root, env, stdio: "pipe" });
+  // the manager builds into <ui>/manager after the console's build, as `npm run build` runs it (TECHNICAL 18.1)
+  execFileSync(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "build", "-c", "vite.manager.config.ts", "--outDir", join(ui, "manager"), "--logLevel", "error"], { cwd: root, env, stdio: "pipe" });
   execFileSync(process.execPath, [join(root, "scripts/hash.mjs"), ui], { cwd: root, stdio: "pipe" });
 }, 120_000);
 afterAll(() => { if (ui) rmSync(ui, { recursive: true, force: true }); });
@@ -116,9 +118,19 @@ describe("the built ui/", () => {
   });
 
   it("ac7_the_page_has_one_html_file_with_same_origin_script_and_style", () => {
-    expect(walk(ui).filter((f) => f.endsWith(".html"))).toHaveLength(1);
+    expect(walk(ui).filter((f) => f.endsWith(".html")).map((f) => relative(ui, f).split("\\").join("/")).sort()).toEqual(["index.html", "manager/index.html"]);
     const html = readFileSync(join(ui, "index.html"), "utf8");
     expect(badScripts(html, (f) => existsSync(join(ui, f)))).toEqual([]);
+  });
+
+  it("ac8_the_manager_is_built_into_ui_manager_and_hashed", () => {
+    const html = readFileSync(join(ui, "manager/index.html"), "utf8");
+    expect(badScripts(html, (f) => existsSync(join(ui, "manager", f)))).toEqual([]);
+    expect([...html.matchAll(/<script[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]).sort()).toEqual(["./assets/" + html.match(/assets\/(index-[^"]+\.js)/)![1], "/watane.js"].sort());
+    expect(html).toMatch(/<link rel="stylesheet"[^>]*href="\.\/assets\/[^"]+\.css"/);
+    const sums = readFileSync(join(ui, "SHA256SUMS"), "utf8");
+    expect(sums).toMatch(/  manager\/index\.html$/m);
+    expect(sums).toMatch(/  manager\/assets\/[^\n]+\.js$/m);
   });
 
   it("ac7_scripts_are_local_files_plus_exactly_one_watane_js", () => {

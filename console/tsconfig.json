@@ -12,5 +12,5 @@
     "noUncheckedIndexedAccess": false,
     "types": ["node"]
   },
-  "include": ["kit", "fake", "src", "test", "vite.config.ts", "vitest.config.ts"]
+  "include": ["kit", "fake", "src", "test", "vite.config.ts", "vite.manager.config.ts", "vitest.config.ts", "../manager/src"]
 }
