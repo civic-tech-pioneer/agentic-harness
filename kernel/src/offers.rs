@@ -250,9 +250,21 @@ mod tests {
         k.host
             .offered_profiles
             .push(k.host.offered_profiles[0].clone());
+        assert_eq!(k.manage_offers("page", 0, 0).unwrap_err().code(), "refused");
+        assert_eq!(k.manage_offers("page", 0, 99).unwrap().len(), 16);
         assert_eq!(k.manage_offers("page", 0, 16).unwrap().len(), 16);
         let first = k.manage_offers("page", 0, 1).unwrap().remove(0);
         assert_eq!(first.name, "p0");
+        assert_eq!(
+            k.manage_offer_text("page", "p0", "bad").unwrap_err().code(),
+            "refused"
+        );
+        assert_eq!(
+            k.manage_adopt("page", "p0", "bad", "made")
+                .unwrap_err()
+                .code(),
+            "refused"
+        );
         assert_eq!(
             first.bytes as usize,
             k.manage_offer_text("page", "p0", &first.digest)
@@ -296,11 +308,14 @@ mod tests {
         k.host.offered_profiles.clear();
         k.manage_offers("page", 0, 1).unwrap();
         assert!(k.manage_profiles("page", None, 10).unwrap()[0].stale);
+        assert!(crate::access::index(&mut k.state)[0].gone);
         k.host.offered_profiles.push(OfferedProfile {
             name: "p".into(),
             description: "d".into(),
             profile: text.into(),
         });
+        k.manage_offers("page", 0, 1).unwrap();
+        assert!(!crate::access::index(&mut k.state)[0].gone);
         k.manage_adopt("page", "p", &digest, "mine").unwrap();
         k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
         let row = &k.manage_profiles("page", None, 10).unwrap()[0];
@@ -330,6 +345,16 @@ mod tests {
                 profile: "{}".into(),
             },
             OfferedProfile {
+                name: "too-wide".into(),
+                description: "d".into(),
+                profile: "x".repeat(65_537),
+            },
+            OfferedProfile {
+                name: "not-text".into(),
+                description: "d".into(),
+                profile: "bad\u{0000}text".into(),
+            },
+            OfferedProfile {
                 name: "ok".into(),
                 description: "d".into(),
                 profile: "{}".into(),
@@ -343,6 +368,12 @@ mod tests {
         let offers = k.manage_offers("page", 0, 16).unwrap();
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].name, "ok");
+        assert_eq!(
+            k.manage_adopt("page", "ok", &offers[0].digest, "bad name")
+                .unwrap_err()
+                .code(),
+            "refused"
+        );
         k.manage_adopt("page", "ok", &offers[0].digest, "mine")
             .unwrap();
         k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));

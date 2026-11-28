@@ -566,10 +566,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 _ => {}
             }
         }
-        for client in clients {
-            if crate::withdraw::has_withdrawing(&mut self.state, &client, profile) {
-                named.push(client);
-            }
+        match crate::withdraw::withdrawing_clients(&mut self.state, profile) {
+            Some(withdrawing) => named.extend(withdrawing),
+            None => named.extend(clients),
         }
         named.sort();
         named.dedup();
@@ -579,7 +578,6 @@ impl<S: State, H: Host> Kernel<S, H> {
         let connection = self.connection_for(caller)?;
         self.begin()?;
         let existing: Option<BoundStream> = read(&mut self.state, "manage-ask");
-        let active_lease: Option<BoundStream> = read(&mut self.state, "manage-lease");
         if existing
             .as_ref()
             .is_some_and(|a| a.connection == connection)
@@ -591,14 +589,8 @@ impl<S: State, H: Host> Kernel<S, H> {
             .access_ask(AccessQuestion::Manage)
             .map_err(|e| KernelError::Backend(e.code().into()))?;
         if let Some(old) = existing {
-            // A corrupt duplicate stream id must not cancel a live lease while replacing a question.
-            if active_lease
-                .as_ref()
-                .is_none_or(|lease| lease.stream != old.stream)
-            {
-                self.host.cancel_stream(&old.stream);
-                self.state.delete(&format!("stream/{}", old.stream));
-            }
+            self.host.cancel_stream(&old.stream);
+            self.state.delete(&format!("stream/{}", old.stream));
         }
         let pairing = code(&connection);
         put(
@@ -705,7 +697,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         let changed = changed_fields(previous.as_ref(), &next_fields);
         let mut text = reach(profile, None)?;
         if old.is_some() {
-            text.push_str(&format!("\nChanged: {}", changed.join(", ")));
+            if !changed.is_empty() {
+                text.push_str(&format!("\nChanged: {}", changed.join(", ")));
+            }
         } else {
             text.push_str("\nNew profile");
         }
@@ -1396,6 +1390,166 @@ mod tests {
         assert!(k.state.get("stream/t1").is_none());
         k.manage_close("page").unwrap();
         assert!(k.state.get("manage-lease").is_none());
+    }
+    #[test]
+    fn ac2_allow_only_lists_registered_clients() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        assert_eq!(
+            k.manage_allow("page", "local/unregistered", "p")
+                .unwrap_err()
+                .code(),
+            "refused"
+        );
+        assert!(k.state.get("access-ask/t3").is_none());
+    }
+    #[test]
+    fn ac2_allow_rechecks_digest_revision_and_stale_before_writing() {
+        for change in ["digest", "rev", "stale", "bytes"] {
+            let mut k = Kernel::new(
+                MemState::new(),
+                FakeHost {
+                    connection_id: Some("c".into()),
+                    ..FakeHost::default()
+                },
+            );
+            k.manage_open("page").unwrap();
+            k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+            k.manage_put_profile("page", "p", "{}").unwrap();
+            k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+            k.manage_on_ended("t2");
+            put(&mut k.state, "clients", &vec!["local/c"]);
+            k.manage_allow("page", "local/c", "p").unwrap();
+            let mut index = access::index(&mut k.state);
+            match change {
+                "digest" => index[0].digest = access::digest(b"different"),
+                "rev" => index[0].rev += 1,
+                "stale" => index[0].stale = true,
+                "bytes" => {
+                    k.state.put("profile/p", b"{ }".to_vec()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            put(&mut k.state, "profiles", &index);
+            k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+            assert!(
+                access::entries(&mut k.state, "local/c").is_none(),
+                "{change}"
+            );
+        }
+    }
+    #[test]
+    fn ac1_manager_pages_clip_to_their_bounds() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        let d = access::digest(b"{}");
+        let index: Vec<_> = (0..70)
+            .map(|n| ProfileIndexEntry {
+                name: format!("p{n}"),
+                digest: d.clone(),
+                rev: 1,
+                bytes: 2,
+                offer: None,
+                stale: false,
+                gone: false,
+            })
+            .collect();
+        put(&mut k.state, "profiles", &index);
+        assert_eq!(
+            k.manage_profiles("page", None, 0).unwrap_err().code(),
+            "refused"
+        );
+        assert_eq!(k.manage_profiles("page", None, 100).unwrap().len(), 64);
+        assert_eq!(
+            k.manage_profiles("page", Some("p63"), 100).unwrap().len(),
+            6
+        );
+        let clients: Vec<_> = (0..30).map(|n| format!("local/c{n}")).collect();
+        put(&mut k.state, "clients", &clients);
+        assert_eq!(
+            k.manage_clients("page", None, 0).unwrap_err().code(),
+            "refused"
+        );
+        assert_eq!(k.manage_clients("page", None, 100).unwrap().len(), 16);
+    }
+    #[test]
+    fn ac2_names_profile_reads_withdrawing_once_for_many_clients() {
+        let mut k = Kernel::new(MemState::new(), FakeHost::default());
+        put(
+            &mut k.state,
+            "clients",
+            &vec!["local/a", "local/b", "local/c"],
+        );
+        k.state
+            .put(
+                "withdrawing",
+                br#"[{"client":"local/b","profiles":[{"name":"p","below":5}]}]"#.to_vec(),
+            )
+            .unwrap();
+        k.state.reset_counts();
+        assert_eq!(k.names_profile("p", None), vec!["local/b"]);
+        assert_eq!(
+            k.state
+                .get_keys()
+                .iter()
+                .filter(|key| key.as_str() == "withdrawing")
+                .count(),
+            1
+        );
+        k.state.put("withdrawing", b"broken".to_vec()).unwrap();
+        assert_eq!(
+            k.names_profile("p", None),
+            vec!["local/a", "local/b", "local/c", "page"]
+        );
+    }
+    #[test]
+    fn ac1_restore_with_same_fields_has_no_empty_changed_line() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("a".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", r#"{"mode":"manual","tools":["Read"]}"#)
+            .unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        k.manage_put_profile("page", "p", r#"{ "tools": ["Read"], "mode":"manual" }"#)
+            .unwrap();
+        let text = k
+            .host
+            .calls
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                crate::HostCall::AccessAsk {
+                    question: AccessQuestion::Store { text, .. },
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!text.contains("Changed:"), "{text}");
     }
     #[test]
     fn val_store_answer_rechecks_base_before_writing() {

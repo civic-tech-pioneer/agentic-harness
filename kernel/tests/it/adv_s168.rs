@@ -24,7 +24,7 @@ fn ok(k: &mut Kernel<MemState, FakeHost>) {
     k.manage_on_ended(&s);
 }
 #[test]
-fn adv_s168_stale_delegate_still_admitted_by_task() {
+fn stale_delegate_starts_no_child() {
     let mut st = MemState::new();
     Slots {
         boot: 1,

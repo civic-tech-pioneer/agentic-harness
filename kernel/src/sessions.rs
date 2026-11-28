@@ -2127,11 +2127,21 @@ impl<S: State, H: Host> Kernel<S, H> {
     pub(crate) fn work_access_error(&mut self, owner: &str, rec: &Record) -> KernelError {
         if let Some(root) = &rec.parent {
             return match Record::load(&mut self.state, root) {
-                Some(root_rec) => self.profile_access_error(&root_rec.owner, &root_rec.profile),
+                Some(root_rec) => {
+                    if self.withdrawing(&root_rec.owner, &root_rec) {
+                        Self::revoked()
+                    } else {
+                        self.profile_access_error(&root_rec.owner, &root_rec.profile)
+                    }
+                }
                 None => Self::revoked(),
             };
         }
-        self.profile_access_error(owner, &rec.profile)
+        if self.withdrawing(owner, rec) {
+            Self::revoked()
+        } else {
+            self.profile_access_error(owner, &rec.profile)
+        }
     }
 
     /// 9.7 "Revoking": whether a call that gives the session more work may go on. A root is

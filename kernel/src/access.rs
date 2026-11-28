@@ -104,6 +104,19 @@ mod tests {
     use crate::{active::Slots, FakeHost, Kernel};
 
     #[test]
+    fn ac1_invalid_index_name_poisoning_refuses_all_rows() {
+        let mut state = MemState::new();
+        let d = digest(b"profile");
+        let rows = serde_json::json!([
+            {"name":"valid","digest":d,"rev":1,"bytes":7},
+            {"name":"a b","digest":d,"rev":1,"bytes":7}
+        ]);
+        state
+            .put("profiles", serde_json::to_vec(&rows).unwrap())
+            .unwrap();
+        assert!(index_checked(&mut state).is_none());
+    }
+    #[test]
     fn ac1_legacy_and_malformed_entries_grant_nothing() {
         let mut state = MemState::new();
         for value in [
