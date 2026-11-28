@@ -1711,4 +1711,36 @@ mod tests {
         put(&mut k.state, "access/local/c", &Vec::<AccessEntry>::new());
         assert!(k.manage_forget("page", "local/c").is_err(), "withdrawing");
     }
+    #[test]
+    fn regress_s169_remove_answer_rechecks_its_base_digest() {
+        let mut k = leased();
+        k.manage_delete_profile("page", "p").unwrap(); // t3: remove asked on the first bytes
+        k.manage_put_profile("page", "p", r#"{"max-turns":2}"#)
+            .unwrap(); // t4
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t4");
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        assert!(access::index(&mut k.state).iter().any(|r| r.name == "p"));
+        assert!(k.state.get("profile/p").is_some());
+    }
+    #[test]
+    fn val_allow_supersedes_only_the_same_profiles_question() {
+        let mut k = leased();
+        k.manage_put_profile("page", "q", "{}").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        k.manage_allow("page", "local/c", "p").unwrap();
+        k.manage_allow("page", "local/c", "q").unwrap();
+        assert_eq!(pending(&mut k.state), vec!["t4", "t5"]);
+    }
+    #[test]
+    fn regress_s169_forget_refuses_on_unreadable_withdrawal_state() {
+        let mut k = leased();
+        k.state.put("withdrawing", b"not json".to_vec()).unwrap();
+        assert!(k.manage_forget("page", "local/c").is_err());
+        assert_eq!(
+            read::<Vec<String>>(&mut k.state, "clients").unwrap(),
+            vec!["local/c"]
+        );
+    }
 }
