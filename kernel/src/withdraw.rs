@@ -36,10 +36,12 @@ fn cutoff(state: &mut impl State) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-pub(crate) fn has_withdrawing(state: &mut impl State, client: &str, profile: &str) -> bool {
-    load_withdrawing(state).map_or(true, |rows| {
-        rows.iter()
-            .any(|r| r.client == client && r.profiles.iter().any(|p| p.name == profile))
+pub(crate) fn withdrawing_clients(state: &mut impl State, profile: &str) -> Option<Vec<String>> {
+    load_withdrawing(state).ok().map(|rows| {
+        rows.into_iter()
+            .filter(|row| row.profiles.iter().any(|p| p.name == profile))
+            .map(|row| row.client)
+            .collect()
     })
 }
 pub(crate) fn has_client_withdrawing(state: &mut impl State, client: &str) -> bool {
@@ -312,7 +314,9 @@ mod tests {
         }
         k.state.put("next-id", b"21".to_vec()).unwrap();
         assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 4);
-        assert!(has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(withdrawing_clients(&mut k.state, "p")
+            .unwrap()
+            .contains(&"local/c".to_string()));
         let old = Record::load(&mut k.state, "s20").unwrap();
         assert!(k.withdrawing("local/c", &old));
         k.manage_allow("page", "local/c", "p").unwrap();
@@ -321,8 +325,15 @@ mod tests {
             !k.may_work("local/c", &old),
             "re-allow cannot resume old work during the timer batch"
         );
+        let reason = match k.work_access_error("local/c", &old) {
+            KernelError::Refused(reasons) => reasons[0].reason.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason, "this client may not use this profile");
         k.withdraw_firing();
-        assert!(!has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(!withdrawing_clients(&mut k.state, "p")
+            .unwrap()
+            .contains(&"local/c".to_string()));
         assert!(!Record::load(&mut k.state, "s20").unwrap().turn.is_active());
     }
     #[test]
@@ -352,7 +363,7 @@ mod tests {
     fn ac2_unreadable_withdrawal_state_fails_closed() {
         let mut k = setup();
         k.state.put("withdrawing", b"broken".to_vec()).unwrap();
-        assert!(has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(withdrawing_clients(&mut k.state, "p").is_none());
         assert_eq!(
             k.manage_withdraw("page", "local/c", "p")
                 .unwrap_err()
@@ -397,7 +408,9 @@ mod tests {
         k.manage_withdraw("page", "local/c", "p").unwrap();
         k.host.calls.clear();
         k.timer("withdraw");
-        assert!(!has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(!withdrawing_clients(&mut k.state, "p")
+            .unwrap()
+            .contains(&"local/c".to_string()));
         assert!(!k
             .host
             .calls
@@ -480,5 +493,10 @@ mod tests {
         let mut child = Record::load(&mut k.state, "s2").unwrap();
         child.parent = Some("missing".into());
         assert!(k.withdrawing("local/c", &child));
+        let reason = match k.work_access_error("local/c", &child) {
+            KernelError::Refused(reasons) => reasons[0].reason.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason, "this client may not use this profile");
     }
 }

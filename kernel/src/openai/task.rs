@@ -161,17 +161,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         // Step 1: the root's access again, against the root's owner (a child's own is its root's).
         if !self.may_work(&rec.owner.clone(), rec) {
-            let root = rec
-                .parent
-                .as_deref()
-                .and_then(|id| Record::load(&mut self.state, id));
-            let owner = root
-                .as_ref()
-                .map_or(rec.owner.as_str(), |r| r.owner.as_str());
-            let profile = root
-                .as_ref()
-                .map_or(rec.profile.as_str(), |r| r.profile.as_str());
-            let reason = match self.profile_access_error(owner, profile) {
+            let reason = match self.work_access_error(&rec.owner.clone(), rec) {
                 crate::error::KernelError::Refused(mut rs) => rs.remove(0).reason,
                 _ => "this client may not use this profile".into(),
             };

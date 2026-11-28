@@ -184,7 +184,9 @@ fn adv_s165_openai_path_rule_on_tool_name_is_refused() {
             r#"{"backend":"openai","model":"gpt-5","deny":["notes_read(/secret/*)"]}"#,
         ),
     ]);
-    assert_eq!(fields(&k.check_named("page", "p", "{}")), ["deny"]);
+    let refusals = k.check_named("page", "p", "{}");
+    assert_eq!(fields(&refusals), ["deny"]);
+    assert!(refusals[0].reason.contains("notes_read(/secret/*)"));
 }
 
 #[test]

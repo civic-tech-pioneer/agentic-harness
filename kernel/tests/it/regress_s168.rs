@@ -46,7 +46,7 @@ fn regress_s168_say_on_edited_profile_says_changed() {
 }
 
 #[test]
-fn stale_profile_is_refused_its_offer_changed_until_readopted() {
+fn stale_profile_disappears_and_requires_readoption_and_reallow() {
     let mut st = MemState::new();
     Slots {
         boot: 1,
@@ -81,4 +81,12 @@ fn stale_profile_is_refused_its_offer_changed_until_readopted() {
         k.check_named("local/c", "mine", "{}")[0].reason,
         "its offer changed"
     );
+    assert!(k.profiles("local/c").iter().all(|p| p.name != "mine"));
+    k.manage_adopt("page", "suggested", &access::digest(P2.as_bytes()), "mine")
+        .unwrap();
+    grant(&mut k, "t4");
+    assert!(k.start("local/c", "old", "mine", "{}", "hi").is_err());
+    k.manage_allow("page", "local/c", "mine").unwrap();
+    grant(&mut k, "t5");
+    assert!(k.check_named("local/c", "mine", "{}").is_empty());
 }

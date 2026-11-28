@@ -200,6 +200,13 @@ fn validator_withdraw_firing_starts_no_toolset_call() {
         starts(&k).is_empty(),
         "the withdraw timer made no model request"
     );
+    assert!(Slots::load(&mut k.state).drain_owed);
+    k.read("bob", &_b, 0, None, 10).unwrap();
+    assert!(!Slots::load(&mut k.state).drain_owed);
+    assert!(
+        !calls_of(&k).is_empty(),
+        "the next client call drains carol's queued work"
+    );
 }
 
 fn job_item(k: &mut K, stream: &str, v: Value) {
