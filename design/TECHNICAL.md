@@ -3003,8 +3003,9 @@ stage E).
 | A profile or overlay cannot widen what the participant set | compilation and the refuse table (9.2, 11; AGT-F-3, AGT-F-4) | `kernel/src/profile.rs` (also the OpenAI rule names, 9.6), `kernel/src/overlay.rs`, `kernel/src/refuse.rs`, `kernel/src/check.rs`, `kernel/src/access.rs` (pinned versions), `kernel/src/named.rs` (`check` and `profiles` read `access/` first, 9.1), `kernel/src/error.rs` |
 
 Not protected: an OpenAI session started before S166 keeps its stored loop
-policy until its next start; `Name(arg)` has no second check at run time
-(undo: re-check stored loop policies on load). Esc on a stale view after the kernel ended a turn can
+policy until its next start; an argument rule that the old check let through
+is still skipped on that session until it is started again. `Name(arg)` has
+no second check at run time (undo: re-check stored loop policies on load). Esc on a stale view after the kernel ended a turn can
 interrupt the next turn, including its queued input; `persist: false` is not
 built for OpenAI root or child sessions; a message finished between its
 transcript write and `response.completed` can be shown after a host restart
