@@ -33,7 +33,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ### S169: agentic-harness upkeep after stage F-P1 (upkeep lane)
 
-Sketched 2026-11-28 by Deputy Paper. Builder codex by rule 3 (last two handed out: S168 codex, watane S167 claude); reviewer claude. In flight (cloud, builder codex, Codex task https://chatgpt.com/local/6b0b2c82-ec7c-83ed-953e-f8878b621047 on GPT-6 Sol, 19:33 UTC). Delivered PR #159 (partial, listed in its body), CI green; r1 Claude review routine `trig_01Q4zZQDrg4D2ZEQ5ooBvAgV` 21:38 UTC. Exempt from size (upkeep).
+Sketched 2026-11-28 by Deputy Paper. Builder codex by rule 3 (last two handed out: S168 codex, watane S167 claude); reviewer claude. In flight (cloud, builder codex, Codex task https://chatgpt.com/local/6b0b2c82-ec7c-83ed-953e-f8878b621047 on GPT-6 Sol, 19:33 UTC). Delivered PR #159 (partial, listed in its body), CI green; r1 Claude review routine `trig_01Q4zZQDrg4D2ZEQ5ooBvAgV` 21:38 UTC. r1: 3/4, `VERDICT: changes (3)` (tests only); answer r1 sent to the same Codex task 22:40 UTC with rulings: F1.1 narrowed to the proposed tests (rest: #162), P1.4 and R1.1 accepted (Deputy decisions). Exempt from size (upkeep).
 
 Issues, guards first: #146 (pin the stage-F guards: land the validators' tests), #149 and #153 (core), then #147 (with the two risks accepted at S168's merge), #148, #150, #151, #152, #154, #142, #136, #112, #106, #102, #100, #97. Left for F-P3: #155. Outcomes: each issue's check (its test red before the fix, or for a spec item the line it names); the mutants #146 lists die; `factory/gate.sh` and CI green.
 
@@ -72,6 +72,9 @@ Touches: `kernel/wasm/`, `manager/`, `ui/`, `console/` (the link). Interfaces: `
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+
+- 2026-11-28 (Deputy Scissors, S169 r1): S169's outcome narrows to the issues its PR closes; #112 and #102 go to the next upkeep slice (P1.4). Clause: deputy skill 2, upkeep outcomes are each issue's check. Undo: reopen them in S169.
+- 2026-11-28 (Deputy Scissors, S169 r1, R1.1): accepted: a refusal reason names the profile's refused rules to the root session, unbounded by `refused_out`'s missing 64 KiB cut but bounded by the 4096-byte store/adopt limit, participant-written; recorded in TECHNICAL 14 Not protected by the answer. Undo: cut `refused_out`, or drop the rule text.
 
 - 2026-11-28 (Deputy Paper, S168 merge): two risks accepted, both outside what the vision promises and cheap to undo: integers above 2^53 in field digests compare as RFC 8785 doubles (the grant binds the exact bytes; at that size `max-tokens` and `ask-expiry` mean no limit); the FIFO jobs of a pre-stage-F loop on an edited profile run on (of a kind with TECHNICAL 14:3041). Lines in 14 via #147. Undo: a digest over exact integers; draining the FIFO on edit.
 
