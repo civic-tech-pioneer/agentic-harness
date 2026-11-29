@@ -3056,7 +3056,8 @@ the replacement stream gets a second decision; a legacy key without
 cancelled, by a kernel `interrupt` before initialization; skill outputs have no separate
 budget (owner byte quota and `BODY_MAX` bound them); the skill listing is
 not trimmed (the owner's own profile); a malformed skill call is answered
-before broker rules; a picked folder gives no file-write scope key; an Edit send
+before broker rules; a torn wire stamp that still reads as a number can
+hide a lost batch in Stage D metrics; a picked folder gives no file-write scope key; an Edit send
 refused after leaving the session keeps only the original text, and a reload
 while an accepted take's reply is in flight can offer it once more.
 
@@ -3818,7 +3819,6 @@ machine. A stage is done only within its budgets.
   earliest click among concurrent sessions, leaving a few milliseconds
   before later clicks unchecked; it also excludes input queueing behind a
   busy render, so it is not the whole click as felt.
-  S187 reran the instrumented Stage D load on Watane v0.1.1: 8/8 OpenAI sessions held one step per second, item delay was 38.3 ms p95, Stop was 65.0 ms p95, writer busy share was 41.6%, and there were zero workload faults.
   `npm run test:load:d` ran eight Claude sessions at the Stage B rate and
   eight OpenAI sessions at one four-tool step per second for a common
   7.06 s. The scripted server alternated owners on a 125 ms grid. Four
@@ -3829,6 +3829,10 @@ machine. A stage is done only within its budgets.
   including fsync, occupied **43.6%** of the common window. The kernel
   state I/O check measured **647,004 bytes** per four-job step at 10 steps
   and **628,788 bytes** at 1,000 steps, within 10% and below 4 MiB.
+
+- **Stage D on v0.1.1** (S187): the instrumented load held one step per
+  second for 8/8 OpenAI sessions. Item delay was 38.3 ms p95, Stop was
+  65.0 ms p95, writer busy share was 41.6%, with zero workload faults.
 
 ## 17. Build plan
 

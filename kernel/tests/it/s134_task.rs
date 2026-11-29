@@ -1758,12 +1758,17 @@ fn ac4_huge_valid_profile_refuses_in_linear_time() {
         assert_eq!(out["err"]["code"], "refused", "{out}");
         took
     };
-    // Compare work on the same runner: an absolute wall-time limit includes
-    // unrelated scheduling pauses on shared CI hosts.
-    let small = check(10_000);
-    let large = check(50_000);
+    // Linear growth is about 5x here, while quadratic growth is about 25x;
+    // 8x leaves headroom without hiding a modest regression. Take the faster
+    // of two calls to discount a scheduling pause on a shared CI runner.
+    let small = check(10_000).min(check(10_000));
+    let large = check(50_000).min(check(50_000));
     assert!(
-        large < small * 15 + std::time::Duration::from_millis(250),
+        large < small * 8 + std::time::Duration::from_millis(250),
         "50,000 skills took {large:?} versus {small:?} for 10,000"
+    );
+    assert!(
+        large < std::time::Duration::from_secs(5),
+        "50,000 skills took {large:?}"
     );
 }

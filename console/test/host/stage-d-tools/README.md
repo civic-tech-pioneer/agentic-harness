@@ -10,7 +10,10 @@ Apply the fixture patch on a disposable Watane worktree at v0.1.1
 `git apply --unidiff-zero /path/to/agentic-harness/console/test/host/stage-d-tools/watane.patch`.
 Use that exact revision. The patch applies to v0.1.1; agentic-harness uses
 the host's resolved timer firing origin, which the older `548b4e1b` fixture
-revision does not export. The older pin was used for the S128 load record; v0.1.1 is required for the current timer-origin checks. The matching v0.1.1 preview also supplies `fake-claude`, which the mixed load needs.
+revision does not export. The older pin was used for the S128 load record;
+v0.1.1 is required for the current timer-origin checks. The `--bins` build
+below includes `fake-claude` from `watane-dev` (its default feature), which
+the mixed load needs.
 In that worktree run `cargo build --locked -p watane-host -p watane-dev --bins`
 and `dev/scripts/vendor.sh /path/to/dev-cache/vendor`. Set `WATANE_DEV_CACHE`
 to `/path/to/dev-cache` and put the worktree's `target/debug` on PATH. If `WATANE_BIN` or
