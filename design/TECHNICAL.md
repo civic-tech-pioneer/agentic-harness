@@ -1570,9 +1570,11 @@ In the `queue` item, `input` is the input's JSON as a string (2.3
   memory), and once the new handle is usable (its describe succeeds; else the
   "opening toolset" retry, whose firing must carry her origin, AGT-T-138) the
   kept calls run again as jobs under their original keys (`<session>/<call_id>`),
-  in call order within the job slots; her input waits in `loop/<id>.held` and
-  goes into the wire after their outputs, with the next request. `interrupt`,
-  `cancel` and `delete` abort owed calls like open ones. The restart step and
+  in call order within the job slots; her input waits in `loop/<id>.held`, also
+  while the reopened toolset is not usable yet, and goes into the wire after
+  their outputs, with the next request. `interrupt`, `cancel` and `delete`
+  abort owed calls like open ones, and a stop discards the held input (an
+  interrupt's replacement is sent alone). The restart step and
   any call or firing of another origin never reissue. Known limit (the
   deputy's cut, 2026-11-25): an OpenAI turn does not continue by itself after
   a restart; it waits for the owner's message.
@@ -3035,7 +3037,9 @@ built for OpenAI root or child sessions; a message finished between its
 transcript write and `response.completed` can be shown after a host restart
 yet be missing from model history; after restart, open OpenAI tool jobs are
 aborted, except idempotent ones, which run again only at the owner's next message (no reissue
-without her call: a turn does not continue by itself); a
+without her call: a turn does not continue by itself); which calls are kept is decided by the
+description of the earlier boot, so a toolset that changed a tool's `idempotent` mark or meaning
+across the restart has the kept call run again as first described (S180 r1); a
 full kernel-facing stream at a launch deadline or an early Claude ending can
 lose the reason text, though denial or cancellation is immediate; a
 hand-published provider release that bypasses `publish-test-mods.sh` may

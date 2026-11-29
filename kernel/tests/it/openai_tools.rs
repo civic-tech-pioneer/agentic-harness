@@ -1297,6 +1297,25 @@ fn r1_f1_2_an_interrupt_discards_the_held_input() {
     );
 }
 
+/// S180 r1 F1.2: an interrupt with a replacement sends the replacement alone, its body and the
+/// stored wire alike.
+#[test]
+fn r1_f1_2_an_interrupt_with_a_replacement_sends_it_alone() {
+    let mut k = kernel();
+    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.say("alice", &id, "s1", r#"[{"type":"text","text":"first"}]"#)
+        .unwrap();
+    k.interrupt("alice", &id, Some(r#"[{"type":"text","text":"second"}]"#))
+        .unwrap();
+    let reqs = starts(&k);
+    assert_eq!(reqs.len(), 2);
+    let body = body_of(&reqs[1]).to_string();
+    assert!(body.contains("second") && !body.contains("first"), "{body}");
+    assert!(lp(&mut k, &id).get("held").is_none());
+}
+
 /// S180-1 AC3: a retry firing of another origin runs nothing kept: the turn stops by the timer
 /// origin rule, with no toolset call and no request.
 #[test]
