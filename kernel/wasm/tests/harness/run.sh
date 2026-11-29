@@ -4,7 +4,12 @@
 # WATANE_SRC locates the Watane source checkout for the Harness request assertions.
 set -euo pipefail
 kernel=$(cd "$(dirname "$0")/../../.." && pwd)
-watane=$(cd "${WATANE_SRC:-$kernel/../../watane}" && pwd)
+watane_src=${WATANE_SRC:-$kernel/../../watane}
+if [ ! -d "$watane_src" ]; then
+  echo "NOT RUN: Watane source checkout missing: $watane_src" >&2
+  exit 2
+fi
+watane=$(cd "$watane_src" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/kernel/wasm" "$tmp/agent/tests"

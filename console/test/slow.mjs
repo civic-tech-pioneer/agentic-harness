@@ -11,7 +11,8 @@ const all = readdirSync(dir).filter((f) => f.endsWith(".slow.mjs")).sort();
 const ALONE = ["long_timing.slow.mjs"];
 const scripts = all.filter((f) => !ALONE.includes(f));
 const env = { ...process.env, WA_UI_BUILT: "1" };
-// The scripts only read the one build, so they run side by side; their output is printed per script, in order.
+// Cap concurrency at four browser scripts to limit CPU and memory contention while keeping the shared build in use.
+// Print each script’s captured output in order after its batch finishes.
 const run = (s) => new Promise((done) => {
   const t = Date.now();
   const p = spawn(process.execPath, [dir + s], { env });

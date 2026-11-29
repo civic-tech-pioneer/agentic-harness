@@ -161,7 +161,7 @@ sys.exit(child.wait())
 }
 
 function readStamps(path) {
-  ensure(existsSync(path), `missing telemetry: ${path}; see AGENTS.md for the instrumented Watane build`);
+  ensure(existsSync(path), `missing telemetry: ${path}; see test/host/stage-d-tools/README.md for the instrumented Watane build`);
   return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => {
     const [at, marker, step] = line.split(" ");
     return { at: Number(at) / 1e6, marker, step };

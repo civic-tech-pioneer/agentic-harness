@@ -2,7 +2,12 @@
 # Slow production timer-origin check with Watane S136 or later and the scripted Responses server.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
-watane=$(cd "${WATANE_SRC:-$root/../watane}" && pwd)
+watane_src=${WATANE_SRC:-$root/../watane}
+if [ ! -d "$watane_src" ]; then
+  echo "NOT RUN: Watane source checkout missing: $watane_src" >&2
+  exit 2
+fi
+watane=$(cd "$watane_src" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cargo build --manifest-path "$root/kernel/Cargo.toml" --release --target wasm32-wasip2 -p agent-mod
