@@ -2163,4 +2163,206 @@ mod tests {
         assert_eq!(k.names_profile("p", None), vec!["open question"]);
         assert!(k.names_profile("p", Some("t3")).is_empty());
     }
+
+    // AC9: survivors of the first `cargo mutants` run that change a behaviour 9.10 states.
+
+    // Mutant: `id != stream` of `cancel_question` made `==`.
+    #[test]
+    fn ac9_cancel_question_drops_only_its_own_question() {
+        let mut k = leased();
+        k.manage_put_profile("page", "q", "{}").unwrap(); // t3
+        k.manage_put_profile("page", "r", "{}").unwrap(); // t4
+        k.cancel_question("t3");
+        assert!(cancelled(&k, "t3"));
+        assert_eq!(pending(&mut k.state), vec!["t4"]);
+        assert!(k.state.get("access-ask/t3").is_none());
+        assert!(k.state.get("stream/t3").is_none());
+        assert!(k.state.get("access-ask/t4").is_some());
+    }
+
+    // Mutant: `profile.len() > 1_048_576` of `manage_put_profile` made `==` or `>=`.
+    #[test]
+    fn ac9_put_profile_takes_one_mebibyte_and_refuses_one_byte_more() {
+        let mut k = leased();
+        let at = format!("{{}}{}", " ".repeat(1_048_576 - 2));
+        k.manage_put_profile("page", "fits", &at).unwrap();
+        let over = format!("{at} ");
+        assert_eq!(
+            k.manage_put_profile("page", "over", &over)
+                .unwrap_err()
+                .code(),
+            "too-large"
+        );
+    }
+    // Mutant: `|| !grammar_problems(..)` of `manage_put_profile` made `&&`; the `&&` of
+    // `valid_profile_text` made `||`; its size and parse guards weakened.
+    #[test]
+    fn ac9_a_profile_with_a_parse_problem_only_is_refused_and_not_valid() {
+        let wrong_type = r#"{"tools":"Read"}"#;
+        let (parsed, problems) = parse_profile(wrong_type);
+        assert!(!problems.is_empty() && grammar_problems(&parsed).is_empty());
+        let mut k = leased();
+        let before = asks(&k);
+        refused_with(
+            k.manage_put_profile("page", "w", wrong_type),
+            "profile",
+            "invalid profile",
+        );
+        assert_eq!(asks(&k), before);
+        assert!(!valid_profile_text(wrong_type));
+        assert!(!valid_profile_text(r#"{"max-turns":2,"max-turns":3}"#));
+        assert!(!valid_profile_text(r#"{"model":"é"}"#));
+        assert!(valid_profile_text("{}"));
+        let at = format!("{{}}{}", " ".repeat(1_048_576 - 2));
+        assert!(valid_profile_text(&at));
+        assert!(!valid_profile_text(&format!("{at} ")));
+    }
+    // Mutant: an arm of `default_field` deleted: an absent field must digest as its default.
+    #[test]
+    fn ac9_absent_fields_digest_as_their_defaults() {
+        let bare = field_digests("{}").unwrap();
+        let explicit = field_digests(
+            r#"{"backend":"claude","mode":"manual","ask":false,"partial":false,"persist":true,
+            "subagent-depth":1,"fallback-models":[],"tools":[],"toolsets":[],"delegates":[],
+            "allow":[],"deny":[],"subagents":[],"skills":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(changed_fields(Some(&bare), &explicit), Vec::<String>::new());
+        let changed = field_digests(r#"{"mode":"plan","ask":true,"persist":false}"#).unwrap();
+        assert_eq!(
+            changed_fields(Some(&bare), &changed),
+            vec!["mode", "ask", "persist"]
+        );
+    }
+    // Mutants: the reach lines of 9.10 (backend, mode, limits, sandbox network).
+    #[test]
+    fn ac9_reach_states_backend_mode_limits_and_network() {
+        let text = reach(r#"{"backend":"openai","model":"gpt-5"}"#, None).unwrap();
+        assert!(text.starts_with("ChatGPT, model gpt-5\n"), "{text}");
+        assert!(
+            !text.contains("Limits:") && !text.contains("Mode:"),
+            "{text}"
+        );
+        for (mode, meaning) in [
+            ("accept-edits", "file edits run without asking"),
+            ("plan", "plans only, changes nothing"),
+            ("dont-ask", "refuses what no rule allows, asks nobody"),
+        ] {
+            let text = reach(&format!(r#"{{"mode":"{mode}"}}"#), None).unwrap();
+            assert!(text.contains(&format!("Mode: {mode}, {meaning}")), "{text}");
+        }
+        assert!(!reach(r#"{"mode":"manual"}"#, None)
+            .unwrap()
+            .contains("Mode:"));
+        let text = reach(r#"{"max-turns":5}"#, None).unwrap();
+        assert!(text.ends_with("Limits: max-turns 5"), "{text}");
+        let shell = |network: &str| {
+            reach(
+                &format!(r#"{{"tools":["Bash"],"sandbox":{{"enabled":true{network}}}}}"#),
+                None,
+            )
+        };
+        assert!(shell("").unwrap().contains("Programs have no network"));
+        let ok = shell(r#","network":{"allowedDomains":["b-1.example.com","a.io"]}"#).unwrap();
+        assert!(
+            ok.contains("Programs may reach: a.io, b-1.example.com"),
+            "{ok}"
+        );
+        let long = |n: usize| format!(r#","network":{{"allowedDomains":["{}"]}}"#, "a".repeat(n));
+        assert!(shell(&long(253)).is_ok());
+        for bad in [long(254), r#","network":{"allowedDomains":[""]}"#.into()] {
+            refused_with(shell(&bad), "profile", "invalid network allowlist");
+        }
+        refused_with(
+            shell(r#","network":{"allowedDomains":["a_b"]}"#),
+            "profile",
+            "invalid network allowlist",
+        );
+        let text = reach(r#"{"ask":true}"#, None).unwrap();
+        assert!(
+            text.contains("Asks the mod that starts it before each other tool call"),
+            "{text}"
+        );
+    }
+
+    // Mutants: `manage_clients` pagination, standing and asking.
+    #[test]
+    fn ac9_clients_page_with_standing_and_open_questions() {
+        let mut k = leased();
+        put(
+            &mut k.state,
+            "clients",
+            &vec!["local/a", "local/b", "local/c"],
+        );
+        k.manage_put_profile("page", "q", r#"{"max-turns":2}"#)
+            .unwrap(); // t3
+        k.manage_on_item("t3", &granted());
+        k.manage_on_ended("t3");
+        let index = access::index(&mut k.state);
+        let digest = |name: &str| {
+            index
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .digest
+                .clone()
+        };
+        let entry = |name: &str, digest: String| AccessEntry {
+            profile: name.into(),
+            digest,
+            rev: index.iter().find(|r| r.name == name).unwrap().rev,
+        };
+        put(
+            &mut k.state,
+            "access/local/a",
+            &vec![entry("p", digest("p"))],
+        );
+        put(
+            &mut k.state,
+            "access/local/b",
+            &vec![entry("q", access::digest(b"old"))],
+        );
+        k.manage_allow("page", "local/c", "p").unwrap(); // t4 asks for c only
+        let all = k.manage_clients("page", None, 16).unwrap();
+        let names: Vec<_> = all.iter().map(|c| c.identity.as_str()).collect();
+        assert_eq!(names, ["page", "local/a", "local/b", "local/c"]);
+        assert_eq!(all[1].allowed[0].standing, Standing::Current);
+        assert_eq!(all[2].allowed[0].standing, Standing::Changed);
+        assert!(all[0].asking.is_empty() && all[1].asking.is_empty() && all[2].asking.is_empty());
+        assert_eq!(all[3].asking, vec!["t4"]);
+        let after_page = k.manage_clients("page", Some("page"), 2).unwrap();
+        let names: Vec<_> = after_page.iter().map(|c| c.identity.as_str()).collect();
+        assert_eq!(names, ["local/a", "local/b"]);
+        let last = k.manage_clients("page", Some("local/b"), 16).unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].identity, "local/c");
+        assert!(k
+            .manage_clients("page", Some("local/c"), 16)
+            .unwrap()
+            .is_empty());
+        // a stale row shows as stale whatever the entry says
+        let mut stale = access::index(&mut k.state);
+        stale.iter_mut().find(|r| r.name == "p").unwrap().stale = true;
+        put(&mut k.state, "profiles", &stale);
+        let all = k.manage_clients("page", None, 16).unwrap();
+        assert_eq!(all[1].allowed[0].standing, Standing::Stale);
+        assert_eq!(all[2].allowed[0].standing, Standing::Changed);
+    }
+
+    // Mutants: `manage_forget` unknown-client check and `retain` of `manage_forget`.
+    #[test]
+    fn ac9_forget_removes_only_that_client_and_refuses_an_unknown_one() {
+        let mut k = leased();
+        put(&mut k.state, "clients", &vec!["local/a", "local/b"]);
+        refused_with(
+            k.manage_forget("page", "local/x"),
+            "client",
+            "not a client of the kernel",
+        );
+        k.manage_forget("page", "local/a").unwrap();
+        assert_eq!(
+            read::<Vec<String>>(&mut k.state, "clients").unwrap(),
+            vec!["local/b"]
+        );
+    }
 }
