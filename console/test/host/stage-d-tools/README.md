@@ -5,11 +5,12 @@ Run on a quiet Linux machine with Chromium and Python 3. The journey test
 budget test needs a test build so it can pace the scripted Responses server
 and time actual commits, with fsync included.
 
-Apply the fixture patch on a disposable Watane worktree at
-`6cfe4c38762bf9310a8424de021ae21f6fc279aa` using
+Apply the fixture patch on a disposable Watane worktree at v0.1.1
+(`1354e999307f95420400b8218b324329b543b658`) using
 `git apply --unidiff-zero /path/to/agentic-harness/console/test/host/stage-d-tools/watane.patch`.
-Use that exact revision. Agentic-harness uses the host's resolved timer firing
-origin, which the older `548b4e1b` fixture revision does not export.
+Use that exact revision. The patch applies to v0.1.1; agentic-harness uses
+the host's resolved timer firing origin, which the older `548b4e1b` fixture
+revision does not export.
 In that worktree run `cargo build --locked -p watane-host -p watane-dev --bins`
 and put its `target/debug` on PATH. If `WATANE_BIN` or
 `WATANE_SCRIPTED_RESPONSES` is set, point it at the matching instrumented
