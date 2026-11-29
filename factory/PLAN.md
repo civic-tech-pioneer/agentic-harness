@@ -31,14 +31,13 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
-### S179: kernel upkeep after stage F (upkeep lane)
+### S180: kernel and console upkeep, second pass (upkeep lane)
 
-Sketched 2026-11-29 by Deputy Paper. Builder claude, reviewer codex: rule 3 says Codex (watane S177 and S178 went to Claude), but the Codex `watane` environment has no Rust toolchain (watane PLAN, Waiting on the human), and the kernel gate needs cargo. Upkeep lane, exempt from the size rule. In flight (cloud, builder claude, routine `trig_01FS6eoZC6oc59ag5mKABsFA`, 03:50 UTC).
+Sketched 2026-11-29 by Deputy Paper. Builder claude, reviewer codex: rule 3 says Codex (S179 and S176 went to Claude), but the Codex `watane` environment has no Rust toolchain (watane PLAN, Waiting on the human) and #114 and the S179 tests need cargo. Upkeep lane, exempt from the size rule. In flight (cloud, builder claude).
 
-Issues, guards first: #162 (S169 manager guards, F1.1 rest), #146 (stage-F guards pinned by tests); then #168 (S170 polish: provider delivery and wrapper dispatch coverage, `factoryoffers` description), #155 (stored-profile `gone` field), #112 (`design/LOG.md:9` attribution), #102 (TECHNICAL 9.3 spec drift). Outcomes: each issue's own check; the PR body lists `Fixes #<n>` per fixed issue, and an issue already fixed on main is closed with the commit that fixed it.
+Issues, guards first: #175 (S179 accepted risk into TECHNICAL 14 Not protected), #114 (core: case 22's idempotent half, the undo of S40's cut: after a restart, reissue an idempotent job under its key with the toolset reopened under the owner's origin, sent once the handle is usable); then #173, #174 (S179 polish tests), #112 (its remaining P2.3, P2.4, S138 r1 P1.x), #102 (its console item P1.2), #107, #120, #121. Outcomes: each issue's own check; `Fixes #<n>` per fixed issue; an issue already fixed on main is closed with its commit; one not worth doing is closed `not planned` with why.
 
-Touches: `kernel/`, `console/` only if #168 needs it, `design/TECHNICAL.md` and `design/LOG.md` (only those issues' lines). No interface change: a fix that would change `mods:agent@0.1.0` as TECHNICAL 2.3 and 9 write it goes back as `BLOCKED`. Protects: *guard* first. Boundary: TECHNICAL 14; the adversary runs if the diff touches its files.
-
+Touches: `kernel/`, `console/`, `design/TECHNICAL.md` and `design/LOG.md` (those issues' lines only). No interface change: a fix that would change `mods:agent@0.1.0` as TECHNICAL 2.3 and 9 write it goes back as `BLOCKED`. #114 must keep the cut's promise that the restart pass acts under no other origin than the owner's (TECHNICAL 9.5). Protects: *guard* first. Boundary: TECHNICAL 14; the adversary runs if the diff touches its files.
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
