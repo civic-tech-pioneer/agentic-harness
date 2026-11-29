@@ -623,6 +623,11 @@ impl<S: State, H: Host> Kernel<S, H> {
                 skills: Vec::new(),
             });
         };
+        if interrupting {
+            // The stop that follows discards a held input (S180 r1 F1.2): the request built here
+            // must not carry it either.
+            ls.held.clear();
+        }
         let pending = self.pending_for(rec, &ls, input);
         let freeing = u32::from(interrupting && matches!(ls.phase, Phase::Requesting { .. }));
         let launch = self.launch(rec, &mut ls, slots, a, &pending, freeing);
@@ -690,23 +695,27 @@ impl<S: State, H: Host> Kernel<S, H> {
             Some(l) => l,
             None => self.launch(rec, ls, cx.slots, cx.a, &pending, 0),
         };
-        if let Launch::Reissue = launch {
-            // The input waits for the owed outputs, which go into the wire first (case 22).
+        if ls.calls.iter().any(|c| c.st == CallState::Reissue) {
+            // The input waits for the owed outputs, which go into the wire first (case 22), also
+            // while the reopened toolset is not usable yet (S180 r1 F1.1).
             ls.held.extend(pending.inputs);
-            return self.reissue(rec, ls, cx);
-        }
-        if let Some(s) = &pending.summary {
-            ls.wire.restart_from_summary(&mut self.state, &rec.id, s)?;
-            ls.too_large = false;
-        }
-        let inputs: Vec<Value> = std::mem::take(&mut ls.held)
-            .into_iter()
-            .chain(pending.inputs)
-            .collect();
-        if !inputs.is_empty() {
-            let step = ls.wire.steps;
-            ls.wire
-                .append(&mut self.state, &rec.id, step, None, inputs)?;
+            if let Launch::Reissue = launch {
+                return self.reissue(rec, ls, cx);
+            }
+        } else {
+            if let Some(s) = &pending.summary {
+                ls.wire.restart_from_summary(&mut self.state, &rec.id, s)?;
+                ls.too_large = false;
+            }
+            let inputs: Vec<Value> = std::mem::take(&mut ls.held)
+                .into_iter()
+                .chain(pending.inputs)
+                .collect();
+            if !inputs.is_empty() {
+                let step = ls.wire.steps;
+                ls.wire
+                    .append(&mut self.state, &rec.id, step, None, inputs)?;
+            }
         }
         if let Some(t) = &ls.tools {
             if rec.handle.as_deref() != Some(t.handle.as_str()) {
@@ -1688,6 +1697,8 @@ impl<S: State, H: Host> Kernel<S, H> {
         ls.reset_turn();
         ls.consent = None;
         ls.items.clear();
+        // An input that waited for reissued outputs goes with the stopped turn (S180 r1 F1.2).
+        ls.held.clear();
         rec.deadlines
             .retain(|d| d.what != RETRY && d.what != RESUME);
         // A turn a quota stop ended already (9.3) resolves a child's root call as any end does.
