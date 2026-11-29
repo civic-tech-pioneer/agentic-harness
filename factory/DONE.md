@@ -949,3 +949,15 @@ Touches: `kernel/`, `harness/`, `production/`, `design/LOG.md`, `design/TECHNICA
 
 
 Digest: S187 merged 2026-11-29 16:17 UTC (PR #181, rebase). The timer-origin scripts on the harness and production scheduler now run in CI on watane v0.1.1; WASM `read` drains owed work again (P2.3); #112 closed, #107 left open for its spec-side items. Builder codex, reviewer claude; F0.ci then r1 0/8 approve. ~1.4 h in flight. Polish #183-#187, factory pin watane-mods#12.
+
+### S188: agentic-harness upkeep, S187 polish and the macOS gate flake (upkeep lane)
+
+Sketched 2026-11-29 by Deputy Scissors. Builder codex by rule 3 (last two handed out: S187 codex, S186 claude). Reviewer claude. Exempt from size (upkeep). spec-check not run: wording and a flake, each from a review or CI; no new rule. Gate scan: no human gate on the issues; stage F's gates unchanged.
+
+Issues, guard first: #182 (flaky, guard: the macOS gate failed once on PR #181's merge ref; find the failing check in run 46279357715's first attempt and fix its cause, factory/README.md "Flaky tests"), then polish #184, #183, #186, #185, #187.
+
+Outcomes: each issue's own check holds on the branch; the PR body says `Fixes #<n>` for each fixed one; one already fixed on main is closed with the commit that fixed it; CI green on all jobs, the macOS gate included.
+
+Touches: `AGENTS.md`, `design/TECHNICAL.md` (14, 16), `harness/run.sh`, `production/run.sh`, the stage-d tools and README, and the test or script #182's log names. Constraints: no interface or format change; #107 (a design decision) and #115 (watane's) stay out. Protects: *guard* (#182), *polish* (the rest).
+
+  Merged 2026-11-29 ~17:45 UTC by Deputy Scissors (PR #189, rebase). Digest: the macOS gate no longer flakes on the 50,000-skill refusal (a same-runner scaling check, ratio 8 with a 5 s ceiling, replaces the 1 s wall clock); S187's docs and scripts match the v0.1.1 pin and say NOT RUN without a Watane checkout. Fixed #182 #183 #184 #186 #187; #185 closed as fixed by 624eba8. Builder codex (GPT-6 Sol), reviewer claude; r1 1/5, r2 0/0 approve; adversary HELD, user-sim ACCEPTED. Accepted risk: a torn wire stamp that still reads as a number can hide a lost batch in Stage D metrics (TECHNICAL 14). About 1.3 h in flight.
