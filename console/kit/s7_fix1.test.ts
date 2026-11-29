@@ -35,11 +35,13 @@ describe("reducer indexing and output", () => {
     expect(reads).toBeLessThan(10);
   });
 
+  // `x.decided` is bookkeeping the frozen reducer never had (S180 r1 F1.3); a reader of the view ignores `x`.
+  const publicView = (v: SessionView): SessionView => { if (!v.x?.decided) return v; const { decided: _, ...x } = v.x; return { ...v, x }; };
   const same = (msgs: string[]) => {
     let a: SessionView = emptyView, b: SessionView = emptyView;
     msgs.forEach((m, k) => {
       a = reduce(a, m); b = oldReduce(b, m);
-      if (k % 25 === 0 || k === msgs.length - 1) expect(a).toEqual(b); // every step of short random runs: s7_fix1_random.test.ts
+      if (k % 25 === 0 || k === msgs.length - 1) expect(publicView(a)).toEqual(b); // every step of short random runs: s7_fix1_random.test.ts
     });
     expect(a.rows.length).toBeGreaterThan(0);
   };

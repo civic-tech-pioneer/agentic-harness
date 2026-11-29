@@ -56,7 +56,9 @@ export interface PlanItem { content: string; status: "pending"|"in_progress"|"co
 /** The reducer's own bookkeeping; a reader of the view ignores it. */
 export interface Internal { skip?: boolean; thoughtAt?: number; thoughtLast?: number; seq?: number; open?: { ask: Ask; title: string; call: ToolCall }[];
   /** Short decisions (9.4) whose ask entry the view did not hold: each has a placeholder decision row `e<i>` until its ask entry is read (`settleShort`). */
-  shorts?: { i: number; askI: number; id: string; kind: "ask" | "check"; decision: Decision }[] }
+  shorts?: { i: number; askI: number; id: string; kind: "ask" | "check"; decision: Decision }[];
+  /** The key of each ask's own decision row, by ask id (S180 r1 F1.3: a Stop relabels that row, never one with the same words). */
+  decided?: Record<string, string> }
 export interface SessionView {
   rows: Row[]; openAsks: string[]; turn: TurnState | null;
   queue: { n: number; input: string }[]; plan: PlanItem[] | null;
