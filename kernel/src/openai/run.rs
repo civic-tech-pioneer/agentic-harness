@@ -883,6 +883,8 @@ impl<S: State, H: Host> Kernel<S, H> {
         ls.phase = Phase::Idle;
         ls.reset_turn();
         ls.consent = None;
+        // A turn that ends, however it ends, discards an input it held (S180 r2 F2.2).
+        ls.held.clear();
         rec.deadlines
             .retain(|d| d.what != RETRY && d.what != RESUME);
         let idle = Turn::Idle {
