@@ -2,9 +2,10 @@
 //! "Pinned entries", cases 80 and 83), each pinned end to end so a path that falls back to another
 //! reason turns red.
 //!
-//! AC1 (`start` on a profile edited since the participant allowed it) is already pinned by
-//! `regress_s168::stale_profile_disappears_and_requires_readoption_and_reallow`, whose `start`
-//! after the re-adoption asserts "changed since the participant allowed it".
+//! AC1 (`start` on a profile edited since the participant allowed it) is pinned by
+//! `ac1_start_on_an_edited_root_says_changed` below, field and reason (S180-2, #174);
+//! `regress_s168::stale_profile_disappears_and_requires_readoption_and_reallow` asserts the
+//! reason alone.
 
 use agent_kernel::active::Slots;
 use agent_kernel::*;
@@ -231,6 +232,16 @@ fn child_of_edited_root() -> (K, String) {
     let (_root, kid, _other) = root_with_two(&mut k);
     edit_root(&mut k);
     (k, kid)
+}
+
+#[test]
+fn ac1_start_on_an_edited_root_says_changed() {
+    let mut k = kernel("");
+    edit_root(&mut k);
+    assert_eq!(
+        refusal_of(k.start("alice", "k", "root", "{}", IN)),
+        profile_refusal(CHANGED)
+    );
 }
 
 #[test]

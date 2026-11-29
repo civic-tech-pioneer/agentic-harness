@@ -1719,6 +1719,8 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         let mut ls = self.loop_for(rec);
         self.stop_for_timer_origin(rec, &mut ls, &mut cx)?;
+        // Defensive: `close_all_with` and `openai_stop` drop the ask, retry and resume deadlines;
+        // this also drops any other one, so a denied firing leaves no timer to rearm (9.5).
         rec.deadlines.clear();
         self.loop_save(&rec.id, &ls)
     }
@@ -1729,9 +1731,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         ls: &mut LoopState,
         cx: &mut Cx,
     ) -> Result<(), KernelError> {
-        let why = "Timer did not carry the session owner's authority";
+        let why = "Timer did not carry the session owner's authority; send again to continue";
         self.close_all_with(rec, cx.past, "timer-origin", cx.now, cx.work, false)?;
         self.openai_stop(rec, ls, cx)?;
+        if !rec.turn.is_active() {
+            // Already idle (only deadlines were left): nothing to fail, no `idle` entry to write.
+            return Ok(());
+        }
         ls.last_error = Some(why.into());
         let idle = Turn::Idle {
             stop: failed(why),

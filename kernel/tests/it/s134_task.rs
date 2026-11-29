@@ -1735,13 +1735,16 @@ fn adv_s169_refusal_cut_stalls_the_kernel() {
 #[test]
 fn ac4_huge_valid_profile_refuses_in_linear_time() {
     let mut k = kernel("");
-    let skills = (0..20_000)
+    let skills = (0..50_000)
         .map(|n| format!(r#"{{"name":"s{n}"}}"#))
         .collect::<Vec<_>>()
         .join(",");
     // valid by grammar, refused only because a child names no delegates
     let foreman = openai(&format!(r#","delegates":["x"],"skills":[{skills}]"#));
     assert!(foreman.len() <= 1 << 20);
+    let (parsed, problems) = parse_profile(&foreman);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(grammar_problems(&parsed).is_empty());
     k.state
         .put("profile/foreman", foreman.into_bytes())
         .unwrap();
@@ -1754,6 +1757,6 @@ fn ac4_huge_valid_profile_refuses_in_linear_time() {
     assert_eq!(out["err"]["code"], "refused", "{out}");
     assert!(
         took < std::time::Duration::from_secs(1),
-        "one refused task call on 20,000 skills took {took:?}"
+        "one refused task call on 50,000 skills took {took:?}"
     );
 }
