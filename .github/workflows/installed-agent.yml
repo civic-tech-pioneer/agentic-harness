@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          ref: 094804b8fa1f17d3ba534b4fb9e16f5303b2d6f4 # Watane main, S172 (agent-access, caller.connection)
+          ref: 1354e999307f95420400b8218b324329b543b658 # Watane v0.1.1
           path: work/watane
           persist-credentials: false
       - name: Install desktop build dependencies
@@ -32,9 +32,18 @@ jobs:
           rustup show
           cargo build --locked -p watane-app -p watane-dev --features watane-app/driver --bins
           echo "WATANE_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
       - name: Test the installed releases
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           rustup target add wasm32-wasip2
           xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
+      - name: Test timer origin on the Harness and production scheduler
+        env:
+          WATANE_SRC: ${{ github.workspace }}/work/watane
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          rustup target add wasm32-wasip2
+          bash kernel/wasm/tests/harness/run.sh
+          bash kernel/wasm/tests/production/run.sh
