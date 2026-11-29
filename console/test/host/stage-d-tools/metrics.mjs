@@ -109,7 +109,10 @@ export function openaiPageCoverage(wire, seen, stored, from, to, stopAt, receipt
   const acceptedMessages = new Set(stored
     .filter(({ kind, i, body }) => kind === "message" && body.role === "agent" && confirmed && i < interrupted.i)
     .map(({ body }) => sourceMarker(body.content?.[0]?.text ?? "")));
-  const steps = wire.filter(({ marker, step }) => marker === step).sort((a, b) => a.at - b.at);
+  const starts = wire.filter(({ marker, step }) => marker === step);
+  // A torn stamp line reads as NaN, which no window holds: report the step instead of dropping it (S145 r1, #107 P1.2).
+  for (const { marker } of starts.filter(({ at }) => !Number.isFinite(at))) faults.push(`${marker}: its start stamp is unreadable`);
+  const steps = starts.filter(({ at }) => Number.isFinite(at)).sort((a, b) => a.at - b.at);
   const tail = confirmed ? steps.findLast(({ at }) => at <= interrupted.at) : undefined;
   // A cancelled stream can still answer taken for a batch it discarded. The
   // stored turn uses whole milliseconds, so count receipts in its millisecond.
