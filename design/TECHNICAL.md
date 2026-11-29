@@ -1181,7 +1181,7 @@ wire") are this JSON; the entry has no `activity`.
     | Claude, `running` or `waiting` | each open ask or check is decided `deny`, `by: kernel`, reason `restart` (a Claude ask has no kernel deadline, 9.6; it expires only at the host, 4.5), and each ask with a pending answer is decided with that answer (9.8 rule 4); the turn becomes `unknown` (written as a `turn` entry and pushed) and the session leaves `active/`; the queue is kept. A tool call that was streamed but has no `tool` entry gets none: it ran inside `claude`, whose process is gone, and the kernel stores no open calls; the `unknown` turn entry after it ends the turn |
     | OpenAI child, `paused` | drop and cancel its `resume` deadline, set the loop idle and the turn `unknown`, and leave the queue and transcript for explicit owner continuation (R5). This holds for every child, also one whose delegated call resolved long before (intended: a child resumes only on its owner's word after a restart, S134, P1.8 of S132) |
     | Other `paused` sessions | unchanged; its `resume` deadline and timer are kept (7). Only the OpenAI loop writes `paused` (9.5); 9.8 gives nothing for a Claude rate limit, so a slice that adds one adds its row here |
-    | OpenAI, `running` (loop `requesting`, `ready` in the FIFO or not, `retrying` or `tools`) or `waiting` (a tool approval open) | the turn stops: each open ask is decided `deny`, `by: kernel`, reason `restart`, and its `ask` deadline goes; every open job gets `aborted`, `idempotent` ones included, and every `pending` call too; the `retry` deadline goes; the loop goes to `idle` and the turn becomes `unknown` (written as a `turn` entry and pushed), with the transcript up to the last finished message, and the session leaves `active/`; the queue is kept. A `stopped {quota}` that recording the aborts gives stays. The step makes no model request, no toolset operation (open, describe or call) and no consent for it, whatever origin runs it (the pass runs under another owner's call); cancelling a stale timer is housekeeping it may do. An OpenAI turn does not continue by itself after a restart, and an idempotent job is not run again under its key: known limits (the deputy's cut, 2026-11-25; case 22). A message finished in the window between its transcript entry and `response.completed` when the host restarts is shown but is not in the model's history; the owner can repeat it: a known limit (the deputy, r4 F4.3) |
+    | OpenAI, `running` (loop `requesting`, `ready` in the FIFO or not, `retrying` or `tools`) or `waiting` (a tool approval open) | the turn stops: each open ask is decided `deny`, `by: kernel`, reason `restart`, and its `ask` deadline goes; every open job and every `pending` call gets `aborted`, except an allowed call (open or `pending`) of a tool described `idempotent`, which is kept in `loop/<id>.calls` as `reissue` (case 22); the `retry` deadline goes; the loop goes to `idle` and the turn becomes `unknown` (written as a `turn` entry and pushed), with the transcript up to the last finished message, and the session leaves `active/`; the queue is kept. A `stopped {quota}` that recording the aborts gives stays. The step makes no model request, no toolset operation (open, describe or call) and no consent for it, whatever origin runs it (the pass runs under another owner's call); cancelling a stale timer is housekeeping it may do. An OpenAI turn does not continue by itself after a restart: a known limit (the deputy's cut, 2026-11-25); the owner's next message runs the kept calls again under their keys (9.5 "After a restart", S180). A message finished in the window between its transcript entry and `response.completed` when the host restarts is shown but is not in the model's history; the owner can repeat it: a known limit (the deputy, r4 F4.3) |
     | `idle`, `unknown`, `resume-lost` (not listed; reached only by R6) | each Claude ask or check still open or pending (left by an `unknown` `ask-resolved`, or an `interrupt` that `claude` did not follow with `control_cancel_request`) is closed as in the Claude row above, in every state (as built), `restart` for an open one and its answer for a pending one, the turn kept; then only the stale keys go; a Claude session's provider stream of an older boot counts as released, so its next `say` opens a new provider stream and resumes with `session {resume}` (`persist: false`: a fresh session), as after the idle release; no slot count is decremented for it (R1 zeroed the kernel's, the owner's reads zero by its boot tag) |
 
     A restarted OpenAI parent aborts its outstanding `task` calls with the
@@ -1553,20 +1553,29 @@ In the `queue` item, `input` is the input's JSON as a string (2.3
 - **After a restart:** the session's restart step (9.3, R4) stops a
   `running` turn, in `requesting`, `ready`, `retrying` or `tools`, and a
   `waiting` one (its open asks are denied `by: kernel`, reason `restart`, and
-  their deadlines go): every open job gets `aborted`, `idempotent` ones included, and every `pending` call
-  too; the `retry` deadline goes; the loop goes to `idle` and the turn to
+  their deadlines go): every open job and every `pending` call gets `aborted`,
+  except an allowed call (open or `pending`) of a tool the toolset described
+  `idempotent` (not `task` or `skill`), which is kept, owed, as `reissue` in
+  `loop/<id>.calls` (case 22); the `retry` deadline goes; the loop goes to `idle` and the turn to
   `unknown`, not running, with the transcript up to the last finished
   message (J11). A `stopped {quota}` that recording the aborts gives stays.
   The step makes no model request, no toolset operation (open, describe or
   call) and so no consent for the session, under any origin (it may run in
   the restart pass, under another owner's call). `paused` is unchanged. The owner's next `say` continues the session in her own call:
   its request carries the wire history, the aborted outputs included, and her
-  input (R5). Known limits for now (the deputy's cut, 2026-11-25): an OpenAI
-  turn does not continue by itself after a restart; an idempotent job is
-  aborted, not run again under its key (case 22's idempotent half, not yet
-  built); and the kernel opens no toolset again, so a handle kept from an
-  earlier boot (the host keeps handles in memory) fails each later job, whose
-  output is then the host's error.
+  input (R5). When the session owes `reissue` calls (S180), that request waits
+  for them: in her call, the toolset is opened again (a handle carries the
+  boot it was opened in, `loop/<id>.tools.boot`, and one of an earlier boot is
+  opened anew at the session's next request, since the host keeps handles in
+  memory), and once the new handle is usable (its describe succeeds; else the
+  "opening toolset" retry, whose firing must carry her origin, AGT-T-138) the
+  kept calls run again as jobs under their original keys (`<session>/<call_id>`),
+  in call order within the job slots; her input waits in `loop/<id>.held` and
+  goes into the wire after their outputs, with the next request. `interrupt`,
+  `cancel` and `delete` abort owed calls like open ones. The restart step and
+  any call or firing of another origin never reissue. Known limit (the
+  deputy's cut, 2026-11-25): an OpenAI turn does not continue by itself after
+  a restart; it waits for the owner's message.
 - **AGT-T-138 Timer authority** (F-AGENT-7, AGT-F-26, AGT-F-28). The immutable
   `session/<id>.owner` binds `s/<id>` when the kernel arms it. The expected
   owner is the authenticated immediate `caller.identity()` that owns the
@@ -1595,7 +1604,8 @@ In the `queue` item, `input` is the input's JSON as a string (2.3
   FIFO rules. The global
   restart pass and Claude idle release perform housekeeping.
   A durable timed pause of an enabled owner mod can resume after restart.
-  Case 22 still applies to jobs and running turns.
+  Case 22 applies to jobs and running turns: an idempotent call runs again only
+  in the owner's call or a firing of her origin (9.5 "After a restart").
   Known limit (S133 P1.12): the read carries no install generation. The
   kernel compares identities and relies on Watane's checks at resolution and
   apply. It cannot distinguish installations that share the same identity.
@@ -3017,7 +3027,8 @@ interrupt the next turn, including its queued input; `persist: false` is not
 built for OpenAI root or child sessions; a message finished between its
 transcript write and `response.completed` can be shown after a host restart
 yet be missing from model history; after restart, open OpenAI tool jobs are
-aborted, including idempotent ones, with no toolset reopening or reissue; a
+aborted, except idempotent ones, which run again only at the owner's next message (no reissue
+without her call: a turn does not continue by itself); a
 full kernel-facing stream at a launch deadline or an early Claude ending can
 lose the reason text, though denial or cancellation is immediate; a
 hand-published provider release that bypasses `publish-test-mods.sh` may
@@ -3186,9 +3197,11 @@ of `spec/VISION.md`.
 21. Kill after the commit of a request and before its effect: the effect
     happens once after restart.
 22. After a restart, an idempotent job runs again under its key; a
-    non-idempotent one gets `aborted`. (OpenAI: the idempotent half is not
-    yet built; every open job gets `aborted` and the turn becomes `unknown`,
-    9.5 "After a restart".) A durable pause can resume when the host
+    non-idempotent one gets `aborted`. (OpenAI: the turn becomes `unknown`
+    with the idempotent calls kept; the owner's next message reopens the
+    toolset and runs them again under their keys in her call, before the
+    request, 9.5 "After a restart"; the restart step under any origin makes no
+    toolset call.) A durable pause can resume when the host
     resolves the firing to its bound owner. A missing, kernel fallback or
     foreign origin stops locally, including for a timer armed through a
     front mod. No model request, toolset operation or consent follows.
@@ -3429,13 +3442,14 @@ of `spec/VISION.md`.
     after a restart an OpenAI session `running` in `requesting`, `ready`,
     `retrying` or `tools`, or `waiting` (its asks denied `by: kernel`, reason
     `restart`), becomes `unknown` with its loop `idle`: every open
-    job (idempotent ones included, case 22) and every `pending` call gets
-    `aborted`, the `retry` deadline goes, it takes no request slot and no FIFO
+    job and every `pending` call gets `aborted` except the allowed calls of an
+    idempotent tool, kept as `reissue` (case 22), the `retry` deadline goes, it takes no request slot and no FIFO
     place, and the step (in the pass, under another owner's call, or in the
     owner's own, R6) makes no model request, toolset operation or consent; a
     `stopped {quota}` that recording the aborts gives stays, with no request;
     the owner's next `say` sends one request, in her call, with the aborted
-    outputs; a `say` that finds no request slot is refused `busy`, queues
+    outputs (when calls are kept, it first reopens the toolset and runs them
+    under their keys, and the request follows their outputs); a `say` that finds no request slot is refused `busy`, queues
     nothing, and nothing is sent for it in another owner's call. `paused`
     sessions (either backend) are unchanged, their deadlines and timer kept.
 71. (9.3, R6) After a restart, each of `attach`, `read`, `say` and `answer`

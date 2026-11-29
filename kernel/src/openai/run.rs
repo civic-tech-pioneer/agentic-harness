@@ -11,7 +11,7 @@ use crate::active::Slots;
 use crate::adapters::responses;
 use crate::error::KernelError;
 use crate::openai::answer::{self, backoff_ms, Failure, Sse};
-use crate::openai::tools::{Call, Policy, SetupError, ToolSet, JOB};
+use crate::openai::tools::{Call, CallState, Policy, SetupError, ToolSet, JOB};
 use crate::openai::wire::{user_message, BodyArgs, Wire, WireItem, COMPACT_THRESHOLD};
 use crate::openai::{skill, task};
 use crate::overlay::apply_overlay;
@@ -125,6 +125,10 @@ pub struct LoopState {
     /// The calls of the step that have no output yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<Call>,
+    /// The input items of the owner's message that wait for the outputs of reissued calls
+    /// (case 22): they go into the wire after those outputs, with the next request.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Value>,
     /// The step's calls run one after another (a tool that is not `parallel`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub serial: bool,
@@ -198,6 +202,9 @@ pub(crate) enum Launch {
     Host(String),
     /// The new toolset handle needs the opening call to commit.
     OpeningToolset,
+    /// The toolset is usable and the session owes idempotent calls from before a restart: they
+    /// run again before the request (case 22).
+    Reissue,
     /// The toolsets wait for the participant's consent (9.5): the request is tried again.
     Consent(String),
     /// The toolsets cannot be opened: the turn ends `failed`.
@@ -516,15 +523,28 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Launch::Busy;
         }
         let task_active = crate::openai::tools::delegating(rec, ls);
-        match self.tools_setup(ls, task_active) {
+        match self.tools_setup(ls, task_active, slots.boot) {
             Ok(()) => {}
             Err(SetupError::Opening) => return Launch::OpeningToolset,
             Err(SetupError::Consent(what)) => return Launch::Consent(what),
             Err(SetupError::Failed(e)) => return Launch::Failed(e),
         }
+        if ls.calls.iter().any(|c| c.st == CallState::Reissue) {
+            return Launch::Reissue;
+        }
         if pending.summary.is_some() {
             ls.wire.trim = None;
         }
+        let held;
+        let pending = if ls.held.is_empty() {
+            pending
+        } else {
+            held = Pending {
+                summary: pending.summary.clone(),
+                inputs: ls.held.iter().chain(&pending.inputs).cloned().collect(),
+            };
+            &held
+        };
         let items = self.preview(rec, ls, pending);
         let reasoning = ls.effort.as_ref().map(|e| json!({ "effort": e }));
         let tools = request_tools(rec, ls);
@@ -670,14 +690,23 @@ impl<S: State, H: Host> Kernel<S, H> {
             Some(l) => l,
             None => self.launch(rec, ls, cx.slots, cx.a, &pending, 0),
         };
+        if let Launch::Reissue = launch {
+            // The input waits for the owed outputs, which go into the wire first (case 22).
+            ls.held.extend(pending.inputs);
+            return self.reissue(rec, ls, cx);
+        }
         if let Some(s) = &pending.summary {
             ls.wire.restart_from_summary(&mut self.state, &rec.id, s)?;
             ls.too_large = false;
         }
-        if !pending.inputs.is_empty() {
+        let inputs: Vec<Value> = std::mem::take(&mut ls.held)
+            .into_iter()
+            .chain(pending.inputs)
+            .collect();
+        if !inputs.is_empty() {
             let step = ls.wire.steps;
             ls.wire
-                .append(&mut self.state, &rec.id, step, None, pending.inputs)?;
+                .append(&mut self.state, &rec.id, step, None, inputs)?;
         }
         if let Some(t) = &ls.tools {
             if rec.handle.as_deref() != Some(t.handle.as_str()) {
@@ -703,6 +732,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 self.end_turn(rec, ls, cx, failed(e))
             }
             Launch::OpeningToolset => self.retry(rec, ls, cx, attempt, "opening toolset".into()),
+            Launch::Reissue => unreachable!("handled above"),
             Launch::Consent(what) => {
                 ls.consent = Some(what.clone());
                 self.retry(rec, ls, cx, attempt, format!("consent-pending({what})"))?;
@@ -713,6 +743,33 @@ impl<S: State, H: Host> Kernel<S, H> {
                 Ok(())
             }
         }
+    }
+
+    /// Case 22 (9.5 "After a restart"): in the owner's own call, or a firing of her origin, with
+    /// the toolset reopened and usable, the calls a restart kept run again under their keys, in
+    /// call order within the job slots; the request follows their outputs.
+    fn reissue(
+        &mut self,
+        rec: &mut Record,
+        ls: &mut LoopState,
+        cx: &mut Cx,
+    ) -> Result<(), KernelError> {
+        for c in &mut ls.calls {
+            if c.st == CallState::Reissue {
+                c.st = CallState::Pending;
+            }
+        }
+        if let Some(t) = &ls.tools {
+            if rec.handle.as_deref() != Some(t.handle.as_str()) {
+                rec.handle = Some(t.handle.clone());
+            }
+        }
+        if ls.consent.take().is_some() {
+            let push = running_push(rec, None);
+            cx.work.pushes.extend(push);
+        }
+        ls.phase = Phase::Tools { wait: None };
+        self.settle_calls(rec, ls, cx, false)
     }
 
     fn register_request(
@@ -1799,6 +1856,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         let before = rec.deadlines.clone();
         let past = a.past;
+        // Case 22: an allowed call of an idempotent tool is kept, owed, not aborted; the owner's
+        // next message runs it again under its key, in her own call.
+        let kept = Self::take_reissue(rec, &mut ls);
         self.close_all_with(rec, past, "restart", now, work, false)?;
         let mut cx = Cx {
             slots,
@@ -1809,6 +1869,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             dirty: false,
         };
         self.openai_stop(rec, &mut ls, &mut cx)?;
+        ls.calls = kept;
         if rec.turn.is_active() {
             self.turn_to(rec, past, Turn::Unknown, now, cx.work)?;
         }

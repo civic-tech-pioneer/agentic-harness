@@ -1121,11 +1121,12 @@ fn ac6_the_kernel_s_sixteen_job_slots_hold_for_a_third_owner() {
 
 // ---- AC7: restart
 
-/// 9.5 "After a restart" (the deputy, 2026-11-24 and 2026-11-25): every open job is aborted,
-/// `idempotent` ones included, and the turn becomes `unknown` with no request; running them
-/// again is not built yet (case 22's idempotent half). The owner's `say` sends the outputs.
+/// 9.5 "After a restart", case 22 (S180-1 AC1, AC2): the restart step aborts the open job of a
+/// tool that is not `idempotent` and keeps the idempotent one, owed, with no host call; the turn
+/// becomes `unknown` with no request. The owner's `say` reopens the toolset and runs the kept job
+/// again under its key, in her call; its output, the abort and then her input go in one request.
 #[test]
-fn ac7_a_restart_aborts_every_open_job_idempotent_ones_included() {
+fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
     let mut k = kernel();
     // notes_a is idempotent, notes_b is not.
     let id = session_with_calls(
@@ -1139,22 +1140,215 @@ fn ac7_a_restart_aborts_every_open_job_idempotent_ones_included() {
     );
     assert_eq!(calls_of(&k).len(), 2);
     k.host.generation = 2;
+    let from = k.host.calls.len();
     k.read("alice", &id, 0, None, 10).unwrap();
-    assert_eq!(calls_of(&k).len(), 2, "no job runs again");
+    assert_eq!(
+        tools_effects_from(&k, from),
+        [],
+        "the step makes no toolset call"
+    );
     assert_eq!(slots(&mut k).job, 0);
     assert_eq!(starts(&k).len(), 1, "no request follows");
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     assert_eq!(lp(&mut k, &id)["state"], "idle");
-    k.say("alice", &id, "s1", IN).unwrap();
+    let kept = lp(&mut k, &id)["calls"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0]["st"], "reissue");
+    assert_eq!(kept[0]["item"]["call_id"], "c1");
+    k.say("alice", &id, "s1", r#"[{"type":"text","text":"go on"}]"#)
+        .unwrap();
+    assert_eq!(
+        tools_effects_from(&k, from)
+            .into_iter()
+            .filter(|c| matches!(c, HostCall::ToolsOpen { .. }))
+            .count(),
+        1,
+        "the say reopens the toolset"
+    );
+    let calls = calls_of(&k);
+    assert_eq!(calls.len(), 3, "c1 runs again");
+    assert_eq!(calls[2].0, "h2", "on the new handle");
+    assert_eq!(calls[2].1, format!("{id}/c1"), "under its original key");
+    assert_eq!(starts(&k).len(), 1, "no request before the job ends");
+    assert_eq!(lp(&mut k, &id)["state"], "tools");
+    assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
+    let (_, job) = jobs(&mut k, &id).pop().unwrap();
+    finish(&mut k, &job, json!("again"));
     let reqs = starts(&k);
     assert_eq!(reqs.len(), 2);
+    let mut outs = outputs(&reqs[1]);
+    outs.sort();
     assert_eq!(
-        outputs(&reqs[1]),
+        outs,
         [
-            ("c1".to_string(), "aborted".to_string()),
+            ("c1".to_string(), "\"again\"".to_string()),
             ("c2".to_string(), "aborted".to_string()),
         ]
     );
+    let input = body_of(&reqs[1])["input"].as_array().unwrap().clone();
+    assert!(
+        input.last().unwrap().to_string().contains("go on"),
+        "her input follows the outputs: {input:?}"
+    );
+}
+
+/// The `agent-tools` calls made at or after `from`.
+fn tools_effects_from(k: &K, from: usize) -> Vec<HostCall> {
+    k.host.calls[from..]
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                HostCall::ToolsOpen { .. }
+                    | HostCall::ToolsDescribe { .. }
+                    | HostCall::ToolsCall { .. }
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// S180-1 AC3: a toolset just reopened is not used in the call that opened it; the job is sent at
+/// the retry firing of the owner's origin, under its key.
+#[test]
+fn ac7_a_reissue_waits_for_the_reopened_handle_to_be_usable() {
+    let mut k = kernel();
+    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.host.tools_describe_error = Some("unknown-handle".into());
+    k.say("alice", &id, "s1", IN).unwrap();
+    assert_eq!(
+        calls_of(&k).len(),
+        1,
+        "nothing is sent on a handle not yet usable"
+    );
+    assert_eq!(lp(&mut k, &id)["state"], "retrying");
+    assert_eq!(lp(&mut k, &id)["last-error"], "opening toolset");
+    k.host.tools_describe_error = None;
+    k.host.now += 1_000;
+    k.host.firing_origin = Some("alice".into());
+    k.timer(&format!("s/{id}"));
+    let calls = calls_of(&k);
+    assert_eq!(calls.len(), 2, "the firing of her origin sends it");
+    assert_eq!(calls[1].1, format!("{id}/c1"));
+    assert_eq!(starts(&k).len(), 1, "the request waits for the output");
+}
+
+/// S180-1 AC3: a retry firing of another origin runs nothing kept: the turn stops by the timer
+/// origin rule, with no toolset call and no request.
+#[test]
+fn ac7_a_foreign_firing_never_reissues() {
+    let mut k = kernel();
+    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.host.tools_describe_error = Some("unknown-handle".into());
+    k.say("alice", &id, "s1", IN).unwrap();
+    k.host.tools_describe_error = None;
+    k.host.now += 1_000;
+    k.host.firing_origin = Some("bob".into());
+    let from = k.host.calls.len();
+    k.timer(&format!("s/{id}"));
+    assert_eq!(
+        tools_effects_from(&k, from),
+        [],
+        "no toolset call under bob"
+    );
+    assert_eq!(starts(&k).len(), 1, "no request under bob");
+    assert!(!rec(&mut k, &id).turn.is_active());
+    assert!(
+        lp(&mut k, &id)["calls"]
+            .as_array()
+            .is_none_or(|c| c.is_empty()),
+        "{}",
+        lp(&mut k, &id)
+    );
+}
+
+/// S180-1 AC4: pending idempotent calls are kept too and run again in call order within the
+/// session's job slots.
+#[test]
+fn ac7_pending_idempotent_calls_are_reissued_in_order() {
+    let mut k = kernel();
+    let calls: Vec<Value> = (1..=10)
+        .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
+        .collect();
+    let id = session_with_calls(&mut k, "alice", "k", &calls);
+    assert_eq!(calls_of(&k).len(), 8);
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    assert_eq!(lp(&mut k, &id)["calls"].as_array().unwrap().len(), 10);
+    k.say("alice", &id, "s1", IN).unwrap();
+    let again: Vec<String> = calls_of(&k)[8..].iter().map(|c| c.1.clone()).collect();
+    let want: Vec<String> = (1..=8).map(|n| format!("{id}/c{n}")).collect();
+    assert_eq!(again, want, "the session's eight job slots, in call order");
+    for (_, j) in jobs(&mut k, &id) {
+        finish(&mut k, &j, json!(1));
+    }
+    let tail: Vec<String> = calls_of(&k)[16..].iter().map(|c| c.1.clone()).collect();
+    assert_eq!(tail, [format!("{id}/c9"), format!("{id}/c10")]);
+    for (_, j) in jobs(&mut k, &id) {
+        finish(&mut k, &j, json!(1));
+    }
+    let reqs = starts(&k);
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(outputs(&reqs[1]).len(), 10);
+    assert!(outputs(&reqs[1]).iter().all(|(_, o)| o == "1"));
+}
+
+/// S180-1 AC5: `interrupt`, `cancel` and `delete` of a session that owes calls abort them like
+/// any open call: none is sent afterwards.
+#[test]
+fn ac7_owed_calls_end_with_interrupt_cancel_and_delete() {
+    for how in ["interrupt", "cancel", "delete"] {
+        let mut k = kernel();
+        let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+        k.host.generation = 2;
+        k.read("alice", &id, 0, None, 10).unwrap();
+        k.host.tools_describe_error = Some("unknown-handle".into());
+        k.say("alice", &id, "s1", IN).unwrap();
+        k.host.tools_describe_error = None;
+        match how {
+            "interrupt" => k.interrupt("alice", &id, None).map(|_| ()).unwrap(),
+            "cancel" => k.cancel("alice", &id).map(|_| ()).unwrap(),
+            _ => k.delete("alice", &id).map(|_| ()).unwrap(),
+        }
+        k.host.now += 10_000;
+        k.host.firing_origin = Some("alice".into());
+        k.timer(&format!("s/{id}"));
+        assert_eq!(calls_of(&k).len(), 1, "{how}: nothing runs again");
+        if how != "delete" {
+            assert!(
+                lp(&mut k, &id)["calls"]
+                    .as_array()
+                    .is_none_or(|c| c.is_empty()),
+                "{how}: {}",
+                lp(&mut k, &id)
+            );
+        }
+    }
+}
+
+/// S180-1 AC6: an idle session's toolset handle of an earlier boot is opened again at its next
+/// `say`, in her call; in the same boot it is kept.
+#[test]
+fn ac7_a_handle_of_an_earlier_boot_is_reopened_at_the_next_request() {
+    let mut k = kernel();
+    let id = session_with_calls(&mut k, "alice", "k", &[]);
+    assert_eq!(k.host.next_handle, 1);
+    k.say("alice", &id, "s1", IN).unwrap();
+    let s = stream_of(&mut k, &id);
+    feed(&mut k, &s, vec![sse_head(), completed(&[])]);
+    k.provider_ended_with(&s, None).unwrap();
+    assert_eq!(k.host.next_handle, 1, "the same boot keeps its handle");
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    assert_eq!(k.host.next_handle, 1, "the restart step opens nothing");
+    k.say("alice", &id, "s2", IN).unwrap();
+    assert_eq!(k.host.next_handle, 2, "the next request reopens it");
+    assert_eq!(lp(&mut k, &id)["tools"]["handle"], "h2");
+    assert_eq!(lp(&mut k, &id)["state"], "requesting");
 }
 
 /// Pending calls are aborted too: starting them would call `agent-tools` on the old boot's
@@ -1463,11 +1657,11 @@ fn tools_effects(k: &K) -> Vec<HostCall> {
 
 // ---- review r2
 
-/// F2.1 (the deputy's ruling, 9.5 "After a restart"): an open job of an idempotent tool is
-/// aborted after a restart, like any other; no toolset is opened and no job is sent again
-/// (and, by the r3 cut, no request: the turn is `unknown`).
+/// F2.1 (9.5 "After a restart"; case 22 since S180): the restart step keeps an open job of an
+/// idempotent tool, owed, and opens no toolset and sends no job again (and, by the r3 cut, no
+/// request: the turn is `unknown`).
 #[test]
-fn review_restart_aborts_an_idempotent_job_and_opens_and_calls_nothing() {
+fn review_restart_keeps_an_idempotent_job_and_opens_and_calls_nothing() {
     let mut k = kernel();
     let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
     assert_eq!(calls_of(&k).len(), 1);
@@ -1479,11 +1673,13 @@ fn review_restart_aborts_an_idempotent_job_and_opens_and_calls_nothing() {
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     assert_eq!(lp(&mut k, &id)["state"], "idle");
     assert_eq!(slots(&mut k).job, 0);
+    assert_eq!(lp(&mut k, &id)["calls"][0]["st"], "reissue");
 }
 
 /// F2.2: the restart pass steps the sessions of every owner under the origin of the call that
-/// armed it; it makes no `agent-tools` call for them. Open jobs (idempotent ones included) and
-/// pending calls are aborted, and each turn becomes `unknown` (the r3 cut: no request).
+/// armed it; it makes no `agent-tools` call for them. Their open and pending idempotent calls are
+/// kept, owed (case 22), and each turn becomes `unknown` (the r3 cut: no request). Each owner's
+/// next message runs her own again, in her call, before any request.
 #[test]
 fn review_the_restart_pass_makes_no_tools_effect_under_another_owner() {
     let mut k = kernel();
@@ -1518,16 +1714,36 @@ fn review_the_restart_pass_makes_no_tools_effect_under_another_owner() {
         assert_eq!(lp(&mut k, id)["jobs"].as_u64().unwrap_or(0), 0);
     }
     assert_eq!(starts(&k), Vec::<Value>::new(), "no request in the pass");
-    // Each owner's next message sends the aborted outputs, in her own call.
+    // Each owner's next message runs her kept calls again, in her own call, under their keys.
+    let from = k.host.calls.len();
     k.say("alice", &a, "s1", IN).unwrap();
+    let keys = |k: &K, from: usize| -> Vec<String> {
+        tools_effects_from(k, from)
+            .into_iter()
+            .filter_map(|c| match c {
+                HostCall::ToolsCall { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(keys(&k, from), [format!("{a}/c1")]);
+    let mid = k.host.calls.len();
     k.say("bob", &b, "s1", IN).unwrap();
-    let reqs = starts(&k);
-    assert_eq!(reqs.len(), 2);
-    let mut outs: Vec<usize> = reqs.iter().map(|r| outputs(r).len()).collect();
-    outs.sort();
-    assert_eq!(outs, [1, 10]);
-    assert!(reqs.iter().flat_map(outputs).all(|(_, o)| o == "aborted"));
-    assert_eq!(slots(&mut k).job, 0);
+    let bob = keys(&k, mid);
+    assert_eq!(
+        bob,
+        (1..=8).map(|n| format!("{b}/c{n}")).collect::<Vec<_>>()
+    );
+    let opens = k.host.calls[from..]
+        .iter()
+        .filter(|c| matches!(c, HostCall::ToolsOpen { .. }))
+        .count();
+    assert_eq!(opens, 2, "one reopen per session, each in its owner's say");
+    assert_eq!(
+        starts(&k),
+        Vec::<Value>::new(),
+        "no request before the outputs"
+    );
 }
 
 // ---- review r3 (the deputy's cut, 2026-11-25: J11 "shows the session as not running")
@@ -1605,7 +1821,7 @@ fn review_a_restarted_mid_turn_session_reads_not_running_and_the_pass_sends_noth
     let mut k = kernel();
     // Tools: eight open jobs and two pending.
     let calls: Vec<Value> = (1..=10)
-        .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
+        .map(|n| call_of(&format!("c{n}"), "notes_b", "{}"))
         .collect();
     let tools = session_with_calls(&mut k, "alice", "k1", &calls);
     // Requesting: a request in flight.
@@ -1677,7 +1893,7 @@ fn review_a_read_after_a_restart_steps_the_session_and_sends_nothing() {
 #[test]
 fn review_the_owner_s_next_message_continues_under_her_own_call() {
     let mut k = kernel();
-    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_b", "{}")]);
     restart_pass(&mut k, "carol");
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     let from = k.host.calls.len();
@@ -1763,7 +1979,7 @@ fn starts_before(k: &K, from: usize) -> usize {
 #[test]
 fn review_a_continuation_with_no_request_slot_is_refused_busy_and_never_sent_in_another_call() {
     let mut k = kernel();
-    let id = session_with_calls(&mut k, "alice", "k0", &[call_of("c1", "notes_a", "{}")]);
+    let id = session_with_calls(&mut k, "alice", "k0", &[call_of("c1", "notes_b", "{}")]);
     restart_pass(&mut k, "carol");
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     // The kernel's eight request slots: alice 3, bob 4, carol 1.

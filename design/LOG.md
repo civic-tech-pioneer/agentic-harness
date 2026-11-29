@@ -4,6 +4,16 @@ A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newe
 project has not run `spec-adopt` yet, so its config has only the older `spec = [...]` list and no
 `spec-lint`; entries cite sections, not ids.
 
+## 2026-11-29: S180, case 22's idempotent half (#114)
+
+The sketch (Deputy Paper): undo S40's cut, keeping its promise that the restart pass acts under
+no other origin than the owner's. FUNCTIONAL AGT-F-27 already asked for it; TECHNICAL followed.
+
+- TECHNICAL: 9.3 R4 (OpenAI row), 9.5 "After a restart" and AGT-T-138, 14 "Not protected", 16
+  cases 22 and 70. The restart step keeps an allowed idempotent call as `reissue`; the owner's
+  next message reopens the toolset (a handle of an earlier boot is reopened at the next request)
+  and runs it again under its key before the request; her input waits in `loop/<id>.held`.
+
 ## 2026-11-27: S151, factory profiles (stage F design)
 
 The sketch (Deputy Paper): settle who writes a client mod's role profiles and its
