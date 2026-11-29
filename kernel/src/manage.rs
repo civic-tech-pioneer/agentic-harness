@@ -1745,4 +1745,422 @@ mod tests {
             vec!["local/c"]
         );
     }
+    fn granted() -> Value {
+        serde_json::json!({"type":"granted"})
+    }
+    fn asks(k: &Kernel<MemState, FakeHost>) -> usize {
+        k.host
+            .calls
+            .iter()
+            .filter(|c| matches!(c, crate::HostCall::AccessAsk { .. }))
+            .count()
+    }
+    fn cancelled(k: &Kernel<MemState, FakeHost>, stream: &str) -> bool {
+        k.host.calls.contains(&crate::HostCall::CancelStream {
+            stream: stream.into(),
+        })
+    }
+    fn refused_with(r: Result<impl std::fmt::Debug, KernelError>, field: &str, reason: &str) {
+        match r {
+            Err(KernelError::Refused(rs)) => {
+                assert_eq!(
+                    (rs[0].field.as_str(), rs[0].reason.as_str()),
+                    (field, reason)
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    fn rows(n: usize) -> Vec<ProfileIndexEntry> {
+        (0..n)
+            .map(|n| ProfileIndexEntry {
+                name: format!("p{n}"),
+                digest: access::digest(b"{}"),
+                rev: 1,
+                bytes: 2,
+                offer: None,
+                stale: false,
+                gone: false,
+            })
+            .collect()
+    }
+    /// A profile whose `reach` text is exactly `len` bytes; `pad` differs between versions.
+    fn reach_len(len: usize, pad: char) -> String {
+        let make = |n: usize| format!(r#"{{"allow":["Read({})"]}}"#, pad.to_string().repeat(n));
+        let base = reach(&make(0), None).unwrap().len();
+        let text = make(len - base);
+        assert_eq!(reach(&text, None).unwrap().len(), len);
+        text
+    }
+
+    // Mutant: `index.len() >= 256` in `manage_put_profile` removed or made `> 256`.
+    #[test]
+    fn ac1_put_profile_of_a_new_name_is_refused_at_256_rows_and_asks_nothing() {
+        let mut k = leased();
+        put(&mut k.state, "profiles", &rows(256));
+        let before = asks(&k);
+        refused_with(
+            k.manage_put_profile("page", "new", "{}"),
+            "name",
+            "256 profiles",
+        );
+        assert_eq!(asks(&k), before);
+        assert!(pending(&mut k.state).is_empty());
+        put(&mut k.state, "profiles", &rows(255));
+        k.manage_put_profile("page", "new", "{}").unwrap();
+        assert_eq!(asks(&k), before + 1);
+    }
+    // Mutant: `|| (old.is_none() && index.len() >= 256)` removed from the `Store` answer, or the
+    // `old.is_none() &&` part dropped (which would refuse a rewrite of a row at 256).
+    #[test]
+    fn ac1_store_answer_at_256_rows_writes_no_new_row_but_still_rewrites_a_row() {
+        let mut k = leased();
+        k.manage_put_profile("page", "new", "{}").unwrap(); // t3, asked at 1 row
+        let mut all = access::index(&mut k.state);
+        all.extend((0..255).map(|n| ProfileIndexEntry {
+            name: format!("x{n}"),
+            ..rows(1).remove(0)
+        }));
+        put(&mut k.state, "profiles", &all);
+        assert_eq!(access::index(&mut k.state).len(), 256);
+        k.manage_on_item("t3", &granted());
+        let index = access::index(&mut k.state);
+        assert_eq!(index.len(), 256);
+        assert!(index.iter().all(|r| r.name != "new"));
+        assert!(k.state.get("profile/new").is_none());
+        // a rewrite of an existing row at 256 still lands
+        k.manage_put_profile("page", "p", r#"{"max-turns":2}"#)
+            .unwrap(); // t4
+        k.manage_on_item("t4", &granted());
+        assert_eq!(access::index(&mut k.state)[0].rev, 2);
+        assert_eq!(
+            k.state.get("profile/p").unwrap(),
+            br#"{"max-turns":2}"#.to_vec()
+        );
+    }
+
+    // Mutant: the same-connection early return removed from `manage_open`.
+    #[test]
+    fn ac2_open_on_the_same_connection_returns_the_code_and_asks_once() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("a".into()),
+                ..FakeHost::default()
+            },
+        );
+        let first = k.manage_open("page").unwrap();
+        assert_eq!(k.manage_open("page").unwrap(), first);
+        assert_eq!(asks(&k), 1);
+        assert!(!cancelled(&k, "t1"));
+        assert_eq!(
+            read::<BoundStream>(&mut k.state, "manage-ask")
+                .unwrap()
+                .stream,
+            "t1"
+        );
+    }
+    // Mutant: the `cancel_stream` or the `stream/<old>` delete of `manage_open` removed.
+    #[test]
+    fn ac2_open_from_another_connection_cancels_and_forgets_the_replaced_question() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("a".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.host.connection_id = Some("b".into());
+        assert_eq!(k.manage_open("page").unwrap(), code("b"));
+        assert_eq!(asks(&k), 2);
+        assert!(cancelled(&k, "t1"));
+        assert!(k.state.get("stream/t1").is_none());
+        let ask = read::<BoundStream>(&mut k.state, "manage-ask").unwrap();
+        assert_eq!((ask.stream.as_str(), ask.connection.as_str()), ("t2", "b"));
+        assert!(k.state.get("stream/t2").is_some());
+    }
+
+    // Mutant: any of the three cleanup lines of `manage_close` removed.
+    #[test]
+    fn ac3_close_cancels_the_lease_stream_and_deletes_its_state() {
+        let mut k = leased();
+        assert!(!cancelled(&k, "t1"));
+        k.manage_close("page").unwrap();
+        assert!(cancelled(&k, "t1"));
+        assert!(k.state.get("manage-lease").is_none());
+        assert!(k.state.get("stream/t1").is_none());
+        assert_eq!(k.manage_close("page").unwrap_err().code(), "not-owner");
+    }
+
+    // Mutant: the `manage-ask` delete of `manage_on_ended` removed, or its `a.stream == stream`
+    // made always true (it would delete the other holder's state).
+    #[test]
+    fn ac4_ended_manage_question_deletes_only_manage_ask_and_its_stream() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("a".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &granted());
+        k.host.connection_id = Some("b".into());
+        k.manage_open("page").unwrap(); // t2, the lease (t1) stays
+        k.manage_on_ended("t2");
+        assert!(k.state.get("manage-ask").is_none());
+        assert!(k.state.get("stream/t2").is_none());
+        assert!(read::<BoundStream>(&mut k.state, "manage-lease").is_some());
+        assert!(k.state.get("stream/t1").is_some());
+    }
+    // Mutant: the `manage-lease` delete of `manage_on_ended` removed, or its `a.stream == stream`
+    // made always true.
+    #[test]
+    fn ac4_ended_lease_deletes_only_manage_lease_and_its_stream() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("a".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &granted());
+        k.host.connection_id = Some("b".into());
+        k.manage_open("page").unwrap(); // t2
+        k.manage_on_ended("t1");
+        assert!(k.state.get("manage-lease").is_none());
+        assert!(k.state.get("stream/t1").is_none());
+        assert_eq!(
+            read::<BoundStream>(&mut k.state, "manage-ask")
+                .unwrap()
+                .stream,
+            "t2"
+        );
+        assert!(k.state.get("stream/t2").is_some());
+    }
+    // Mutant: the `access-asks` retain, the `access-ask/<id>` delete or the `stream/<id>` delete
+    // of `manage_on_ended` removed.
+    #[test]
+    fn ac4_ended_profile_question_leaves_the_other_one_and_the_lease() {
+        let mut k = leased();
+        k.manage_put_profile("page", "q", "{}").unwrap(); // t3
+        k.manage_put_profile("page", "r", "{}").unwrap(); // t4
+        k.manage_on_ended("t3");
+        assert_eq!(pending(&mut k.state), vec!["t4"]);
+        assert!(k.state.get("access-ask/t3").is_none());
+        assert!(k.state.get("stream/t3").is_none());
+        assert!(k.state.get("access-ask/t4").is_some());
+        assert!(k.state.get("stream/t4").is_some());
+        assert!(read::<BoundStream>(&mut k.state, "manage-lease").is_some());
+        assert!(k.state.get("stream/t1").is_some());
+    }
+    // Mutant: the `!= Some("access")` guard of `manage_on_ended` removed.
+    #[test]
+    fn ac4_ended_stream_of_another_kind_changes_nothing() {
+        let mut k = leased();
+        k.manage_put_profile("page", "q", "{}").unwrap(); // t3
+        for stream in ["t1", "t3"] {
+            put(
+                &mut k.state,
+                &format!("stream/{stream}"),
+                &serde_json::json!({"kind":"provider","session":"s1"}),
+            );
+        }
+        let keys = [
+            "manage-lease",
+            "access-asks",
+            "access-ask/t3",
+            "stream/t1",
+            "stream/t3",
+        ];
+        let before: Vec<_> = keys.iter().map(|key| k.state.get(key)).collect();
+        k.manage_on_ended("t1");
+        k.manage_on_ended("t3");
+        let after: Vec<_> = keys.iter().map(|key| k.state.get(key)).collect();
+        assert_eq!(before, after);
+    }
+
+    // Mutant: `text.len() > 4096` of `reach` removed or made `>=`.
+    #[test]
+    fn ac5_reach_refuses_a_summary_over_4096_bytes() {
+        assert_eq!(reach(&reach_len(4096, 'a'), None).unwrap().len(), 4096);
+        let over = format!(r#"{{"allow":["Read({})"]}}"#, "a".repeat(4096));
+        refused_with(reach(&over, None), "profile", "too wide to show");
+        let mut k = leased();
+        let before = asks(&k);
+        refused_with(
+            k.manage_put_profile("page", "w", &over),
+            "profile",
+            "too wide to show",
+        );
+        assert_eq!(asks(&k), before);
+    }
+    // Mutant: `text.len() > 4096` in `manage_put_profile` removed or made `>=`.
+    #[test]
+    fn ac5_put_profile_refuses_when_the_new_profile_line_passes_4096() {
+        let mut k = leased();
+        let line = "\nNew profile".len();
+        k.manage_put_profile("page", "fits", &reach_len(4096 - line, 'a'))
+            .unwrap();
+        let before = asks(&k);
+        k.manage_on_ended("t3");
+        refused_with(
+            k.manage_put_profile("page", "wide", &reach_len(4096 - line + 1, 'a')),
+            "profile",
+            "too wide to show",
+        );
+        assert_eq!(asks(&k), before);
+    }
+    // The same guard on the "Changed:" branch.
+    #[test]
+    fn ac5_put_profile_refuses_when_the_changed_line_passes_4096() {
+        let mut k = leased();
+        let line = "\nChanged: allow".len();
+        // p is `{}`; the new text changes `allow`
+        k.manage_put_profile("page", "p", &reach_len(4096 - line, 'a'))
+            .unwrap();
+        k.manage_on_ended("t3");
+        let before = asks(&k);
+        refused_with(
+            k.manage_put_profile("page", "p", &reach_len(4096 - line + 1, 'b')),
+            "profile",
+            "too wide to show",
+        );
+        assert_eq!(asks(&k), before);
+    }
+    // Mutant: `reach.len() > 4096` in `manage_allow` removed or made `>=`.
+    #[test]
+    fn ac5_allow_refuses_when_the_changed_since_line_passes_4096() {
+        let line = "\nChanged since the version local/c has: allow".len();
+        for (len, ok) in [(4096 - line, true), (4096 - line + 1, false)] {
+            let mut k = leased();
+            k.manage_allow("page", "local/c", "p").unwrap(); // t3
+            k.manage_on_item("t3", &granted());
+            k.manage_on_ended("t3");
+            k.manage_put_profile("page", "p", &reach_len(len, 'a'))
+                .unwrap(); // t4
+            k.manage_on_item("t4", &granted());
+            k.manage_on_ended("t4");
+            let before = asks(&k);
+            let r = k.manage_allow("page", "local/c", "p");
+            if ok {
+                r.unwrap();
+                assert_eq!(asks(&k), before + 1);
+            } else {
+                refused_with(r, "profile", "too wide to show");
+                assert_eq!(asks(&k), before);
+                assert!(pending(&mut k.state).is_empty());
+            }
+        }
+    }
+    // Mutant: the `format!("\\u{{{:04X}}}")` of `shown` changed to lower case or to a bare `{:X}`.
+    #[test]
+    fn ac5_shown_escapes_non_ascii_as_upper_case_hex_of_at_least_four_digits() {
+        // Model and tool names are ASCII by the grammar; an allow rule and a client name are not.
+        let json = "{\"allow\":[\"Read(a ~\u{ea}\u{1f600})\"],\"ask\":true}";
+        let text = reach(json, Some("local/\u{e9}")).unwrap();
+        assert!(
+            text.contains("Without asking: Read(a ~\\u{00EA}\\u{1F600})\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Asks local/\\u{00E9} before each other tool call; local/\\u{00E9} may"),
+            "{text}"
+        );
+    }
+
+    // Mutant: `entries.len() < 64` of the `Allow` answer made `<= 64`, or the branch removed.
+    #[test]
+    fn ac6_allow_answer_after_the_client_reached_64_entries_writes_no_65th() {
+        let mut k = leased();
+        let digest = access::digest(b"{}");
+        put(&mut k.state, "profiles", &rows(65));
+        for n in 0..65 {
+            k.state
+                .put(&format!("profile/p{n}"), b"{}".to_vec())
+                .unwrap();
+        }
+        let entry = |n: usize| AccessEntry {
+            profile: format!("p{n}"),
+            digest: digest.clone(),
+            rev: 1,
+        };
+        put(
+            &mut k.state,
+            "access/local/c",
+            &(0..63).map(entry).collect::<Vec<_>>(),
+        );
+        k.manage_allow("page", "local/c", "p63").unwrap(); // t3
+        let mut full: Vec<_> = (0..63).map(entry).collect();
+        full.push(entry(64));
+        put(&mut k.state, "access/local/c", &full);
+        k.manage_on_item("t3", &granted());
+        let entries = access::entries(&mut k.state, "local/c").unwrap();
+        assert_eq!(entries.len(), 64);
+        assert!(entries.iter().all(|e| e.profile != "p63"));
+        assert!(k.state.get("access-fields/local/c/p63").is_none());
+    }
+    // The boundary the other way: the 64th entry is written.
+    #[test]
+    fn ac6_allow_answer_takes_the_sixty_fourth_entry() {
+        let mut k = leased();
+        let digest = access::digest(b"{}");
+        put(&mut k.state, "profiles", &rows(64));
+        for n in 0..64 {
+            k.state
+                .put(&format!("profile/p{n}"), b"{}".to_vec())
+                .unwrap();
+        }
+        put(
+            &mut k.state,
+            "access/local/c",
+            &(0..63)
+                .map(|n| AccessEntry {
+                    profile: format!("p{n}"),
+                    digest: digest.clone(),
+                    rev: 1,
+                })
+                .collect::<Vec<_>>(),
+        );
+        k.manage_allow("page", "local/c", "p63").unwrap();
+        k.manage_on_item("t3", &granted());
+        assert_eq!(access::entries(&mut k.state, "local/c").unwrap().len(), 64);
+        assert!(k.state.get("access-fields/local/c/p63").is_some());
+    }
+
+    // Mutant: `ids.len() >= 2` of `question`, or `ids.len() - old.len() >= 2` of `manage_allow`,
+    // removed or made `> 2`.
+    #[test]
+    fn ac7_a_third_profile_question_is_busy_and_asks_nothing() {
+        let mut k = leased();
+        k.manage_put_profile("page", "q", "{}").unwrap(); // t3
+        k.manage_put_profile("page", "r", "{}").unwrap(); // t4
+        let before = asks(&k);
+        assert_eq!(
+            k.manage_put_profile("page", "s", "{}").unwrap_err().code(),
+            "busy"
+        );
+        assert_eq!(
+            k.manage_delete_profile("page", "p").unwrap_err().code(),
+            "busy"
+        );
+        assert_eq!(
+            k.manage_allow("page", "local/c", "p").unwrap_err().code(),
+            "busy"
+        );
+        assert_eq!(asks(&k), before);
+        assert_eq!(pending(&mut k.state), vec!["t3", "t4"]);
+    }
+
+    // Mutant: `| Pending::Remove { .. }` dropped from the `names_profile` match.
+    #[test]
+    fn ac8_names_profile_names_an_open_remove_question() {
+        let mut k = leased();
+        assert!(k.names_profile("p", None).is_empty());
+        k.manage_delete_profile("page", "p").unwrap(); // t3
+        assert_eq!(k.names_profile("p", None), vec!["open question"]);
+        assert!(k.names_profile("p", Some("t3")).is_empty());
+    }
 }
