@@ -7,7 +7,7 @@ import { answeredWords } from "./parts/askbar";
 type Shape = "dot" | "square" | "diamond" | "bars" | "ring" | "dashed-ring" | "triangle" | "loading";
 const NAMES: Record<Shape, string> = { dot: "Running", square: "Checking", diamond: "Waiting for you", bars: "Paused", ring: "Idle", "dashed-ring": "Not running", triangle: "Failed", loading: "Loading" };
 /** An act with no `run` has no kernel call yet: it shows disabled, with a description saying so. */
-interface Spec { word: string; shape: Shape; clock?: string; esc?: boolean; act?: { label: string; key?: string; run?: () => void; off?: boolean } }
+interface Spec { word: string; subject?: string; shape: Shape; clock?: string; esc?: boolean; act?: { label: string; key?: string; run?: () => void; off?: boolean } }
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const clock = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
@@ -85,8 +85,8 @@ function spec(view: SessionView, now: number, answered: number, actions: Actions
       if (a?.kind === "compacting") return { word: "Making room", shape: "dot", clock: clk, esc: true };
       if (a?.kind === "consent") {
         const folder = workspaceFolder(a.what);
-        const word = folder ? `Waiting for your answer in watane for ${folder}` : "Waiting for your answer in watane";
-        return { word, shape: "diamond", esc: true, act: { label: "Open the question" } };
+        const word = "Waiting for your answer in watane";
+        return { word, subject: folder ? ` · asking you whether this session may use ${folder}` : undefined, shape: "diamond", esc: true, act: { label: "Open the question" } };
       }
       return { word: runningWord(view.rows), shape: "dot", clock: clk, esc: true };
     }
@@ -122,6 +122,7 @@ export function StatusLine(props: { view: SessionView; now: number; stopping: bo
       <span className="wa-status-label">
         <span className="wa-shape" data-shape={s.shape} role="img" aria-label={NAMES[s.shape]} />
         <span role="status" className="wa-status-word">{s.word}</span>
+        {s.subject ? <span className="wa-status-subject">{s.subject}</span> : null}
       </span>
       {s.clock ? <span className="wa-status-clock" aria-hidden="true">· {s.clock}</span> : null}
       {s.act ? (

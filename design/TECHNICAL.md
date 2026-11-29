@@ -3033,7 +3033,7 @@ Not protected: an OpenAI session started before S166 keeps its stored loop
 policy until its next start; an argument rule that the old check let through
 is still skipped on that session until it is started again. `Name(arg)` has
 no second check at run time (undo: re-check stored loop policies on load). Esc on a stale view after the kernel ended a turn can
-interrupt the next turn, including its queued input; `persist: false` is not
+interrupt the next turn, including its queued input (S145 A1.1: `interrupt` has no turn id, so the next turn can receive it); `persist: false` is not
 built for OpenAI root or child sessions; a message finished between its
 transcript write and `response.completed` can be shown after a host restart
 yet be missing from model history; after restart, open OpenAI tool jobs are
@@ -3057,7 +3057,10 @@ cancelled, by a kernel `interrupt` before initialization; skill outputs have no 
 budget (owner byte quota and `BODY_MAX` bound them); the skill listing is
 not trimmed (the owner's own profile); a malformed skill call is answered
 before broker rules; a torn wire stamp that still reads as a number can
-hide a lost batch in Stage D metrics; a picked folder gives no file-write scope key; an Edit send
+hide a lost batch in Stage D metrics (S145 P1.2); the Stage D load
+timing window starts at the earliest Stop click, so time before a later
+session's own click is not checked for that session (S145 A1.2); a picked
+folder gives no file-write scope key; an Edit send
 refused after leaving the session keeps only the original text, and a reload
 while an accepted take's reply is in flight can offer it once more.
 
@@ -4059,12 +4062,17 @@ The frames give layout, spacing and words; these values are fixed:
 
 At a turn's start with no named activity, the word is “Working”; a streaming
 thought changes it to “Thinking”. A consent wait names the folder when the
-host provides one: “Waiting for your answer in watane for <folder>”. Its
+host provides one: “Waiting for your answer in watane”, followed by a
+muted subject “· asking you whether this session may use <folder>”. The
+subject shows the full folder, with control characters rendered as visible
+symbols. Its
 “Open the question” action remains disabled until the host/page interface
 can open the native question. During a folder-consent wait (`workspace:`),
-Esc and Stop send `sessions.cancel` and Stop and send is off. During any
-other consent wait, Esc and Stop send `interrupt`. The word with its folder
-is the live region; the clock is not read out.
+Esc and Stop send `sessions.cancel` and Stop and send is off; the status
+shows “Esc to stop” while the page owns the turn. During any other consent
+wait, Esc and Stop send `interrupt`. The disabled “Open the question” button
+explains that this console cannot open it yet (States-2 shows the eventual
+enabled action). The word alone is the live region; the clock is not read out.
 
 For an idle failed turn, a workspace refusal reads “Workspace access was
 refused for <folder>” when the host names the folder. A `gone` provider
@@ -4078,7 +4086,7 @@ when access to your ChatGPT plan is refused.
 | `running` | the activity: Thinking, Reading `<file>`, Writing; Working when no activity is named (S35) | dot | elapsed | Esc stops |
 | `running {checking}` | Checking with your judge | square | elapsed | |
 | `running {compacting}` | Making room | dot | elapsed | |
-| `running {consent}` | Waiting for your answer in watane for `<folder>` when known | diamond | | Esc to stop; Open the question (disabled until the host/page can open it) |
+| `running {consent}` | Waiting for your answer in watane; muted subject names `<folder>` when known | diamond | | Esc to stop; Open the question (disabled until the host/page can open it) |
 | `waiting` | Waiting for you | diamond | time left to `expires-at` | Needs you |
 | `paused {until}` | Paused until hh:mm | two bars | | Resume now |
 | `idle {completed}` | Idle | ring | | |

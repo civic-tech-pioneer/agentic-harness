@@ -42,9 +42,9 @@ it.each([
   expect(screen.getByTitle("Workspace")).toHaveTextContent(folder);
   const push = (...messages: [number, string][]) => act(() => host.push({ ...items(...messages), stream: "st1" }));
   push([1, synced(0)], [2, turn({ state: "running", since: 1, activity: { kind: "consent", what: waiting } })]);
-  expect(await screen.findByText(`Waiting for your answer in watane for ${folder}`)).toBeInTheDocument();
+  expect(await screen.findByText("Waiting for your answer in watane")).toBeInTheDocument();
   push([3, turn({ state: "running", since: 1 })]);
-  await waitFor(() => expect(screen.queryByText(`Waiting for your answer in watane for ${folder}`)).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Waiting for your answer in watane")).toBeNull());
   push([4, turn({ state: "idle", stop: { kind: "failed", error: "provider-ended", cause } })]);
   expect(await screen.findByText(`Failed: ${words}`)).toBeInTheDocument();
   page.unmount();
@@ -172,7 +172,8 @@ async function openConsent(waiting: string, backend = "claude") {
 
 it.each(["button", "Escape"])("ac1_stops_a_folder_consent_by_cancelling_the_provider_via_%s", async (control) => {
   const stops = await openConsent(current);
-  await screen.findByText(`Waiting for your answer in watane for ${folder}`);
+  await screen.findByText("Waiting for your answer in watane");
+  expect(document.querySelector(".wa-status-subject")).toHaveTextContent(folder);
   if (control === "button") fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   else fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Escape" });
   expect(stops()).toEqual([{ fn: "sessions.cancel", args: { session: "n1" } }]);
