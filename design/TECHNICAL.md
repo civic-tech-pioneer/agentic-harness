@@ -3073,7 +3073,7 @@ what the profile allows; an allowed package-runner word (`test`, `install`, `add
 **Not protected (continued):** A refusal reason may name the profile's refused
 rules to the root session; an oversized refusal is replaced by one fixed row
 at the 64 KiB task-output bound. Integers above 2^53
-in field digests compare as RFC 8785 doubles; the grant still binds exact profile bytes and the only accepting fields mean no limit at that size. If storage keeps failing while a withdrawal is pending, its zero-delay firing can keep retrying the first item and delay later withdrawals; this takes both a storage error and a withdrawal. An existing child whose delegate profile goes stale can still take input while its root remains fresh; 9.7 checks children through their root, while new child admission checks the delegate's stale flag.
+in field digests compare as RFC 8785 doubles; the grant still binds exact profile bytes and the only accepting fields mean no limit at that size. If storage keeps failing while a withdrawal is pending, its zero-delay firing can keep retrying the first item and delay later withdrawals; this takes both a storage error and a withdrawal. An existing child whose delegate profile goes stale can still take input while its root remains fresh; 9.7 checks children through their root, while new child admission checks the delegate's stale flag. A storage failure while the kernel writes a profile the participant granted (a `store` answer, 9.10) is not reproduced by any test: it needs a storage error at that moment; S179's adversary found no breach there (#175).
 
 **Known limit (S38):** Host 19.7 uses `gone` for consent withdrawal and other
 provider-stream endings. The console displays “Connection to Claude Code ended”
