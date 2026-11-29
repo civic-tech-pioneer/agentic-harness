@@ -12,7 +12,7 @@ const ALONE = ["long_timing.slow.mjs"];
 const scripts = all.filter((f) => !ALONE.includes(f));
 const env = { ...process.env, WA_UI_BUILT: "1" };
 // Cap concurrency at four browser scripts to limit CPU and memory contention while keeping the shared build in use.
-// Print each script’s captured output in order after its batch finishes.
+// Output is captured per script and printed in order once every script, including ALONE, has finished.
 const run = (s) => new Promise((done) => {
   const t = Date.now();
   const p = spawn(process.execPath, [dir + s], { env });
