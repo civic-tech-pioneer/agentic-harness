@@ -304,8 +304,7 @@ impl sessions::Guest for Export {
         before: Option<u64>,
         max: u32,
     ) -> Result<sessions::Page, sessions::Error> {
-        // Kernel::read already drains owed work, including for native clients.
-        run_client_with_page_origin(|k| k.read(&me(), &session, after, before, max))
+        run_client(|k| k.read(&me(), &session, after, before, max))
             .map(|p| sessions::Page {
                 entries: p.entries,
                 last: p.last,
