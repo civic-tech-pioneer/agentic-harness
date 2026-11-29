@@ -1705,7 +1705,9 @@ fn adv_s169_refusal_cut_stalls_the_kernel() {
     let items = vec!["1"; 870].join(",");
     let foreman = openai(&format!(r#","subagents":[{items}]"#));
     assert!(foreman.len() <= 4096);
-    k.state.put("profile/foreman", foreman.into_bytes()).unwrap();
+    k.state
+        .put("profile/foreman", foreman.into_bytes())
+        .unwrap();
     let root = start_root(&mut k);
     let t = std::time::Instant::now();
     reply(&mut k, &root, &[task("c1", "foreman", "go")]);
@@ -1714,5 +1716,8 @@ fn adv_s169_refusal_cut_stalls_the_kernel() {
     let out = output_of(&last, "c1");
     assert_eq!(out["err"]["code"], "refused", "{out}");
     assert!(out.to_string().len() <= 64 * 1024);
-    assert!(took < std::time::Duration::from_millis(250), "one refused task call took {took:?}");
+    assert!(
+        took < std::time::Duration::from_millis(250),
+        "one refused task call took {took:?}"
+    );
 }
