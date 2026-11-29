@@ -29,6 +29,14 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
  S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168 merged.
 
+### S187: agentic-harness upkeep, S138 and S145 leftovers (upkeep lane)
+
+Sketched 2026-11-29 by Deputy Paper. Builder codex by rule 3 (last two handed out: watane-factory S186 claude, watane S185 codex). Reviewer claude. Exempt from size (upkeep). spec-check not run: no new rule, only leftovers that reviews already asked for, and two accepted-risk lines.
+
+Issues: #112, #107. Check each item on `main` first; close what already holds with the commit or line that holds it. #112: P2.2 (the LOG.md attribution), P2.3 (drain owed work in one layer), P2.4 (`harness/run.sh` and `production/run.sh` as CI `installed-agent` jobs: the watane release exists now, v0.1.1), and S138 r1 P1.1 to P1.8, P1.10 of PR #61. #107: P1.2 and P1.7 (the instrumented stage D load on the v0.1.1 preview binaries), and one line each for accepted risks A1.1 and A1.2 in TECHNICAL 14 "Not protected". #107's spec-side P1.9, P1.10, P1.12 (the consent wait's Esc and wording) stay out: they need a design decision. Outcomes: each item fixed with its check (a red test first where it is behaviour, the line where it is wording), or recorded as a known limit with why; `factory/gate.sh` and CI green; the PR body lists `Fixes #n` per issue it closes, and says which items it left open on an issue it does not close.
+
+Touches: `kernel/`, `harness/`, `production/`, `design/LOG.md`, `design/TECHNICAL.md` (section 14 only), `.github/workflows/`. Constraints: CI's watane pin goes from v0.1.0 to v0.1.1 (`factory-ci.yml`), in this slice; no interface, event-format or error-code change; no weaker check. Protects: *polish*, and *core* for P2.3. Boundary: TECHNICAL 14: the adversary runs if the diff touches its files.
+
 ## Sketched
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
