@@ -21,7 +21,7 @@ impl Offers for Factory {
         vec![
             OfferedProfile {
                 name: "implementer".into(),
-                description: "Claude with file tools, shell and web".into(),
+                description: "Claude with file tools (read and edit)".into(),
                 profile: (if changed { IMPLEMENTER_2 } else { IMPLEMENTER }).into(),
             },
             OfferedProfile {
