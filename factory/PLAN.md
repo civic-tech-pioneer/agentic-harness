@@ -31,14 +31,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
-### S169: agentic-harness upkeep after stage F-P1 (upkeep lane)
-
-Sketched 2026-11-28 by Deputy Paper. Builder codex by rule 3 (last two handed out: S168 codex, watane S167 claude); reviewer claude. In flight (cloud, builder codex, Codex task https://chatgpt.com/local/6b0b2c82-ec7c-83ed-953e-f8878b621047 on GPT-6 Sol, 19:33 UTC). Delivered PR #159 (partial, listed in its body), CI green; r1 Claude review routine `trig_01Q4zZQDrg4D2ZEQ5ooBvAgV` 21:38 UTC. r1: 3/4, `VERDICT: changes (3)` (tests only); answer r1 sent to the same Codex task 22:40 UTC with rulings: F1.1 narrowed to the proposed tests (rest: #162), P1.4 and R1.1 accepted (Deputy decisions). r2: 0/4, `VERDICT: approve` at e05aaf33, user-sim ACCEPTED, adversary BREACHED 1 (R2.1: R1.1's recorded bound was false). R1.1 withdrawn; answer r2 sent 23:20 UTC: cut refusal output at 64 KiB like `ok_out`, correct TECHNICAL 14, land P2.1 to P2.4's tests; then review r3. r3: 1/4, `VERDICT: changes (1)`, lead calls it stalled: F3.1, the r2 per-reason cut stalls the kernel ~3 s per refused call. Cut by the deputy (00:05 UTC): no per-reason cut; an oversized refusal becomes the existing single-row fallback; P3.2 to P3.4 to #162. Check-in for r4: worth it because the fix is the removal of the code r2 added (a single bounded path), the only blocking finding, in a guard (A runaway agent stops); anything left is polish. Exempt from size (upkeep).
-
-Issues, guards first: #146 (pin the stage-F guards: land the validators' tests), #149 and #153 (core), then #147 (with the two risks accepted at S168's merge), #148, #150, #151, #152, #154, #142, #136, #112, #106, #102, #100, #97. Left for F-P3: #155. Outcomes: each issue's check (its test red before the fix, or for a spec item the line it names); the mutants #146 lists die; `factory/gate.sh` and CI green.
-
-Touches: `kernel/src/` (not `kernel/wasm/`), `kernel/tests/`, `design/`, `AGENTS.md`. Constraints: no interface change; no weaker boundary (`BLOCKED`). Protects: *guard* (#146), *core*, *polish*.
-
 ### S170: stage F, the profile manager view (F-P3, main line, consumer half)
 
 Sketched 2026-11-28 by Deputy Paper. Builder claude by rule 3 (last two: S169 codex, S168 codex); reviewer codex. In flight (cloud, builder claude, routine `trig_01S7VrSyiU9t6yQ8VpkZ6kGQ`, 19:32 UTC). Delivered PR #158, CI green; r1 Codex review https://chatgpt.com/local/6b0b495b-a140-83ed-bd4c-a6e224760068 21:40 UTC. r1: 0/3, `VERDICT: approve` at e90649f8 (posted by Deputy Scissors); user-sim REJECTED only because the served journey waits on watane S172 (F-P2), adversary HELD. Held approved-pending, no more rounds: once S172 merges, its last task merges main and runs AGT-J7 on the real host; then merge, with P1.1 to P1.3 as `upkeep` `polish` issues and the race risk (manager.ts:123, Close crossing a pending action) accepted into TECHNICAL 14 Not protected.
