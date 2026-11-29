@@ -21,7 +21,8 @@ const types = { ".html": "text/html", ".js": "text/javascript" };
 const csp = "default-src 'self'; script-src 'self'; worker-src 'self'";
 const server = createServer(async (req, res) => {
   const f = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^(\.\.[/\\])+/, "");
-  try { res.writeHead(200, { "content-type": types[extname(f)] ?? "application/octet-stream", "content-security-policy": csp }).end(await readFile(join(out, f))); }
+  if (f === "/favicon.ico") return void res.writeHead(204).end();
+  try { const body = await readFile(join(out, f)); res.writeHead(200, { "content-type": types[extname(f)] ?? "application/octet-stream", "content-security-policy": csp }).end(body); }
   catch { res.writeHead(404).end(); }
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));

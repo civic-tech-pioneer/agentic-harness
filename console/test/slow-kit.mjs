@@ -22,6 +22,7 @@ export async function serveUi(wataneJs = "") {
     const p = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^(\.\.[/\\])+/, "");
     // host 8.5 serves /watane.js; these pages run without a host, so it is an empty script and the page opens the fake
     if (p === "/watane.js") return void res.writeHead(200, { "content-type": "text/javascript" }).end(wataneJs);
+    if (p === "/favicon.ico") return void res.writeHead(204).end();
     try {
       const f = p.endsWith("/") ? p + "index.html" : p;
       const body = await readFile(join(ui, f));
