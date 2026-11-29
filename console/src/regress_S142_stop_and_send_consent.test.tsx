@@ -28,7 +28,7 @@ it("regress_S142_stop_and_send_in_folder_consent_sends_no_interrupt", async () =
     [2, meta({ type: "turn", state: { state: "running", since: 1, activity: { kind: "consent", what: `workspace:local/claude-code:${folder}` } } })],
     [3, meta({ type: "queue", inputs: [{ n: 1, input: "also look at todo.md" }] })],
   ), stream: "st1" }));
-  await screen.findByText(`Waiting for your answer in watane for ${folder}`);
+  await screen.findByText("Waiting for your answer in watane");
   const control = screen.queryByRole("button", { name: "Stop and send queued message 1" });
   if (control) {
     fireEvent.click(control);

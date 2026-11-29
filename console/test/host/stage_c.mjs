@@ -266,7 +266,7 @@ async function main() {
         const asked = home.asked.length;
         await startInPage(page, stoppedDir, "stop this launch");
         const question = await until(() => home.asked[asked], 20_000, "the folder question");
-        await page.getByText(`Waiting for your answer in watane for ${realpathSync(stoppedDir)}`, { exact: true }).waitFor({ timeout: 15_000 });
+        await page.getByText(` · asking you whether this session may use ${realpathSync(stoppedDir)}`, { exact: true }).waitFor({ timeout: 15_000 });
         const session = await sessionOf(url, "stop this launch");
         await page.getByRole("button", { name: "Stop", exact: true }).click();
         await until(() => home.dropped.includes(question.i), 10_000, "the host to drop the folder question");
@@ -284,7 +284,7 @@ async function main() {
         await startInPage(page, notesDir, "read my notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === pendingFolder && q.origin === "agent" && q.via === "claude-code", `the question: ${JSON.stringify(q)}`);
-        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Waiting for your answer in watane for ${f}`, folder, { timeout: 15_000 });
+        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), folder, { timeout: 15_000 });
         first = await sessionOf(url, "read my notes");
         await sleep(400);
         ensure(fake.cwds().length === 0, () => `the fake started before the answer: ${JSON.stringify(fake.starts())}`);
@@ -338,7 +338,7 @@ async function main() {
         await startInPage(page, other, "read the other notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === `workspace:local/claude-code:${realpathSync(other)}` && q.origin === "agent" && q.via === "claude-code", `the question: ${JSON.stringify(q)}`);
-        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Waiting for your answer in watane for ${f}`, realpathSync(other), { timeout: 15_000 });
+        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), realpathSync(other), { timeout: 15_000 });
         await home.send({ op: "answer", i: q.i, answer: "refused" });
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Failed: Workspace access was refused for ${f}`, realpathSync(other), { timeout: 15_000 });
         const s = await sessionOf(url, "read the other notes");

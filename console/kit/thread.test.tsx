@@ -316,7 +316,8 @@ describe("StatusLine", () => {
 
   it("s140_p1_7_a_control_character_in_the_folder_is_shown_not_collapsed", () => {
     status({ state: "running", since: T, activity: { kind: "consent", what: "workspace:local/claude-code:/home/alice/a\nb\tc" } });
-    expect(word()).toBe("Waiting for your answer in watane for /home/alice/a\u240ab\u2409c");
+    expect(word()).toBe("Waiting for your answer in watane");
+    expect(document.querySelector(".wa-status-subject")).toHaveTextContent("/home/alice/a\u240ab\u2409c");
     cleanup();
     status({ state: "idle", stop: { kind: "failed", error: "provider-ended", cause: "consent-refused(workspace:/home/alice/a\nb)" } });
     expect(word()).toContain("Workspace access was refused for /home/alice/a\u240ab");

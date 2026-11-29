@@ -70,6 +70,7 @@
 .wa-status-label { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .wa-status-label .wa-shape { flex: none; margin-top: 3px; }
 .wa-status-word { min-width: 0; overflow-wrap: anywhere; font-weight: 500; color: var(--ink); }
+.wa-status-subject { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .wa-status-esc { margin-left: auto; }
 .wa-status kbd { font-family: var(--font-mono); font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; color: var(--muted); }
 .wa-status-clock { color: var(--muted); font-variant-numeric: tabular-nums; }
