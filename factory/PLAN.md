@@ -31,6 +31,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S199: agentic-harness upkeep, the S145 spec leftovers (upkeep lane)
+
+Sketched 2026-11-29 by Deputy Scissors. Builder codex by rule 3 (last two handed out: watane S198 codex, watane S197 claude). Reviewer claude. Exempt from size (upkeep). spec-check 2590f8c: spec-lint only, 0 errors (diff from 35b3abe); no judgment checks, because the slice settles review findings inside sections it already owns. Gate scan: no human gate on #107. Every stage (A to F) is done; this is the project's one upkeep lane.
+
+Issues: #107 (S145's leftovers): P1.9, P1.10 and P1.12, the consent wait's Esc and its wording against States-2 and TECHNICAL 18.6: make the spec say one thing and the console do what it says; A1.1 and A1.2, one line each where TECHNICAL records what is not protected; P1.2 is already accepted (TECHNICAL 14), so check it is there; P1.7, the instrumented Stage D load: run it if the pinned watane preview binaries are present now, else close that item with why.
+
+Outcomes: the consent wait's Esc and wording in the console match TECHNICAL 18.6 and States-2, with a test where the behaviour changed; the accepted risks appear where TECHNICAL records what is not protected; the PR body lists `Fixes #107`, or says which items stay open and why; CI is green on all jobs.
+
+Touches: `design/` (FUNCTIONAL States-2, TECHNICAL 14 and 18.6), and the console's consent-wait code and tests if the wording or Esc changes. Constraints: no interface or format change; no change in watane (civic-tech-pioneer/agentic-harness#115 is ruled (c) on watane PR #213 and closes there). Protects: *polish*. Boundary: the consent wait is the console's side of watane's consent window. The foreman decides whether the adversary runs.
+
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
