@@ -1236,6 +1236,67 @@ fn ac7_a_reissue_waits_for_the_reopened_handle_to_be_usable() {
     assert_eq!(starts(&k).len(), 1, "the request waits for the output");
 }
 
+/// S180 r1 F1.1: when the reopened handle is not usable yet, the owner's input still waits for
+/// the owed outputs: the request after the retry has every call's output before her input.
+#[test]
+fn r1_f1_1_the_input_follows_the_owed_outputs_after_an_opening_retry() {
+    let mut k = kernel();
+    let id = session_with_calls(
+        &mut k,
+        "alice",
+        "k",
+        &[
+            call_of("c1", "notes_a", "{}"),
+            call_of("c2", "notes_b", "{}"),
+        ],
+    );
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.host.tools_describe_error = Some("unknown-handle".into());
+    k.say("alice", &id, "s1", r#"[{"type":"text","text":"go on"}]"#)
+        .unwrap();
+    k.host.tools_describe_error = None;
+    k.host.now += 1_000;
+    k.host.firing_origin = Some("alice".into());
+    k.timer(&format!("s/{id}"));
+    let (_, job) = jobs(&mut k, &id).pop().unwrap();
+    finish(&mut k, &job, json!("again"));
+    let reqs = starts(&k);
+    assert_eq!(reqs.len(), 2);
+    let input = body_of(&reqs[1])["input"].as_array().unwrap().clone();
+    let at = |f: &dyn Fn(&Value) -> bool| input.iter().position(f).unwrap();
+    let said = at(&|i| i.to_string().contains("go on"));
+    for c in ["c1", "c2"] {
+        let out = at(&|i| i["type"] == "function_call_output" && i["call_id"] == c);
+        assert!(out < said, "{c}'s output precedes her input: {input:?}");
+    }
+    assert_eq!(said, input.len() - 1, "her input is last: {input:?}");
+}
+
+/// S180 r1 F1.2: an interrupt of a reissued turn discards the input that waited for its outputs;
+/// the owner's next message is sent alone, not after the interrupted one.
+#[test]
+fn r1_f1_2_an_interrupt_discards_the_held_input() {
+    let mut k = kernel();
+    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.say("alice", &id, "s1", r#"[{"type":"text","text":"first"}]"#)
+        .unwrap();
+    assert_eq!(jobs(&mut k, &id).len(), 1, "the kept call runs again");
+    k.interrupt("alice", &id, None).unwrap();
+    k.say("alice", &id, "s2", r#"[{"type":"text","text":"second"}]"#)
+        .unwrap();
+    let reqs = starts(&k);
+    assert_eq!(reqs.len(), 2);
+    let body = body_of(&reqs[1]).to_string();
+    assert!(body.contains("second"), "{body}");
+    assert!(
+        !body.contains("first"),
+        "the interrupted input is not sent: {body}"
+    );
+}
+
 /// S180-1 AC3: a retry firing of another origin runs nothing kept: the turn stops by the timer
 /// origin rule, with no toolset call and no request.
 #[test]
