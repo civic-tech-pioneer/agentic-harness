@@ -1734,29 +1734,36 @@ fn adv_s169_refusal_cut_stalls_the_kernel() {
 
 #[test]
 fn ac4_huge_valid_profile_refuses_in_linear_time() {
-    let mut k = kernel("");
-    let skills = (0..50_000)
-        .map(|n| format!(r#"{{"name":"s{n}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
-    // valid by grammar, refused only because a child names no delegates
-    let foreman = openai(&format!(r#","delegates":["x"],"skills":[{skills}]"#));
-    assert!(foreman.len() <= 1 << 20);
-    let (parsed, problems) = parse_profile(&foreman);
-    assert!(problems.is_empty(), "{problems:?}");
-    assert!(grammar_problems(&parsed).is_empty());
-    k.state
-        .put("profile/foreman", foreman.into_bytes())
-        .unwrap();
-    let root = start_root(&mut k);
-    let t = std::time::Instant::now();
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
-    let took = t.elapsed();
-    let last = bodies(&k).last().unwrap().clone();
-    let out = output_of(&last, "c1");
-    assert_eq!(out["err"]["code"], "refused", "{out}");
+    let check = |count| {
+        let skills = (0..count)
+            .map(|n| format!(r#"{{"name":"s{n}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        // valid by grammar, refused only because a child names no delegates
+        let foreman = openai(&format!(r#","delegates":["x"],"skills":[{skills}]"#));
+        assert!(foreman.len() <= 1 << 20);
+        let (parsed, problems) = parse_profile(&foreman);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(grammar_problems(&parsed).is_empty());
+        let mut k = kernel("");
+        k.state
+            .put("profile/foreman", foreman.as_bytes().to_vec())
+            .unwrap();
+        let root = start_root(&mut k);
+        let t = std::time::Instant::now();
+        reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+        let took = t.elapsed();
+        let last = bodies(&k).last().unwrap().clone();
+        let out = output_of(&last, "c1");
+        assert_eq!(out["err"]["code"], "refused", "{out}");
+        took
+    };
+    // Compare work on the same runner: an absolute wall-time limit includes
+    // unrelated scheduling pauses on shared CI hosts.
+    let small = check(10_000);
+    let large = check(50_000);
     assert!(
-        took < std::time::Duration::from_secs(1),
-        "one refused task call on 50,000 skills took {took:?}"
+        large < small * 15 + std::time::Duration::from_millis(250),
+        "50,000 skills took {large:?} versus {small:?} for 10,000"
     );
 }
