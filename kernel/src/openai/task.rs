@@ -109,56 +109,17 @@ fn root_profile(ls: &LoopState) -> Profile {
 }
 
 fn refused_out(refusals: &[Refusal]) -> String {
-    let wrap = |rows: &[Refusal]| json!({"err": {"code": "refused", "refusals": rows}}).to_string();
-    let full = wrap(refusals);
+    let full = json!({"err": {"code": "refused", "refusals": refusals}}).to_string();
     if full.len() <= OUTPUT_BYTES {
         return full;
     }
-
-    let mut cut = refusals.to_vec();
-    for row in &mut cut {
-        row.reason.clear();
-    }
-    if wrap(&cut).len() > OUTPUT_BYTES {
-        return wrap(&[Refusal {
-            field: "profile".into(),
-            backend: "openai".into(),
-            model: String::new(),
-            reason: "refusal details exceed the tool-output bound".into(),
-        }]);
-    }
-    for (at, original) in refusals.iter().enumerate() {
-        let boundaries: Vec<usize> = original
-            .reason
-            .char_indices()
-            .map(|(at, _)| at)
-            .chain(std::iter::once(original.reason.len()))
-            .collect();
-        let mut low = 0;
-        let mut high = boundaries.len();
-        while low + 1 < high {
-            let mid = (low + high) / 2;
-            let end = boundaries[mid];
-            cut[at].reason = original.reason[..end].to_string();
-            if end < original.reason.len() {
-                cut[at].reason.push_str(" [cut by watane]");
-            }
-            if wrap(&cut).len() <= OUTPUT_BYTES {
-                low = mid;
-            } else {
-                high = mid;
-            }
-        }
-        let end = boundaries[low];
-        cut[at].reason = original.reason[..end].to_string();
-        if end < original.reason.len() {
-            cut[at].reason.push_str(" [cut by watane]");
-            if wrap(&cut).len() > OUTPUT_BYTES {
-                cut[at].reason.clear();
-            }
-        }
-    }
-    wrap(&cut)
+    json!({"err": {"code": "refused", "refusals": [Refusal {
+        field: "profile".into(),
+        backend: "openai".into(),
+        model: String::new(),
+        reason: "refusal details exceed the tool-output bound".into(),
+    }]}})
+    .to_string()
 }
 
 fn code_out(code: &str, session: Option<&str>) -> String {
