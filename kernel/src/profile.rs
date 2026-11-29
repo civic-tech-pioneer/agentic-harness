@@ -881,9 +881,10 @@ pub fn grammar_problems(pr: &Profile) -> Vec<Problem> {
         }
     }
     let mut sub_bytes = 0;
+    let mut sub_names = std::collections::HashSet::new();
     for (i, s) in pr.subagents.iter().enumerate() {
         let pre = format!("subagents[{i}]");
-        if pr.subagents[..i].iter().any(|k| k.name == s.name) {
+        if !sub_names.insert(s.name.as_str()) {
             o.push(p(
                 format!("{pre}.name"),
                 format!("{:?} is already a subagent's name", s.name),
@@ -930,9 +931,10 @@ pub fn grammar_problems(pr: &Profile) -> Vec<Problem> {
         }
     }
     let mut skill_bytes = 0;
+    let mut skill_names = std::collections::HashSet::new();
     for (i, s) in pr.skills.iter().enumerate() {
         let pre = format!("skills[{i}]");
-        if pr.skills[..i].iter().any(|k| k.name == s.name) {
+        if !skill_names.insert(s.name.as_str()) {
             o.push(p(
                 format!("{pre}.name"),
                 format!("{:?} is already a skill's name", s.name),

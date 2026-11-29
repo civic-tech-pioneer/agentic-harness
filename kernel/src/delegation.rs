@@ -151,12 +151,10 @@ pub(crate) fn admit_with_skills(
         .map(|x| x.refusal(Backend::Openai, root_model))
         .collect();
     all.extend(refuse(&c, Backend::Openai, root_model, None));
+    let mut keys = std::collections::HashSet::new();
     let mut seen: Vec<Refusal> = Vec::new();
     for r in all {
-        if !seen
-            .iter()
-            .any(|s| s.field == r.field && s.reason == r.reason)
-        {
+        if keys.insert((r.field.clone(), r.reason.clone())) {
             seen.push(r);
         }
     }
