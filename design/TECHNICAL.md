@@ -4150,7 +4150,11 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
   flight, and the item stays with Discard. Each ordinary Undo has its own
   timer for its deadline, and a click checks the deadline again; a refused
   item's retry is not an ordinary Undo and has no deadline (S36 r6). Known
-  cost: a refused re-send loses the item's place in the queue. Known limit
+  cost: a refused re-send loses the item's place in the queue, and an
+  Edit's send or an Undo puts the message at the end, since the kernel has
+  `say` and no insert at a place (S180, #120): the row says so ("It goes to
+  the end of the queue when sent."; Undo's title "Puts it back at the end of
+  the queue"). Known limit
   (accepted by the deputy, S36 r6): if the browser fails to delete the
   mirror (`removeItem` throws), an item the kernel accepted, gone from the
   live list, comes back after a reload; it needs a storage failure. The controls are off under "Another tab". A
@@ -4176,12 +4180,17 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
   The composer keeps only unsent text: what the participant typed and has
   not sent, per session, in `sessionStorage`, back after a reload. Send takes
   the text out of the composer and the kept draft at once; a pending send is
-  kept nowhere in the page. A refusal while the composer that sent it is
+  kept in the tab's `sessionStorage` beside the draft (`<draft key>:sending`,
+  S180, #121) until its `say` returns, accepted or refused, and then not
+  at all. A page that finds such a copy it did not send itself (it reloaded
+  in the middle of the `say`) does not offer it as unsent text: it shows a
+  line (`role="status"`) "This page was reloaded while a message was sent; it
+  may not have arrived" with the text and the buttons "Put it back in the
+  message box" (when the composer is empty) and "Discard". A refusal while the composer that sent it is
   still mounted puts the text back there and in the kept draft (typing since
-  wins). Known limit: a send refused after its page reloaded or its composer
-  unmounted is lost from the composer, and the transcript shows no such
-  message; accepted, since the host refuses a `say` only on `busy` or a
-  slash command (S35 r4, the deputy's rule).
+  wins). A send refused after its page reloaded or its composer unmounted
+  is not put back by itself, but its text is recoverable as above; the host
+  refuses a `say` only on `busy` or a slash command (S35 r4, the deputy's rule).
 - **Another tab.** When the attach stream ends `replaced` (9.4: another
   tab attached to the session), the tab does not reattach by itself. It
   shows one line above the composer (`role="status"`): "This session is open

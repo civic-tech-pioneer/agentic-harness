@@ -12,6 +12,22 @@ const svg = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", stroke
 const draftOf = (key?: string): string => { try { return key ? sessionStorage.getItem(key) ?? "" : ""; } catch { return ""; } };
 const keepDraft = (key: string | undefined, text: string) => { try { if (key) { if (text) sessionStorage.setItem(key, text); else sessionStorage.removeItem(key); } } catch { /* no storage: the draft is not kept */ } };
 
+/** S180-3 (#121): a message sent and not yet accepted keeps a copy in `sessionStorage` (`<draft key>:sending`) until its `say` returns, so a
+ * reload in between loses nothing. After a reload the page offers what is left (a copy of this page's own sends in flight is not offered). */
+type Unsure = { id: string; text: string };
+const sendingKey = (key: string) => `${key}:sending`;
+const inFlight = new Set<string>();
+let sendSeq = 0;
+const unsureOf = (key?: string): Unsure[] => {
+  try {
+    const v: unknown = key ? JSON.parse(sessionStorage.getItem(sendingKey(key)) ?? "[]") : [];
+    return Array.isArray(v) ? v.filter((x): x is Unsure => typeof x?.id === "string" && typeof x.text === "string") : [];
+  } catch { return []; }
+};
+const writeUnsure = (key: string | undefined, f: (xs: Unsure[]) => Unsure[]) => {
+  try { if (key) { const xs = f(unsureOf(key)); if (xs.length) sessionStorage.setItem(sendingKey(key), JSON.stringify(xs)); else sessionStorage.removeItem(sendingKey(key)); } } catch { /* no storage: nothing is kept */ }
+};
+
 /** The composer's text, held for the queue's actions: `put` copies `t` into an empty composer (with `error`'s line, as a refused
  * send does) and says whether it did; a composer with text keeps it. `from` is the taken item it copies: while the composer
  * holds that text it owns the item (taken.ts `hold`, kept beside the draft across a reload), its row shows no Undo or retry,
@@ -36,6 +52,8 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   const held = () => (taken === undefined ? undefined : heldOf(taken));
   const holdIt = (id?: string) => { if (taken !== undefined) hold(taken, id); };
   useEffect(() => keepDraft(draftKey, text), [draftKey, text]);
+  const [unsure, setUnsure] = useState(() => unsureOf(draftKey).filter((x) => !inFlight.has(x.id)));
+  const forget = (x: Unsure) => { writeUnsure(draftKey, (xs) => xs.filter((y) => y.id !== x.id)); setUnsure((u) => u.filter((y) => y.id !== x.id)); };
   useEffect(() => { if (!now.current.trim()) holdIt(undefined); }, []); // eslint-disable-line react-hooks/exhaustive-deps -- an empty kept draft holds nothing
   // 18.6 "Queue": a `queue-full` refusal (the 2 MiB limit) keeps Send off until the queue's length changes or the turn ends;
   // a refusal applies only in the capacity epoch its `say` was sent in: after any queue or turn update since, it describes a
@@ -81,7 +99,11 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
       else full_(e, at); // keep a newer draft and apply only a current capacity refusal
       if (of !== undefined) refuseTaken(taken!, of, errorWords(e));
     };
-    try { Promise.resolve(actions.say(t)).then(() => { if (of !== undefined) drop(taken!, of); }, back); } catch (e) { back(e); }
+    const copy: Unsure = { id: `${Date.now()}-${++sendSeq}`, text: t };
+    inFlight.add(copy.id);
+    writeUnsure(draftKey, (xs) => [...xs, copy]);
+    const returned = () => { inFlight.delete(copy.id); writeUnsure(draftKey, (xs) => xs.filter((y) => y.id !== copy.id)); };
+    try { Promise.resolve(actions.say(t)).then(() => { returned(); if (of !== undefined) drop(taken!, of); }, (e) => { returned(); back(e); }); } catch (e) { returned(); back(e); }
   };
   const why = queued >= QUEUE_MAX ? `The queue is full: ${QUEUE_MAX} messages wait. Remove one, or stop the turn.`
     : full ? "The queue is full: the messages that wait hold all the text it takes. Remove one, or stop the turn." : null;
@@ -97,6 +119,15 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   return (
     <form className="wa-composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
       {refused ? <p className="wa-send-err" role="alert">{refused}</p> : null}
+      {unsure.map((x) => (
+        <p key={x.id} className="wa-queue-note" role="status">
+          <span className="wa-taken-text">This page was reloaded while a message was sent; it may not have arrived. <q><bdi>{preview(x.text)}</bdi></q></span>
+          <span className="wa-taken-ctl">
+            <button type="button" className="wa-queue-action" disabled={!!now.current.trim()} onClick={() => { setText(x.text); forget(x); }}>Put it back in the message box</button>
+            <button type="button" className="wa-queue-action" onClick={() => forget(x)}>Discard</button>
+          </span>
+        </p>
+      ))}
       <textarea aria-label="Message" rows={2} value={text} placeholder={placeholder}
         onChange={(e) => { edited.current++; setRefused(null); setText(e.target.value); if (!e.target.value.trim()) holdIt(undefined); }}
         onKeyDown={(e) => {
@@ -259,9 +290,9 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
             <li key={x.id} className="wa-queue-note" role={x.error === undefined && x.tried !== "undo" ? "status" : undefined}>
               {x.error === undefined && x.tried === "undo"
                 ? <span className="wa-taken-text" role="status">Removed “<bdi>{preview(x.text, 40)}</bdi>” from the queue</span>
-                : <span className="wa-taken-text">{x.error === undefined && (x.tried === "edit" ? "Taken out to edit. " : "Taken out to send. ")}<q><bdi>{preview(x.text)}</bdi></q></span>}
+                : <span className="wa-taken-text">{x.error === undefined && (x.tried === "edit" ? "Taken out to edit. It goes to the end of the queue when sent. " : "Taken out to send. ")}<q><bdi>{preview(x.text)}</bdi></q></span>}
               <span className="wa-taken-ctl">
-              {!x.held && undoShown(x) ? <button type="button" className="wa-queue-action" disabled={off || !!x.out} aria-describedby={x.out ? pendingId : off ? offId : undefined} onClick={() => void again(x, "say")}>Undo</button> : null}
+              {!x.held && undoShown(x) ? <button type="button" className="wa-queue-action" disabled={off || !!x.out} aria-describedby={x.out ? pendingId : off ? offId : undefined} title="Puts it back at the end of the queue" onClick={() => void again(x, "say")}>Undo</button> : null}
               {!x.held && showStopAndSend && x.tried === "stop"
                 ? <button type="button" className="wa-queue-action" disabled={!!stopReasonId || !!x.out} aria-describedby={x.out ? pendingId : stopReasonId} onClick={() => void again(x, "interrupt")}>Stop and send</button> : null}
               {!ordinaryUndo ? <button type="button" className="wa-queue-action" disabled={!!x.out} aria-describedby={x.out ? pendingId : undefined} onClick={() => drop(sid, x.id)}>Discard</button> : null}
