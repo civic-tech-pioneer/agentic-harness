@@ -31,6 +31,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S188: agentic-harness upkeep, S187 polish and the macOS gate flake (upkeep lane)
+
+Sketched 2026-11-29 by Deputy Scissors. Builder codex by rule 3 (last two handed out: S187 codex, S186 claude). Reviewer claude. Exempt from size (upkeep). spec-check not run: wording and a flake, each from a review or CI; no new rule. Gate scan: no human gate on the issues; stage F's gates unchanged.
+
+Issues, guard first: #182 (flaky, guard: the macOS gate failed once on PR #181's merge ref; find the failing check in run 46279357715's first attempt and fix its cause, factory/README.md "Flaky tests"), then polish #184, #183, #186, #185, #187.
+
+Outcomes: each issue's own check holds on the branch; the PR body says `Fixes #<n>` for each fixed one; one already fixed on main is closed with the commit that fixed it; CI green on all jobs, the macOS gate included.
+
+Touches: `AGENTS.md`, `design/TECHNICAL.md` (14, 16), `harness/run.sh`, `production/run.sh`, the stage-d tools and README, and the test or script #182's log names. Constraints: no interface or format change; #107 (a design decision) and #115 (watane's) stay out. Protects: *guard* (#182), *polish* (the rest).
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
