@@ -485,7 +485,7 @@ fn assert_foreign_pause(k: &mut K) {
     assert!(matches!(
         turn(k, &id),
         Turn::Idle { stop: Stop::Failed { error, .. }, .. }
-            if error == "Timer did not carry the session owner's authority"
+            if error == "Timer did not carry the session owner's authority; send again to continue"
     ));
     assert_eq!(starts(k).len(), 1);
     assert!(!k.host.calls[from..].iter().any(|c| matches!(
@@ -1208,4 +1208,135 @@ fn regress_s138_a_page_owned_pause_resumes_at_the_reset() {
 
     assert_eq!(starts(&k).len(), 2);
     assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
+}
+
+// ---- S180-2: the S138 polish of PR #61 (r1 P1.1, P1.2, P1.5, P1.7, P1.8)
+
+fn paused_for(k: &mut K, owner: &str, key: &str, secs: u64) -> String {
+    let id = started(k, owner, key);
+    let s = stream_of(k, &id);
+    feed(
+        k,
+        &s,
+        vec![head(429, "application/json"), usage_limit_body(secs)],
+    );
+    id
+}
+
+/// P1.1: an early (not yet due) firing from a foreign origin is not rearmed: the session stops
+/// locally at once, with no timer left (9.5 AGT-T-138: the check comes before the rearm).
+#[test]
+fn s180_p1_1_an_early_foreign_firing_is_denied_not_rearmed() {
+    let mut k = kernel();
+    let id = paused_for(&mut k, "alice", "k", 60);
+    k.host.now += 1_000;
+    k.host.firing_origin = Some("bob".into());
+    let before = timer_after(&k, &format!("s/{id}")).len();
+    k.timer(&format!("s/{id}"));
+    assert_eq!(
+        timer_after(&k, &format!("s/{id}")).len(),
+        before,
+        "no rearm"
+    );
+    assert!(matches!(
+        turn(&mut k, &id),
+        Turn::Idle {
+            stop: Stop::Failed { .. },
+            ..
+        }
+    ));
+    assert!(rec(&mut k, &id).deadlines.is_empty());
+    assert_eq!(slots(&mut k).timers, 0);
+    // the owner sends again to continue
+    k.say("alice", &id, "go", IN).unwrap();
+    assert_eq!(starts(&k).len(), 2);
+}
+
+/// P1.2: the wrapper's `CallHost` passes the firing origin on to the kernel.
+#[test]
+fn s180_p1_2_call_host_passes_the_firing_origin_through() {
+    let mut k = kernel();
+    let id = paused_for(&mut k, "alice", "k", 60);
+    k.host.now += 61_000;
+    k.host.firing_origin = Some("alice".into());
+    let (r, state, host) = call::run(k.state.into_inner(), k.host, |k| {
+        k.timer(&format!("s/{id}"));
+        Ok(())
+    });
+    r.unwrap();
+    let mut k = Kernel::new(state, host);
+    assert!(
+        matches!(turn(&mut k, &id), Turn::Running { .. }),
+        "the owner's origin resumed it: {:?}",
+        turn(&mut k, &id)
+    );
+    assert_eq!(starts(&k).len(), 2);
+}
+
+/// P1.5: when the restart step of a firing fails, the session's timer is set again only if the
+/// firing carries the owner (`lost_step`); a foreign one arms nothing.
+#[test]
+fn s180_p1_5_a_lost_step_rearms_only_under_the_owners_origin() {
+    for (origin, rearmed) in [("alice", true), ("bob", false)] {
+        let mut k = kernel();
+        // a running turn with a retry deadline: its restart step ends it `unknown`, which writes
+        let id = started(&mut k, "alice", "k");
+        let mut r = rec(&mut k, &id);
+        r.deadlines.push(Deadline {
+            what: "retry".into(),
+            at: k.host.now + 60_000,
+        });
+        r.chunks = (1..=agent_kernel::transcript::MAX_CHUNKS as u64).collect();
+        r.save(&mut k.state).unwrap();
+        k.host.generation += 1;
+        k.host.now += 1_000;
+        k.host.firing_origin = Some(origin.into());
+        let before = timer_after(&k, &format!("s/{id}")).len();
+        k.timer(&format!("s/{id}"));
+        assert_eq!(rec(&mut k, &id).boot, 1, "the step failed ({origin})");
+        let armed = timer_after(&k, &format!("s/{id}")).len() - before;
+        assert_eq!(armed, usize::from(rearmed), "{origin}");
+    }
+}
+
+/// P1.7 (9.5 AGT-T-138 note): a timer armed inside another origin's call fires with that origin,
+/// so the owner's resume (or ask expiry) fails `timer-origin`, not as it was due. It fails safe:
+/// no request goes out, and the owner sends again to continue.
+#[test]
+fn s180_p1_7_a_timer_armed_in_another_origins_call_fails_timer_origin() {
+    let mut k = kernel();
+    let id = paused_for(&mut k, "alice", "k", 60);
+    k.host.now += 61_000;
+    // the host fires it with the origin of the call that armed it
+    k.host.firing_origin = Some("bob".into());
+    let n = starts(&k).len();
+    k.timer(&format!("s/{id}"));
+    assert_eq!(starts(&k).len(), n, "no request under bob's origin");
+    assert!(matches!(
+        turn(&mut k, &id),
+        Turn::Idle { stop: Stop::Failed { error, .. }, .. } if error.contains("send again")
+    ));
+}
+
+/// P1.8: a denied firing on an already idle session that still has a deadline writes no
+/// `idle {failed}` entry and leaves its stop as it was.
+#[test]
+fn s180_p1_8_a_denied_firing_on_an_idle_session_writes_no_failed_idle() {
+    let mut k = kernel();
+    let id = answered(&mut k, "alice", "k", "done");
+    let mut r = rec(&mut k, &id);
+    r.deadlines.push(Deadline {
+        what: "idle".into(),
+        at: k.host.now + 10_000,
+    });
+    r.save(&mut k.state).unwrap();
+    let was = turn(&mut k, &id);
+    let entries_before = k.read("alice", &id, 0, None, 256).unwrap().entries.len();
+    k.host.now += 20_000;
+    k.host.firing_origin = Some("bob".into());
+    k.timer(&format!("s/{id}"));
+    assert_eq!(turn(&mut k, &id), was);
+    let after = k.read("alice", &id, 0, None, 256).unwrap().entries.len();
+    assert_eq!(after, entries_before);
+    assert!(rec(&mut k, &id).deadlines.is_empty());
 }

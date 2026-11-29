@@ -625,6 +625,7 @@ fn adv_s138_root_job_freed_by_foreign_child_firing_hangs_bobs_fifo() {
     assert_eq!(Slots::load(&mut k.state).job, 0, "cleanup freed the slot");
     assert_eq!(tools_calls(&k), 1, "the timer itself starts nothing (held)");
     k.read("bob", &bob, 0, None, 16).unwrap();
+    k.drain_owed();
     let _ = k.say("bob", &bob, "still there?", IN);
     let _ = k.say("alice", &root, "again", IN);
     assert!(

@@ -202,6 +202,7 @@ fn validator_withdraw_firing_starts_no_toolset_call() {
     );
     assert!(Slots::load(&mut k.state).drain_owed);
     k.read("bob", &b, 0, None, 10).unwrap();
+    k.drain_owed();
     assert!(!Slots::load(&mut k.state).drain_owed);
     assert!(
         !calls_of(&k).is_empty(),

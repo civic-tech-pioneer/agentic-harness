@@ -561,6 +561,9 @@ fn ac3_read_drains_owed_work_only_after_success() {
     assert!(k.read("outsider", &id, 0, None, 1).is_err());
     assert!(agent_kernel::active::Slots::load(&mut k.state).drain_owed);
     k.read("page", &id, 0, None, 1).unwrap();
+    // `read` does not drain: the wrapper's `run_client` does, after a successful call (S180-2).
+    assert!(agent_kernel::active::Slots::load(&mut k.state).drain_owed);
+    k.drain_owed();
     assert!(!agent_kernel::active::Slots::load(&mut k.state).drain_owed);
 }
 

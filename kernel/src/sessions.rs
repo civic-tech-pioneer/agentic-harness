@@ -3136,11 +3136,8 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut slots = self.begin()?;
         let rec = self.read_session(caller, session, &mut slots)?;
         let mut meta = rec.meta();
-        let page = Transcript::new(&mut self.state, &rec.id, &mut meta).read(after, before, max)?;
-        if slots.drain_owed {
-            self.drain_owed();
-        }
-        Ok(page)
+        // The owed drain is the caller's layer (`run_client` in the wrapper), not `read`'s.
+        Transcript::new(&mut self.state, &rec.id, &mut meta).read(after, before, max)
     }
 
     pub fn rename(&mut self, caller: &str, session: &str, title: &str) -> Result<(), KernelError> {
@@ -4525,8 +4522,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 self.sync_active(&mut rec, slots, was)?;
             }
         }
-        // 9.6: an `ask <id>` that came due denies the ask, reason `expired`.
-        if !denied && rec.backend == "openai" {
+        // 9.6: an `ask <id>` that came due denies the ask, reason `expired`. (A denied firing
+        // closed every ask and cleared the deadlines above, so no id is left for it.)
+        if rec.backend == "openai" {
             let ids: Vec<String> = rec
                 .deadlines
                 .iter()

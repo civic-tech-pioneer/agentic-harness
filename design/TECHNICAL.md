@@ -1606,6 +1606,13 @@ In the `queue` item, `input` is the input's JSON as a string (2.3
   A durable timed pause of an enabled owner mod can resume after restart.
   Case 22 applies to jobs and running turns: an idempotent call runs again only
   in the owner's call or a firing of her origin (9.5 "After a restart").
+  A session timer re-armed inside another origin's call (a FIFO drain in
+  Bob's call that dispatches Alice's ask, or a job callback) carries that
+  origin. Alice's later expiry or resume then fails as `timer-origin`, not
+  `expired`. This fails safe: nothing runs under the wrong authority, the
+  turn ends `idle {failed}` with "send again to continue", and Alice's next
+  call continues. A denied firing on a session that is already idle writes
+  no `idle` entry (S180-2, #112 P1.7, P1.8).
   Known limit (S133 P1.12): the read carries no install generation. The
   kernel compares identities and relies on Watane's checks at resolution and
   apply. It cannot distinguish installations that share the same identity.

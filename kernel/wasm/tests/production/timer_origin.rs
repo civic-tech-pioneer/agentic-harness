@@ -118,7 +118,7 @@ fn scenario(agent: &Path, provider: &Path, owner: &Path, disabled: bool) {
         assert_eq!(failed["stop"]["kind"], "failed");
         assert_eq!(
             failed["stop"]["error"],
-            "Timer did not carry the session owner's authority"
+            "Timer did not carry the session owner's authority; send again to continue"
         );
         assert_eq!(server.requests().len(), 1);
     } else {
