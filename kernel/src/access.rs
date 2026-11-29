@@ -401,4 +401,101 @@ mod tests {
             serde_json::from_slice(&kernel.state.get("clients").unwrap()).unwrap();
         assert_eq!(clients, vec![at_limit]);
     }
+
+    // Mutants: in `index_checked`, each row bound deleted or loosened one at a time that the
+    // val_ test above does not show: a digest of 63 or 65 bytes or with a non-hex letter, a
+    // name byte outside `[A-Za-z0-9._-]`, malformed JSON, and the edges that must stay valid.
+    #[test]
+    fn s179_ac6_index_digest_and_name_grammar_edges() {
+        let d = digest(b"profile");
+        let put_rows = |rows: serde_json::Value| {
+            let mut state = MemState::new();
+            state
+                .put("profiles", serde_json::to_vec(&rows).unwrap())
+                .unwrap();
+            state
+        };
+        let row = |name: &str, digest: &str| serde_json::json!({"name":name,"digest":digest,"rev":1,"bytes":7});
+        for bad in [
+            d[..63].to_string(),
+            format!("{d}0"),
+            format!("g{}", &d[1..]),
+            String::new(),
+        ] {
+            let mut state = put_rows(serde_json::json!([row("p", &bad)]));
+            assert!(index_checked(&mut state).is_none(), "{bad}");
+        }
+        for bad in ["a/b", "a b", "é", "a\n", "a:b"] {
+            let mut state = put_rows(serde_json::json!([row(bad, &d)]));
+            assert!(index_checked(&mut state).is_none(), "{bad:?}");
+        }
+        let mut state = put_rows(serde_json::json!([
+            row("A.b_c-9", &d),
+            row(&"z".repeat(64), &d)
+        ]));
+        assert_eq!(index_checked(&mut state).unwrap().len(), 2);
+        assert_eq!(index(&mut state).len(), 2);
+        let mut state = MemState::new();
+        state.put("profiles", b"not json".to_vec()).unwrap();
+        assert!(index_checked(&mut state).is_none());
+        assert!(index(&mut state).is_empty());
+        let mut state = MemState::new();
+        assert!(index_checked(&mut state).unwrap().is_empty());
+    }
+
+    // Mutants: `holds` `row.name == entry.profile` or `row.digest == entry.digest` deleted or
+    // inverted.
+    #[test]
+    fn s179_ac6_holds_needs_the_same_name_and_digest() {
+        let d = digest(b"profile");
+        let entry = AccessEntry {
+            profile: "p".into(),
+            digest: d.clone(),
+            rev: 1,
+        };
+        let row = |name: &str, digest: &str| ProfileIndexEntry {
+            name: name.into(),
+            digest: digest.into(),
+            rev: 1,
+            bytes: 7,
+            offer: None,
+            stale: false,
+            gone: false,
+        };
+        assert!(holds(&entry, &[row("q", &d), row("p", &d)]));
+        assert!(!holds(&entry, &[row("q", &d)]));
+        assert!(!holds(&entry, &[row("p", &digest(b"other"))]));
+        assert!(!holds(&entry, &[]));
+    }
+
+    // Mutants: in `entries`, the 64-entry bound `<=` to `<`, the 64-byte name bound, the name
+    // grammar, the duplicate check, the lowercase-hex check and the `rev > 0` check.
+    #[test]
+    fn s179_ac6_entries_edges_stay_valid_and_duplicates_poison() {
+        let d = digest(b"profile");
+        let entry = |name: &str, digest: &str, rev: u32| AccessEntry {
+            profile: name.into(),
+            digest: digest.into(),
+            rev,
+        };
+        let mut state = MemState::new();
+        let put = |state: &mut MemState, rows: &Vec<AccessEntry>| {
+            state
+                .put("access/alice", serde_json::to_vec(rows).unwrap())
+                .unwrap();
+        };
+        let mut rows: Vec<_> = (0..63).map(|n| entry(&format!("p{n}"), &d, 1)).collect();
+        rows.push(entry(&format!("A.b_c-{}", "9".repeat(57)), &d, u32::MAX));
+        put(&mut state, &rows);
+        assert_eq!(entries(&mut state, "alice").unwrap().len(), 64);
+        put(&mut state, &vec![entry("p", &d, 1), entry("p", &d, 2)]);
+        assert!(entries(&mut state, "alice").is_none());
+        put(&mut state, &vec![entry("", &d, 1)]);
+        assert!(entries(&mut state, "alice").is_none());
+        put(&mut state, &vec![entry("a:b", &d, 1)]);
+        assert!(entries(&mut state, "alice").is_none());
+        put(&mut state, &vec![entry("p", &format!("g{}", &d[1..]), 1)]);
+        assert!(entries(&mut state, "alice").is_none());
+        assert!(entries(&mut state, "nobody").is_none());
+    }
 }

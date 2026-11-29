@@ -182,6 +182,7 @@ impl<S: State, H: Host> Kernel<S, H> {
 mod tests {
     use super::AccessQuestion;
     use crate::manage::OfferedProfile;
+    use crate::state::State;
     use crate::{FakeHost, HostCall, Kernel, MemState};
 
     #[test]
@@ -473,5 +474,367 @@ mod tests {
                 other => panic!("{target}: {other:?}"),
             }
         }
+    }
+
+    fn open_kernel() -> Kernel<MemState, FakeHost> {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..Default::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k
+    }
+    fn offer(name: &str, profile: &str) -> OfferedProfile {
+        OfferedProfile {
+            name: name.into(),
+            description: "d".into(),
+            profile: profile.into(),
+        }
+    }
+    fn refused(r: Result<impl std::fmt::Debug, crate::error::KernelError>) -> (String, String) {
+        match r {
+            Err(crate::error::KernelError::Refused(rs)) => {
+                (rs[0].field.clone(), rs[0].reason.clone())
+            }
+            other => panic!("expected a refusal: {other:?}"),
+        }
+    }
+    fn asks(k: &Kernel<MemState, FakeHost>) -> usize {
+        k.host
+            .calls
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    HostCall::AccessAsk {
+                        question: AccessQuestion::Store { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+    fn last_summary(k: &Kernel<MemState, FakeHost>) -> String {
+        k.host
+            .calls
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                HostCall::AccessAsk {
+                    question: AccessQuestion::Store { text, .. },
+                    ..
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    // Mutants: the 65_536 bound `>` to `>=` (an offer of exactly 64 KiB is dropped); the bound
+    // deleted or raised (regress_s169 above kills those); the description bound `>` to `>=`
+    // (a 256-byte description is dropped).
+    #[test]
+    fn s179_ac1_collect_keeps_the_offers_at_their_bounds() {
+        let pad = |total: usize| {
+            let wrap = r#"{"system-prompt":{"append":""}}"#.len();
+            format!(
+                r#"{{"system-prompt":{{"append":"{}"}}}}"#,
+                "x".repeat(total - wrap)
+            )
+        };
+        let exact = pad(65_536);
+        assert_eq!(exact.len(), 65_536);
+        assert!(crate::manage::valid_profile_text(&exact));
+        let mut at_limit = offer("exact", &exact);
+        at_limit.description = "d".repeat(256);
+        let kept = super::collect(vec![at_limit, offer("over", &pad(65_537))]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0.name, "exact");
+    }
+
+    // Mutants: the `valid_profile_text` guard deleted in `collect` (a short invalid text with a
+    // clean name is kept); the name guard deleted (`bad name` kept); the description guard
+    // deleted (257 bytes kept).
+    #[test]
+    fn s179_ac1_collect_drops_each_kind_of_bad_offer_alone() {
+        let ok = r#"{"backend":"claude","tools":[]}"#;
+        let mut long = offer("long", ok);
+        long.description = "d".repeat(257);
+        let kept = super::collect(vec![
+            offer("not-json", "not json at all"),
+            offer("bad name", ok),
+            offer("", ok),
+            offer(&"n".repeat(65), ok),
+            long,
+            offer("fine.name_1-x", ok),
+            offer(&"m".repeat(64), ok),
+        ]);
+        let names: Vec<&str> = kept.iter().map(|(o, _)| o.name.as_str()).collect();
+        assert_eq!(names, ["fine.name_1-x", &"m".repeat(64)]);
+    }
+
+    // Mutants: `kept.len() == 64` to `== 65` or deleted (65 kept); the dedup key reduced to the
+    // name (a same-name other-digest offer dropped) or to the digest (a same-digest other-name
+    // offer dropped).
+    #[test]
+    fn s179_ac1_collect_keeps_64_and_dedups_by_name_and_digest() {
+        let a = r#"{"backend":"claude","tools":[]}"#;
+        let b = r#"{"backend":"claude","tools":["Read"]}"#;
+        let kept = super::collect(vec![
+            offer("one", a),
+            offer("one", a),
+            offer("one", b),
+            offer("two", a),
+        ]);
+        assert_eq!(kept.len(), 3);
+        let many: Vec<_> = (0..70).map(|i| offer(&format!("p{i}"), a)).collect();
+        let kept = super::collect(many);
+        assert_eq!(kept.len(), 64);
+        assert_eq!(kept[63].0.name, "p63");
+    }
+
+    // Mutants: `max.min(16)` to `max` (a page of 99 returns all) or `.min(17)`; the `max == 0`
+    // guard deleted (an empty page) or its field changed.
+    #[test]
+    fn s179_ac1_offers_page_clips_at_16_and_max_zero_names_max() {
+        let mut k = open_kernel();
+        k.host.offered_profiles = (0..30)
+            .map(|i| offer(&format!("p{i}"), r#"{"backend":"claude"}"#))
+            .collect();
+        assert_eq!(k.manage_offers("page", 0, 17).unwrap().len(), 16);
+        assert_eq!(k.manage_offers("page", 0, 1000).unwrap().len(), 16);
+        assert_eq!(k.manage_offers("page", 0, 15).unwrap().len(), 15);
+        assert_eq!(k.manage_offers("page", 25, 16).unwrap().len(), 5);
+        assert_eq!(
+            refused(k.manage_offers("page", 0, 0)),
+            ("max".into(), "must be positive".into())
+        );
+    }
+
+    // Mutants: the name test deleted or inverted in `adopted_as`; the digest test deleted (a
+    // changed offer lists the old adoption).
+    #[test]
+    fn s179_ac2_adopted_as_matches_by_name_and_digest() {
+        let mut k = open_kernel();
+        let a = r#"{"backend":"claude","tools":[]}"#;
+        let b = r#"{"backend":"claude","tools":["Read"]}"#;
+        k.host.offered_profiles = vec![offer("p", a), offer("q", a)];
+        let offers = k.manage_offers("page", 0, 16).unwrap();
+        assert!(offers.iter().all(|o| o.adopted_as.is_empty()));
+        k.manage_adopt("page", "p", &offers[0].digest, "mine")
+            .unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        let offers = k.manage_offers("page", 0, 16).unwrap();
+        assert_eq!(offers[0].adopted_as, ["mine"]);
+        assert!(offers[1].adopted_as.is_empty(), "same digest, other name");
+        k.host.offered_profiles = vec![offer("p", b), offer("p", a)];
+        let offers = k.manage_offers("page", 0, 16).unwrap();
+        assert!(offers[0].adopted_as.is_empty(), "same name, other digest");
+        assert_eq!(offers[1].adopted_as, ["mine"]);
+    }
+
+    // Mutants: the digest test deleted in `manage_offer_text` or in `manage_adopt` (a wrong digest
+    // is served or adopted); the name test deleted; the reason or field changed.
+    #[test]
+    fn s179_ac2_wrong_digest_or_name_is_no_longer_offered() {
+        let mut k = open_kernel();
+        let a = r#"{"backend":"claude","tools":[]}"#;
+        k.host.offered_profiles = vec![offer("p", a), offer("q", "{}")];
+        let good = k.manage_offers("page", 0, 16).unwrap()[0].digest.clone();
+        let other = crate::access::digest(b"{}");
+        let gone = ("offer".to_string(), "no longer offered".to_string());
+        assert_eq!(refused(k.manage_offer_text("page", "p", &other)), gone);
+        assert_eq!(refused(k.manage_offer_text("page", "none", &good)), gone);
+        assert_eq!(refused(k.manage_adopt("page", "p", &other, "mine")), gone);
+        assert_eq!(refused(k.manage_adopt("page", "none", &good, "mine")), gone);
+        assert_eq!(asks(&k), 0);
+        assert_eq!(k.manage_offer_text("page", "p", &good).unwrap(), a);
+    }
+
+    // Mutants: the `valid_name(as_name)` guard deleted (an `as` of "a b" reaches a question) or
+    // its field or reason changed; the 64-byte bound lowered.
+    #[test]
+    fn s179_ac3_adopt_as_outside_the_grammar_names_as() {
+        let mut k = open_kernel();
+        k.host.offered_profiles = vec![offer("p", "{}")];
+        let d = crate::access::digest(b"{}");
+        for bad in ["a b", "", &"x".repeat(65), "a/b"] {
+            assert_eq!(
+                refused(k.manage_adopt("page", "p", &d, bad)),
+                ("as".into(), "invalid profile name".into()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(asks(&k), 0);
+        k.manage_adopt("page", "p", &d, &"x".repeat(64)).unwrap();
+        assert_eq!(asks(&k), 1);
+    }
+
+    // Mutants: `is_none_or` to `is_some_and` (a made profile is overwritten); `link.name != offer`
+    // to `==` or deleted (another offer's adoption is overwritten); the reason changed.
+    #[test]
+    fn s179_ac3_adopt_onto_a_made_or_other_offers_profile_is_refused() {
+        let mut k = open_kernel();
+        k.manage_put_profile("page", "made", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.host.offered_profiles = vec![offer("a", "{}"), offer("b", "{}")];
+        let d = crate::access::digest(b"{}");
+        k.manage_adopt("page", "a", &d, "froma").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        let before = asks(&k);
+        for target in ["made", "froma"] {
+            assert_eq!(
+                refused(k.manage_adopt("page", "b", &d, target)),
+                ("as".into(), "profile belongs to another offer".into()),
+                "{target}"
+            );
+        }
+        assert_eq!(asks(&k), before, "no question was asked");
+        k.manage_on_ended("t3");
+        k.manage_adopt("page", "a", &d, "froma").unwrap();
+        assert_eq!(asks(&k), before + 1, "the same offer may adopt again");
+    }
+
+    // Mutants (#162): `index.len() >= 256` to `> 256` (a 257th row is asked for) or the guard
+    // deleted; `old.is_none()` deleted (an existing name at 256 rows is refused).
+    #[test]
+    fn s179_ac3_a_new_name_at_256_profiles_is_refused() {
+        let mut k = open_kernel();
+        let d = crate::access::digest(b"{}");
+        let row = |n: usize| crate::access::ProfileIndexEntry {
+            name: format!("r{n}"),
+            digest: d.clone(),
+            rev: 1,
+            bytes: 2,
+            offer: None,
+            stale: false,
+            gone: false,
+        };
+        let link = crate::access::OfferLink {
+            name: "p".into(),
+            digest: d.clone(),
+        };
+        let mut rows: Vec<_> = (0..255).map(row).collect();
+        rows[0].offer = Some(link);
+        crate::manage::put(&mut k.state, "profiles", &rows);
+        k.state.put("profile/r0", b"{}".to_vec()).unwrap();
+        k.host.offered_profiles = vec![offer("p", "{}")];
+        k.manage_adopt("page", "p", &d, "new255").unwrap();
+        assert_eq!(asks(&k), 1, "the 256th profile is allowed");
+        rows.push(row(255));
+        crate::manage::put(&mut k.state, "profiles", &rows);
+        assert_eq!(
+            refused(k.manage_adopt("page", "p", &d, "new256")),
+            ("as".into(), "256 profiles".into())
+        );
+        assert_eq!(asks(&k), 1, "no question for the 257th");
+        k.manage_adopt("page", "p", &d, "r0").unwrap();
+        assert_eq!(
+            asks(&k),
+            2,
+            "an existing name at 256 rows may be adopted over"
+        );
+    }
+
+    // Mutants (#162): `summary.len() > 4096` to `>= 4096`, `> 4097` or deleted (a wide summary
+    // reaches the participant, or one of exactly 4096 is refused); the reason or field changed.
+    #[test]
+    fn s179_ac3_a_summary_over_4_kib_is_refused_without_a_question() {
+        let mut k = open_kernel();
+        let profile_with = |n: usize| {
+            let rules: Vec<String> = (0..n).map(|i| format!("Read(/{i:0>60})")).collect();
+            serde_json::json!({"backend":"claude","tools":["Read"],"allow":rules}).to_string()
+        };
+        let summary_len = |n: usize| {
+            crate::manage::reach(&profile_with(n), None).unwrap().len()
+                + "\nNew profile".len()
+                + "\nAdopted from an offer; watane does not say which mod offered it".len()
+        };
+        let mut n = 1;
+        while summary_len(n + 1) <= 4096 {
+            n += 1;
+        }
+        let fits = profile_with(n);
+        let wide = profile_with(n + 1);
+        assert!(crate::manage::valid_profile_text(&wide), "{}", wide.len());
+        k.host.offered_profiles = vec![offer("fits", &fits), offer("wide", &wide)];
+        let (df, dw) = (
+            crate::access::digest(fits.as_bytes()),
+            crate::access::digest(wide.as_bytes()),
+        );
+        k.manage_adopt("page", "fits", &df, "fits").unwrap();
+        assert!(last_summary(&k).len() <= 4096);
+        let before = asks(&k);
+        assert_eq!(
+            refused(k.manage_adopt("page", "wide", &dw, "wide")),
+            ("profile".into(), "too wide to show".into())
+        );
+        assert_eq!(asks(&k), before);
+    }
+
+    // Mutants (#162 r1 F1.1, offers.rs:151): `!fields.is_empty()` to `true` (an unchanged
+    // re-adoption says "Changed:"); `old.is_some()` to `true` or `false` (a new profile lacks
+    // "New profile", or a re-adoption says it).
+    #[test]
+    fn s179_ac3_unchanged_readoption_has_no_changed_line_and_a_new_one_says_new() {
+        let mut k = open_kernel();
+        let text = r#"{"backend":"claude","tools":[]}"#;
+        k.host.offered_profiles = vec![offer("p", text)];
+        let d = crate::access::digest(text.as_bytes());
+        k.manage_adopt("page", "p", &d, "mine").unwrap();
+        let first = last_summary(&k);
+        assert!(first.contains("\nNew profile\n"), "{first}");
+        assert!(!first.contains("Changed:"), "{first}");
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        k.manage_adopt("page", "p", &d, "mine").unwrap();
+        let again = last_summary(&k);
+        assert!(!again.contains("Changed:"), "{again}");
+        assert!(!again.contains("New profile"), "{again}");
+    }
+
+    // Mutants: `named && !same` to `!same` (a returned-gone row turns stale) or `row.stale ||`
+    // deleted (a stale row clears); `gone = !named` inverted; `changed` never set (the marks
+    // are not stored); a made profile touched.
+    #[test]
+    fn s179_ac4_gone_follows_the_name_and_stale_follows_the_digest() {
+        let mut k = open_kernel();
+        let a = r#"{"backend":"claude","tools":[]}"#;
+        let b = r#"{"backend":"claude","tools":["Read"]}"#;
+        k.host.offered_profiles = vec![offer("p", a)];
+        let d = crate::access::digest(a.as_bytes());
+        k.manage_adopt("page", "p", &d, "mine").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        let flags = |k: &mut Kernel<MemState, FakeHost>| {
+            let row = crate::access::index(&mut k.state).remove(0);
+            (row.stale, row.gone)
+        };
+        k.manage_offers("page", 0, 1).unwrap();
+        assert_eq!(flags(&mut k), (false, false));
+        k.host.offered_profiles.clear();
+        k.manage_offers("page", 0, 1).unwrap();
+        assert_eq!(flags(&mut k), (false, true), "gone, not stale");
+        k.host.offered_profiles = vec![offer("p", a)];
+        k.manage_offers("page", 0, 1).unwrap();
+        assert_eq!(flags(&mut k), (false, false), "gone clears");
+        k.host.offered_profiles = vec![offer("p", b)];
+        k.manage_offers("page", 0, 1).unwrap();
+        assert_eq!(flags(&mut k), (true, false), "another digest is stale");
+        k.host.offered_profiles.clear();
+        k.manage_offers("page", 0, 1).unwrap();
+        assert_eq!(flags(&mut k), (true, true), "stale kept after gone");
+        k.host.offered_profiles = vec![offer("p", a)];
+        k.manage_offers("page", 0, 1).unwrap();
+        assert_eq!(flags(&mut k), (true, false), "stale kept when unchanged");
+        k.manage_put_profile("page", "made", "{}").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.host.offered_profiles.clear();
+        k.manage_offers("page", 0, 1).unwrap();
+        let rows = crate::access::index(&mut k.state);
+        let made = rows.iter().find(|r| r.name == "made").unwrap();
+        assert!(!made.gone && !made.stale);
     }
 }
