@@ -67,6 +67,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .wa-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 
 @media (hover: hover) {
+  .wa-profiles:hover { color: var(--accent, #3355D6); text-decoration: underline; }
   button:not(:disabled):hover { border-color: var(--accent); }
   .wa-primary:not(:disabled):hover { filter: brightness(1.08); }
   .wa-queue-action:enabled:hover { border-color: transparent; background: var(--hover); color: var(--ink); }
@@ -85,6 +86,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .wa-sidebar { width: var(--sidebar); display: flex; flex-direction: column; gap: 6px; padding: 14px 10px; border-right: 1px solid var(--line); background: var(--bg); overflow-y: auto; overscroll-behavior: contain; }
 .wa-brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 10px; }
 .wa-sidebar-title { margin: 0; font-size: 15px; font-weight: 600; }
+.wa-profiles { display: flex; align-items: center; min-height: 44px; margin-top: auto; padding: 0 12px; color: var(--muted, #5D5E66); font-size: 13px; text-decoration: none; }
+.wa-profiles:focus-visible { color: var(--accent, #3355D6); text-decoration: underline; }
 .wa-markshape { display: flex; gap: 3px; align-items: center; }
 .wa-markshape i { display: block; width: 8px; height: 8px; border-radius: 2px; }
 .wa-newbtn { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-weight: 500; }

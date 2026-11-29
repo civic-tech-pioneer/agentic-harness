@@ -1,0 +1,53 @@
+/* TECHNICAL 18.4 "The manager's look": Inter, JetBrains Mono for code, the frames' light and dark tokens. Fonts are served from ui/manager/. */
+@font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap;
+  src: url("../../console/node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 600; font-style: normal; font-display: swap;
+  src: url("../../console/node_modules/@fontsource/inter/files/inter-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-style: normal; font-display: swap;
+  src: url("../../console/node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2") format("woff2"); }
+
+:root {
+  --bg: #F6F6F4; --panel: #FFFFFF; --ink: #18181B; --muted: #5D5E66; --line: #E3E3DF; --accent: #3355D6;
+  --danger: #B3261E; --ok: #1B7346; --warn: #8A5300; --warn-bg: #FFF3DC; --off-bg: #ECECE9; --hover: #EFEFEC;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius-button: 9px; --radius-card: 12px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151517; --panel: #1E1E21; --ink: #ECECEE; --muted: #A3A4AD; --line: #34343A; --accent: #8BA2FF;
+    --danger: #F2928C; --ok: #6FD39E; --warn: #F2B65A; --warn-bg: #2B2112; --off-bg: #26262A; --hover: #222226;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font-sans); }
+button, textarea, input, select { font: inherit; color: inherit; }
+button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius-button); background: var(--panel); cursor: pointer; }
+button:hover { background: var(--hover); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.wm-primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+input, select, textarea { min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-button); background: var(--panel); }
+textarea { width: 100%; min-height: 160px; font-family: var(--font-mono); font-size: 13px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.wm-page { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
+.wm-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; margin: 28px 0 8px; }
+.wm-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 14px 16px; margin-top: 12px; }
+.wm-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 44px; padding: 6px 0; border-top: 1px solid var(--line); }
+.wm-row:first-child { border-top: 0; }
+.wm-grow { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.wm-name { font-weight: 600; }
+.wm-muted { color: var(--muted); font-size: 13px; }
+.wm-mono, .wm-code, pre { font-family: var(--font-mono); font-size: 13px; }
+.wm-code { font-size: 22px; font-weight: 600; letter-spacing: 0.12em; }
+pre { margin: 8px 0 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-button); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.wm-chip { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 16px; background: var(--off-bg); font-size: 13px; }
+.wm-chip.wm-warn { background: var(--warn-bg); color: var(--warn); }
+.wm-notice { margin-top: 12px; padding: 10px 14px; border-radius: var(--radius-card); background: var(--off-bg); }
+.wm-notice.wm-error { color: var(--danger); }
+.wm-refusals { margin: 6px 0 0; padding-left: 20px; }

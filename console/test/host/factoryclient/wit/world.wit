@@ -1,0 +1,21 @@
+package mods:factory@0.1.0;
+
+/// Test-only (S170-5): the stand-in client of AGT-J7 (`local/factory`). It starts sessions as
+/// itself; its offers are `local/factoryoffers`'s (a mod answering the kernel's collect cannot call
+/// the kernel, W34). An error is the kernel error's debug text.
+interface api {
+  /// The kernel's `sessions.profiles` as this mod: the names it may use.
+  profiles: func() -> list<string>;
+  start: func(key: string, profile: string, input: string) -> result<string, string>;
+  say: func(session: string, key: string, input: string) -> result<u64, string>;
+  /// The session's turn word from the kernel's `sessions.list`, or the error.
+  turn: func(session: string) -> result<string, string>;
+  /// Offer the second implementer text from now on (AGT-J7 step 5).
+  change-offer: func();
+}
+
+world factory {
+  import mods:agent/sessions@0.1.0;
+  import mods:factoryoffers/api@0.1.0;
+  export api;
+}

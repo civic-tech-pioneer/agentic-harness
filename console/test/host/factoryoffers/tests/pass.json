@@ -1,0 +1,5 @@
+{
+  "steps": [
+    {"call": "api.change", "args": {}, "returns": null}
+  ]
+}

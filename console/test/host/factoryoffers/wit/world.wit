@@ -1,0 +1,15 @@
+package mods:factoryoffers@0.1.0;
+
+/// Test-only (S170-5): the offering half of AGT-J7's stand-in factory. A mod that answers the
+/// kernel's `offers` collect cannot also call the kernel (W34: a collect link is a cycle edge),
+/// so the factory's offers live here and `local/factory` calls `change` to change them.
+interface api {
+  /// Offer the second implementer text from now on (AGT-J7: the factory changes its offer).
+  change: func();
+}
+
+world factoryoffers {
+  import watane:host/state@0.1.0;
+  export mods:agent/offers@0.1.0;
+  export api;
+}

@@ -1,7 +1,7 @@
 //! The glue: the crate's `Host` and `State` over host 19's imports, and the exports (AC4-AC6).
 //! Each call builds a `Kernel` over the imports, runs the one crate call, and maps the result.
 
-use crate::exports::mods::agent::sessions;
+use crate::exports::mods::agent::{manage, sessions};
 use crate::exports::watane::host::{stream_producer, stream_sink, timer_sink};
 use crate::map;
 use crate::mods::claude_code::sessions as provider;
@@ -63,6 +63,45 @@ impl Host for WitHost {
     }
     fn timer_firing_origin(&mut self) -> Option<String> {
         timers::firing_origin()
+    }
+    /// `caller.connection()` (2.1, watane F-P2): the page's connection, else `none`.
+    fn connection(&mut self) -> Option<String> {
+        caller::connection()
+    }
+    /// `agent-access.ask` (2.1): a request, applied after the call commits.
+    fn access_ask(
+        &mut self,
+        q: agent_kernel::manage::AccessQuestion,
+    ) -> Result<String, agent_kernel::manage::AccessError> {
+        use crate::watane::host::agent_access as a;
+        use agent_kernel::manage::{AccessError as E, AccessQuestion as Q};
+        let q = match q {
+            Q::Manage => a::Question::Manage,
+            Q::Allow {
+                client,
+                profile,
+                reach,
+            } => a::Question::Allow((client, profile, reach)),
+            Q::Store { profile, text } => a::Question::Store((profile, text)),
+            Q::Remove { profile } => a::Question::Remove(profile),
+        };
+        a::ask(&q).map_err(|e| match e {
+            a::AccessError::NotPage => E::NotPage,
+            a::AccessError::NoMod => E::NoMod,
+            a::AccessError::TooLarge => E::TooLarge,
+            a::AccessError::TooMany => E::TooMany,
+        })
+    }
+    /// The `offers` collect (2.3, W34), in the order the host returns the answers.
+    fn offers_profiles(&mut self) -> Vec<agent_kernel::manage::OfferedProfile> {
+        crate::mods::agent::offers::profiles()
+            .into_iter()
+            .map(|o| agent_kernel::manage::OfferedProfile {
+                name: o.name,
+                description: o.description,
+                profile: o.profile,
+            })
+            .collect()
     }
     /// A direct stream takes the request on `claude-session`, a `direct: false` one on the
     /// provider; a `session-error` is ignored, the turn's end comes on the stream (2.1).
@@ -346,6 +385,61 @@ impl sessions::Guest for Export {
     }
 }
 
+/// 2.3 `manage`: each function is the crate's, with `caller.identity()` as the caller (9.10).
+impl manage::Guest for Export {
+    fn open() -> Result<String, sessions::Error> {
+        run(|k| k.manage_open(&me())).map_err(map::error)
+    }
+    fn close() -> Result<(), sessions::Error> {
+        run(|k| k.manage_close(&me())).map_err(map::error)
+    }
+    fn profiles(
+        after: Option<String>,
+        max: u32,
+    ) -> Result<Vec<manage::StoredProfile>, sessions::Error> {
+        run(|k| k.manage_profiles(&me(), after.as_deref(), max))
+            .map(|v| v.into_iter().map(map::stored_profile).collect())
+            .map_err(map::error)
+    }
+    fn profile(name: String) -> Result<String, sessions::Error> {
+        run(|k| k.manage_profile(&me(), &name)).map_err(map::error)
+    }
+    fn put_profile(name: String, profile: String) -> Result<String, sessions::Error> {
+        run(|k| k.manage_put_profile(&me(), &name, &profile)).map_err(map::error)
+    }
+    fn delete_profile(name: String) -> Result<(), sessions::Error> {
+        run(|k| k.manage_delete_profile(&me(), &name)).map_err(map::error)
+    }
+    fn clients(
+        after: Option<String>,
+        max: u32,
+    ) -> Result<Vec<manage::ClientInfo>, sessions::Error> {
+        run(|k| k.manage_clients(&me(), after.as_deref(), max))
+            .map(|v| v.into_iter().map(map::client_info).collect())
+            .map_err(map::error)
+    }
+    fn forget(client: String) -> Result<(), sessions::Error> {
+        run(|k| k.manage_forget(&me(), &client)).map_err(map::error)
+    }
+    fn allow(client: String, profile: String) -> Result<(), sessions::Error> {
+        run(|k| k.manage_allow(&me(), &client, &profile)).map_err(map::error)
+    }
+    fn withdraw(client: String, profile: String) -> Result<u32, sessions::Error> {
+        run(|k| k.manage_withdraw(&me(), &client, &profile)).map_err(map::error)
+    }
+    fn offers(after: u32, max: u32) -> Result<Vec<manage::OfferInfo>, sessions::Error> {
+        run(|k| k.manage_offers(&me(), after, max))
+            .map(|v| v.into_iter().map(map::offer_info).collect())
+            .map_err(map::error)
+    }
+    fn offer_text(offer: String, digest: String) -> Result<String, sessions::Error> {
+        run(|k| k.manage_offer_text(&me(), &offer, &digest)).map_err(map::error)
+    }
+    fn adopt(offer: String, digest: String, as_: String) -> Result<String, sessions::Error> {
+        run(|k| k.manage_adopt(&me(), &offer, &digest, &as_)).map_err(map::error)
+    }
+}
+
 /// A kernel error in a sink call fails the call: the host rolls it back (3, "Failed batch").
 fn failed(call: &str, e: KernelError) -> ! {
     panic!("{call}: {e}")
@@ -354,14 +448,14 @@ fn failed(call: &str, e: KernelError) -> ! {
 impl stream_sink::Guest for Export {
     fn items(s: String, items: Vec<streams::Item>) -> streams::SinkOutcome {
         let batch = items.into_iter().map(|i| (i.seq, i.body)).collect();
-        match run(|k| k.provider_lines(&s, batch)) {
-            Ok(c) => map::sink_outcome(c.value),
+        match run(|k| map::sink_items(k, &s, batch)) {
+            Ok(o) => map::sink_outcome(o),
             Err(e) => failed("items", e),
         }
     }
     fn ended(s: String, outcome: streams::Outcome) {
         let cause = map::ended_cause(&outcome);
-        if let Err(e) = run(|k| k.provider_ended_with(&s, cause)) {
+        if let Err(e) = run(|k| map::sink_ended(k, &s, cause)) {
             failed("ended", e);
         }
     }

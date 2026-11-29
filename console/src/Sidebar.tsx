@@ -90,6 +90,8 @@ export function Sidebar({ info, turn, needs, sessions = [], onNew, onOpen }: { i
           </div>
         );
       })}
+      {/* 18.1: the profile manager is its own document of the same page; the console calls no `manage` function */}
+      <a className="wa-profiles" href="manager/index.html" target="_blank" rel="noopener">Profiles</a>
     </nav>
   );
 }

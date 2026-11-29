@@ -1,6 +1,7 @@
 package mods:agent@0.1.0;
 
-// The agent kernel (TECHNICAL 2.3). Stage B: the unchecked Claude Code provider; no `offers`.
+// The agent kernel (TECHNICAL 2.3). World `agent` links against host 19 with watane F-P2's
+// `agent-access` and `caller.connection` (TECHNICAL 15, S151-H; watane S172).
 
 interface sessions {
   use watane:host/streams@0.1.0.{stream-id};
@@ -30,6 +31,33 @@ interface sessions {
   take-back: func(session: string, allow: string) -> result<_, error>;
 }
 
+interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel; `skills` (9.2) waits for its record
+  record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
+  profiles: func() -> list<offered-profile>;
+}
+
+interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
+  use sessions.{error};
+  record stored-profile { name: string, digest: string, rev: u32, bytes: u32, offer: option<string>, stale: bool, gone: bool }
+  enum standing { current, changed, stale }
+  record allowed { profile: string, digest: string, standing: standing }
+  record client-info { identity: string, allowed: list<allowed>, asking: list<string> }
+  record offer-info { name: string, description: string, digest: string, bytes: u32, adopted-as: list<string> }
+  open: func() -> result<string, error>;
+  close: func() -> result<_, error>;
+  profiles: func(after: option<string>, max: u32) -> result<list<stored-profile>, error>;
+  profile: func(name: string) -> result<string, error>;
+  put-profile: func(name: string, profile: string) -> result<string, error>;
+  delete-profile: func(name: string) -> result<_, error>;
+  clients: func(after: option<string>, max: u32) -> result<list<client-info>, error>;
+  forget: func(client: string) -> result<_, error>;
+  allow: func(client: string, profile: string) -> result<_, error>;
+  withdraw: func(client: string, profile: string) -> result<u32, error>;
+  offers: func(after: u32, max: u32) -> result<list<offer-info>, error>;
+  offer-text: func(offer: string, digest: string) -> result<string, error>;
+  adopt: func(offer: string, digest: string, %as: string) -> result<string, error>;
+}
+
 world agent {
   import watane:host/state@0.1.0;
   import watane:host/caller@0.1.0;
@@ -39,8 +67,11 @@ world agent {
   import watane:host/claude-session@0.1.0;
   import watane:host/https-stream@0.1.0;
   import watane:host/agent-tools@0.1.0;
+  import watane:host/agent-access@0.1.0;
   import mods:claude-code/sessions@0.1.0;
+  import offers;
   export sessions;
+  export manage;
   export watane:host/stream-sink@0.1.0;
   export watane:host/stream-producer@0.1.0;
   export watane:host/timer-sink@0.1.0;

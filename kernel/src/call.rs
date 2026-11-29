@@ -71,6 +71,18 @@ impl<S: State, H: Host> Host for CallHost<S, H> {
     fn timer_firing_origin(&mut self) -> Option<String> {
         self.inner.timer_firing_origin()
     }
+    fn connection(&mut self) -> Option<String> {
+        self.inner.connection()
+    }
+    fn access_ask(
+        &mut self,
+        question: crate::manage::AccessQuestion,
+    ) -> Result<String, crate::manage::AccessError> {
+        self.inner.access_ask(question)
+    }
+    fn offers_profiles(&mut self) -> Vec<crate::manage::OfferedProfile> {
+        self.inner.offers_profiles()
+    }
     fn request(&mut self, r: Request) {
         self.inner.request(r)
     }

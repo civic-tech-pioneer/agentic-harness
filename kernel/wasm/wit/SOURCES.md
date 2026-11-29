@@ -2,7 +2,7 @@
 
 | File | Source | Commit |
 |---|---|---|
-| `deps/watane-host/host.wit` | watane `host/wit/host.wit` (`watane_host::HOST_WIT`) | watane `c2a7d4d` (main, "plan: S101 done (PR #14)") |
+| `deps/watane-host/host.wit` | watane `host/wit/host.wit` (`watane_host::HOST_WIT`) | watane `094804b8` (main, "S172: connection-bound agent profile consent (#145)") |
 | `deps/claude-code/world.wit` | this repository's `provider/wit/world.wit`, as `watane-dev add ../../provider --dir kernel/wasm` copies it | this branch |
 
 `host.wit` is byte-exact: `watane-dev check` rewrites it whenever its bytes differ from the
