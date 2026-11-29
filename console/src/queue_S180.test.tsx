@@ -29,3 +29,9 @@ it("ac5_undo_says_it_puts_the_message_back_at_the_end", async () => {
   await userEvent.setup().click(screen.getAllByRole("button", { name: "Remove from queue" })[0]!);
   expect(await screen.findByRole("button", { name: "Undo" })).toHaveAttribute("title", "Puts it back at the end of the queue");
 });
+
+it("r1_p1_3_the_undo_row_says_in_visible_text_that_it_goes_back_at_the_end", async () => {
+  await open();
+  await userEvent.setup().click(screen.getAllByRole("button", { name: "Remove from queue" })[0]!);
+  expect(await screen.findByText(/Undo puts it back at the end\./)).toBeVisible();
+});
