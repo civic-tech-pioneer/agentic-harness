@@ -85,6 +85,9 @@ function sameTools(a: SessionView, b: SessionView): SessionView {
   return { ...b, rows: b.rows.map((r, k) => { const n = a.rows[k]; return r.kind === "footer" && n?.kind === "footer" && n.key === r.key ? { ...r, tools: n.tools } : r; }) };
 }
 
+// `x.decided` is bookkeeping the frozen reducer never had (S180 r1 F1.3); a reader of the view ignores `x`.
+const publicView = (v: SessionView): SessionView => { if (!v.x?.decided) return v; const { decided: _, ...x } = v.x; return { ...v, x }; };
+
 it("random message sequences give the same view as the reducer of 5882c51 after every step", () => {
   const SEQS = 1000, LEN = 40;
   let steps = 0, moved = 0;
@@ -103,10 +106,10 @@ it("random message sequences give the same view as the reducer of 5882c51 after 
         a = safeReduce(a, m); b = oldSafeReduce(b, m);
       }
       steps++;
-      if (!apart && JSON.stringify(a) !== JSON.stringify(b)) {
+      if (!apart && JSON.stringify(publicView(a)) !== JSON.stringify(b)) {
         const t = sameTools(a, b), c = unstale(a, t);
         if (c.rows.some((r, k) => r !== t.rows[k])) { moved++; apart = true; }
-        expect({ seed: s + 1, step: k, view: a }).toEqual({ seed: s + 1, step: k, view: c });
+        expect({ seed: s + 1, step: k, view: publicView(a) }).toEqual({ seed: s + 1, step: k, view: c });
       }
       seen.push([a, b]);
     }

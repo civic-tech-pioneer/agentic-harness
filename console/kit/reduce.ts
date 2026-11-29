@@ -187,16 +187,17 @@ function decide(v: SessionView, x: Internal, i: number, a: Ask, call: CallPatch 
   for (const o of open) if (o.ask.id === a.id && o.ask.toolCallId !== a.toolCallId) syncAsks(v, x, o.ask.toolCallId);
   syncAsks(v, x, a.toolCallId, { ask: a, call: own });
   push(v, { kind: "decision", key: `e${i}`, i, ...decisionLine(d, title) });
+  x.decided = { ...x.decided, [a.id]: `e${i}` };
 }
 
 /** A Stop before an allowed call began: the answer was accepted on a launch then cancelled, so Claude never got it and its line reads stopped
- * (S180-3, #102 P1.2c). The line is found by who and what it says, as `decisionLine` wrote it from the call's title, the ask's argument, or the ids. */
-function stoppedAnswers(v: SessionView) {
+ * (S180-3, #102 P1.2c). The line is the ask's own decision row (`x.decided`), never another with the same words (S180 r1 F1.3). */
+function stoppedAnswers(v: SessionView, x: Internal) {
   for (const t of v.rows) {
     const d = t.kind === "tool" && t.call.status === "pending" ? t.ask?.decision : undefined;
     if (t.kind !== "tool" || !t.ask || !d || d.outcome !== "allow" || kernelClosed(d) !== undefined) continue;
-    const names = [t.call.title, askArg(t.ask.input), t.ask.id, t.ask.toolCallId].map((n) => `${decisionWord(d)}: ${n}`);
-    const k = v.rows.findIndex((r) => r.kind === "decision" && r.who === d.by && names.includes(r.what));
+    const key = x.decided?.[t.ask.id];
+    const k = key === undefined ? -1 : v.rows.findIndex((r) => r.kind === "decision" && r.key === key);
     if (k >= 0) put(v, k, { ...v.rows[k]!, who: "Stopped", what: t.call.title, reason: "the turn was stopped before Claude got the answer" });
   }
 }
@@ -256,7 +257,7 @@ function setTurn(v: SessionView, x: Internal, state: TurnState, extra: TurnExtra
     dropProvisionalOutput(v, x);
   }
   if (state.state === "unknown" || state.state === "resume-lost" || state.state === "idle") markEnded(v, x);
-  if (state.state === "idle" && state.stop.kind === "interrupted") stoppedAnswers(v);
+  if (state.state === "idle" && state.stop.kind === "interrupted") stoppedAnswers(v, x);
   if (state.state !== "idle" || !prev || prev.state === "idle") return;
   const key = `f:${v.rows[v.rows.length - 1]?.key ?? ""}`;
   if (hasKey(key)) return;
