@@ -31,16 +31,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
-### S170: stage F, the profile manager view (F-P3, main line, consumer half)
-
-Sketched 2026-11-28 by Deputy Paper. Builder claude by rule 3 (last two: S169 codex, S168 codex); reviewer codex. In flight (cloud, builder claude, routine `trig_01S7VrSyiU9t6yQ8VpkZ6kGQ`, 19:32 UTC). Delivered PR #158, CI green; r1 Codex review https://chatgpt.com/local/6b0b495b-a140-83ed-bd4c-a6e224760068 21:40 UTC. r1: 0/3, `VERDICT: approve` at e90649f8 (posted by Deputy Scissors); user-sim REJECTED only because the served journey waits on watane S172 (F-P2), adversary HELD. Held approved-pending, no more rounds: once S172 merges, its last task merges main and runs AGT-J7 on the real host; watane S172 merged 2026-11-29 02:35 UTC (094804b8): continued by Claude routine `trig_01V2g4yduPzTuo2vfQ8VQcXN` 02:40 UTC (merge main, pin watane, AGT-J7 on the real host, the race risk line in 14) (Deputy Rock); then merge, with P1.1 to P1.3 as `upkeep` `polish` issues and the race risk (manager.ts:123, Close crossing a pending action) accepted into TECHNICAL 14 Not protected.
-
-Story: Alice opens the profile manager and sees each profile, what it grants and which clients may use it, and allows, stores, removes and withdraws there (18.1). TECHNICAL 17 row F-P3: the manager view, the wrapper's `manage` export and the access stream's routing, AGT-J7 on `watane-dev serve` with the fake `claude`.
-
-Outcomes: case 86 passes; AGT-J7 on the fakes; a client mod never reaches the manager's authority (14); `factory/gate.sh` and CI green.
-
-Touches: `kernel/wasm/`, `manager/`, `ui/`, `console/` (the link). Interfaces: `agent-access` and `caller.connection` exactly as TECHNICAL 15 (S151-H) writes them. Constraints: F-P2 (watane's half) is not built yet: build against 15 as written with a fake host answer, and leave the real-host run of AGT-J7 to a last task once watane's F-P2 merges (the PR body says which outcome waits). Edit no `kernel/src/` file beyond a wiring line (S169 runs beside it). Decide #155 (`gone` on `stored-profile`) here. Boundary: consent (14), so the adversary runs. spec-check not run: 18.1 and 9.10 are S151's reviewed design.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
