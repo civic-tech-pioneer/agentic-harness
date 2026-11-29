@@ -189,6 +189,18 @@ function decide(v: SessionView, x: Internal, i: number, a: Ask, call: CallPatch 
   push(v, { kind: "decision", key: `e${i}`, i, ...decisionLine(d, title) });
 }
 
+/** A Stop before an allowed call began: the answer was accepted on a launch then cancelled, so Claude never got it and its line reads stopped
+ * (S180-3, #102 P1.2c). The line is found by who and what it says, as `decisionLine` wrote it from the call's title, the ask's argument, or the ids. */
+function stoppedAnswers(v: SessionView) {
+  for (const t of v.rows) {
+    const d = t.kind === "tool" && t.call.status === "pending" ? t.ask?.decision : undefined;
+    if (t.kind !== "tool" || !t.ask || !d || d.outcome !== "allow" || kernelClosed(d) !== undefined) continue;
+    const names = [t.call.title, askArg(t.ask.input), t.ask.id, t.ask.toolCallId].map((n) => `${decisionWord(d)}: ${n}`);
+    const k = v.rows.findIndex((r) => r.kind === "decision" && r.who === d.by && names.includes(r.what));
+    if (k >= 0) put(v, k, { ...v.rows[k]!, who: "Stopped", what: t.call.title, reason: "the turn was stopped before Claude got the answer" });
+  }
+}
+
 /** The entry's own call, as the card draws it (9.8). */
 function ownCall(p: CallPatch | undefined, a: Ask, kept?: ToolCall): ToolCall {
   if (!p && kept) return kept;
@@ -244,6 +256,7 @@ function setTurn(v: SessionView, x: Internal, state: TurnState, extra: TurnExtra
     dropProvisionalOutput(v, x);
   }
   if (state.state === "unknown" || state.state === "resume-lost" || state.state === "idle") markEnded(v, x);
+  if (state.state === "idle" && state.stop.kind === "interrupted") stoppedAnswers(v);
   if (state.state !== "idle" || !prev || prev.state === "idle") return;
   const key = `f:${v.rows[v.rows.length - 1]?.key ?? ""}`;
   if (hasKey(key)) return;
