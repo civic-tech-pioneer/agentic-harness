@@ -81,6 +81,10 @@ pub struct ToolInfo {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolSet {
     pub handle: String,
+    /// The boot the handle was opened in: the host keeps handles in memory, so a handle of an
+    /// earlier boot is opened again at the session's next request (9.5 "After a restart").
+    #[serde(default)]
+    pub boot: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub described: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -108,6 +112,9 @@ pub enum CallState {
     /// A `task` call whose delegated first turn runs in this child session (9.7): the call holds
     /// no stream and no slot.
     Child { session: String },
+    /// An idempotent call open at a restart (case 22): run again under its key once the owner's
+    /// own call has reopened the toolset (9.5 "After a restart").
+    Reissue,
 }
 
 /// A `function_call` item of the step with no output yet.
@@ -210,6 +217,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         &mut self,
         ls: &mut LoopState,
         task_active: bool,
+        boot: u64,
     ) -> Result<(), SetupError> {
         if ls.policy.toolsets.is_empty() {
             return Ok(());
@@ -218,11 +226,14 @@ impl<S: State, H: Host> Kernel<S, H> {
             Some(what) => SetupError::Consent(what),
             None => SetupError::Failed(e),
         };
-        let opening = ls.tools.is_none();
+        // A handle of an earlier boot is gone with the host's memory: it is opened again and
+        // described anew (9.5 "After a restart"), in the caller's call, which is the owner's.
+        let opening = ls.tools.as_ref().is_none_or(|t| t.boot != boot);
         if opening {
             let handle = self.host.tools_open(&ls.policy.toolsets).map_err(fail)?;
             ls.tools = Some(ToolSet {
                 handle,
+                boot,
                 ..ToolSet::default()
             });
         }
@@ -276,6 +287,35 @@ impl<S: State, H: Host> Kernel<S, H> {
         if let Some(t) = &ls.tools {
             self.host.tools_close(&t.handle);
         }
+    }
+
+    /// The restart step (9.5 "After a restart", case 22): takes out of `calls` each allowed call
+    /// (pending or a job of the old boot) of a tool described `idempotent`, as owed (`reissue`).
+    /// Its old job stream is already gone with the boot. Makes no host call.
+    pub(crate) fn take_reissue(rec: &Record, ls: &mut LoopState) -> Vec<Call> {
+        let mut kept = Vec::new();
+        let mut i = 0;
+        while i < ls.calls.len() {
+            let c = &ls.calls[i];
+            let name = c.item["name"].as_str().unwrap_or_default();
+            let allowed = matches!(c.st, CallState::Pending | CallState::Job { .. });
+            let idempotent = ls
+                .tools
+                .as_ref()
+                .and_then(|t| t.info(name))
+                .is_some_and(|t| t.idempotent);
+            if allowed && idempotent && !builtin_task(rec, ls, name) && !builtin_skill(ls, name) {
+                let mut c = ls.calls.remove(i);
+                if matches!(c.st, CallState::Job { .. }) {
+                    ls.jobs = ls.jobs.saturating_sub(1);
+                }
+                c.st = CallState::Reissue;
+                kept.push(c);
+            } else {
+                i += 1;
+            }
+        }
+        kept
     }
 
     // ---- the calls of a response
