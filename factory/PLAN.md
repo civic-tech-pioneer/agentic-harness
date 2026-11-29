@@ -27,20 +27,9 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+ S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
-
-### S199: agentic-harness upkeep, the S145 spec leftovers (upkeep lane)
-
-Sketched 2026-11-29 by Deputy Scissors. Builder codex by rule 3 (last two handed out: watane S198 codex, watane S197 claude). Reviewer claude. Exempt from size (upkeep). spec-check 2590f8c: spec-lint only, 0 errors (diff from 35b3abe); no judgment checks, because the slice settles review findings inside sections it already owns. Gate scan: no human gate on #107. Every stage (A to F) is done; this is the project's one upkeep lane.
-
-Issues: #107 (S145's leftovers): P1.9, P1.10 and P1.12, the consent wait's Esc and its wording against States-2 and TECHNICAL 18.6: make the spec say one thing and the console do what it says; A1.1 and A1.2, one line each where TECHNICAL records what is not protected; P1.2 is already accepted (TECHNICAL 14), so check it is there; P1.7, the instrumented Stage D load: run it if the pinned watane preview binaries are present now, else close that item with why.
-
-Outcomes: the consent wait's Esc and wording in the console match TECHNICAL 18.6 and States-2, with a test where the behaviour changed; the accepted risks appear where TECHNICAL records what is not protected; the PR body lists `Fixes #107`, or says which items stay open and why; CI is green on all jobs.
-
-Touches: `design/` (FUNCTIONAL States-2, TECHNICAL 14 and 18.6), and the console's consent-wait code and tests if the wording or Esc changes. Constraints: no interface or format change; no change in watane (civic-tech-pioneer/agentic-harness#115 is ruled (c) on watane PR #213 and closes there). Protects: *polish*. Boundary: the consent wait is the console's side of watane's consent window. The foreman decides whether the adversary runs.
-
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
@@ -65,6 +54,8 @@ Touches: `design/` (FUNCTIONAL States-2, TECHNICAL 14 and 18.6), and the console
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+
+- 2026-11-29 (Deputy Scissors, S199 merge, rung 1): accepted R1 and R2. R1: bidirectional controls in the folder subject can change how the console's status line looks; display only, since the consent is answered in watane's own window, and the limit predates S199. R2: Esc on an out-of-date folder-consent view sends `sessions.cancel`; this is the same kind as the S145 A1.1 stale-Esc limit. Each gets a line in TECHNICAL 14 via #193. Undo: strip the controls in 18.5; re-check the grant before cancel.
 
 - 2026-11-28 (Deputy Scissors, S169 r1): S169's outcome narrows to the issues its PR closes; #112 and #102 go to the next upkeep slice (P1.4). Clause: deputy skill 2, upkeep outcomes are each issue's check. Undo: reopen them in S169.
 - 2026-11-28 (Deputy Scissors, S169 r2): R1.1 withdrawn (its bound was false: deny rules reach the root up to 64 KiB/1 MiB, unseen in the store question); the refusal output is cut at 64 KiB like `ok_out`. Clause: deputy skill 4, a boundary risk is accepted only when cheap to undo and outside what the vision promises; the fix is one line. Undo: drop the cut.
