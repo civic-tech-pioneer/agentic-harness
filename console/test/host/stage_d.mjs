@@ -2,6 +2,7 @@
 // can exercise the stage D host routing and the console together.
 // Exit 2 for a missing prerequisite. An unsupported serve --script exits 1.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -120,6 +121,7 @@ const keyOf = () => `host-d-${Date.now()}-${Math.random().toString(36).slice(2, 
 const TOOL = { backend: "openai", model: "gpt-5", toolsets: ["stage-d"], allow: [tool] };
 const TIDY = { backend: "openai", model: "gpt-5", tools: ["Read", "Edit"], allow: ["Read(/tmp/**)"] };
 const SORT = { backend: "openai", model: "gpt-5" };
+const SCRATCH = '{"backend":"claude","partial":true,"ask":true}';
 
 function seed(key, value) {
   execFileSync(join(consoleDir, "test", "host", "seed", "target", "release", "seed-state"), [preview.home, "local/agent", key, value], { stdio: "inherit" });
@@ -458,13 +460,18 @@ async function main() {
       const client = catalog.mods.find((mod) => mod.identity === "local/loadclient");
       ensure(client, "missing second owner in the preview catalog");
       client.consents = [...(client.consents ?? []), { kind: "toolset", toolset: "stage-d", functions: [tool] }];
-      seed("access/local/loadclient", JSON.stringify(["scratch", "Tools"]));
     }
     writeFileSync(catalogPath, JSON.stringify(catalog));
-    seed("access/page", JSON.stringify(["scratch", "Sort", "Tidy", "Tools"]));
-    seed("profile/Tools", JSON.stringify(TOOL));
-    seed("profile/Sort", JSON.stringify(SORT));
-    seed("profile/Tidy", JSON.stringify(TIDY));
+    const profiles = { scratch: SCRATCH, Tools: JSON.stringify(TOOL), Sort: JSON.stringify(SORT), Tidy: JSON.stringify(TIDY) };
+    const index = Object.entries(profiles).map(([name, bytes]) => ({
+      name, digest: createHash("sha256").update(bytes).digest("hex"), rev: 1, bytes: Buffer.byteLength(bytes),
+    }));
+    for (const [name, bytes] of Object.entries(profiles)) seed(`profile/${name}`, bytes);
+    seed("profiles", JSON.stringify(index));
+    const grant = (names) => JSON.stringify(index.filter(({ name }) => names.includes(name))
+      .map(({ name, digest, rev }) => ({ profile: name, digest, rev })));
+    seed("access/page", grant(["scratch", "Sort", "Tidy", "Tools"]));
+    if (load) seed("access/local/loadclient", grant(["scratch", "Tools"]));
     serve();
     say(`served page: ${preview.url}`);
     say(`preview home: ${preview.home}`);

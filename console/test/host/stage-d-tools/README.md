@@ -12,7 +12,8 @@ Use that exact revision. The patch applies to v0.1.1; agentic-harness uses
 the host's resolved timer firing origin, which the older `548b4e1b` fixture
 revision does not export.
 In that worktree run `cargo build --locked -p watane-host -p watane-dev --bins`
-and put its `target/debug` on PATH. If `WATANE_BIN` or
+and `dev/scripts/vendor.sh /path/to/dev-cache/vendor`. Set `WATANE_DEV_CACHE`
+to `/path/to/dev-cache` and put the worktree's `target/debug` on PATH. If `WATANE_BIN` or
 `WATANE_SCRIPTED_RESPONSES` is set, point it at the matching instrumented
 binary. Run `npm run test:load:d` in the harness's `console/` directory.
 

@@ -181,7 +181,7 @@ diff --git a/host/src/agent/streams.rs b/host/src/agent/streams.rs
 index 67679afb..d98b34c2 100644
 --- a/host/src/agent/streams.rs
 +++ b/host/src/agent/streams.rs
-@@ -778,0 +779,26 @@ impl Hub {
+@@ -787,0 +788,26 @@ impl Hub {
 +        if taken
 +            && matches!(producer, Producer::Host)
 +            && std::env::var_os("S128_LOAD_CLOCK").is_some()
