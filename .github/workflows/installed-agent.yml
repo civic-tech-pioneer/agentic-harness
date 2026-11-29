@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          ref: 44422b227adec53acedd9d03a31dc167c5bf08ee # Watane main
+          ref: 094804b8fa1f17d3ba534b4fb9e16f5303b2d6f4 # Watane main, S172 (agent-access, caller.connection)
           path: work/watane
           persist-credentials: false
       - name: Install desktop build dependencies

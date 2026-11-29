@@ -2,8 +2,7 @@
 
 | File | Source | Commit |
 |---|---|---|
-| `deps/watane-host/host.wit` | watane `host/wit/host.wit` (`watane_host::HOST_WIT`) | watane `c2a7d4d` (main, "plan: S101 done (PR #14)") |
-| `../wit-pending/deps/watane-host/host.wit` | `deps/watane-host/host.wit` above, plus `caller.connection` and `interface agent-access` as TECHNICAL 2.1 writes them (watane F-P2, accepted S151-H, not yet built) | this branch (S170); replaced by watane's when F-P2 merges |
+| `deps/watane-host/host.wit` | watane `host/wit/host.wit` (`watane_host::HOST_WIT`) | watane `094804b8` (main, "S172: connection-bound agent profile consent (#145)") |
 | `deps/claude-code/world.wit` | this repository's `provider/wit/world.wit`, as `watane-dev add ../../provider --dir kernel/wasm` copies it | this branch |
 
 `host.wit` is byte-exact: `watane-dev check` rewrites it whenever its bytes differ from the

@@ -22,8 +22,6 @@ if [ -f kernel/wasm/Cargo.toml ]; then
   # The target dir may be moved (CARGO_TARGET_DIR): ask cargo where it is.
   tdir=$(cd kernel && cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
   cp "$tdir/wasm32-wasip2/release/agent_mod.wasm" kernel/wasm/logic.wasm
-  # World agent-f (wit-pending/, watane F-P2 pending, S170): it must keep building; not shipped.
-  (cd kernel && cargo build --release --target wasm32-wasip2 -p agent-mod --features agent-access)
 fi
 
 echo "gate: check-mod.sh"

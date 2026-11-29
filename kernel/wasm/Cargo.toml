@@ -15,6 +15,3 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wit-bindgen = "=0.63.0"
 
-[features]
-# World `agent-f` (wit-pending/): watane F-P2's imports, pending in watane (TECHNICAL 15, S170).
-agent-access = []

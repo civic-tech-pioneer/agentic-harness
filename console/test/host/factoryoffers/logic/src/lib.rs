@@ -1,0 +1,40 @@
+//! Test-only (S170-5): the offers of AGT-J7's stand-in factory, "implementer" and "reviewer"
+//! (TECHNICAL case 86); `change` switches the implementer's text. No `Bash` or `sandbox`: the
+//! preview's provider holds the `claude-code` grant only, and the stand-in proves the consent path, not the
+//! factory's shell start (TECHNICAL 17, "AGT-J7 on the fakes").
+wit_bindgen::generate!({ world: "factoryoffers", path: "../wit", generate_all });
+
+use exports::mods::agent::offers::{Guest as Offers, OfferedProfile};
+use exports::mods::factoryoffers::api::Guest;
+use watane::host::state;
+
+const IMPLEMENTER: &str = r#"{"backend":"claude","tools":["Read","Edit"]}"#;
+const IMPLEMENTER_2: &str = r#"{"backend":"claude","tools":["Read","Edit","Grep"]}"#;
+const REVIEWER: &str = r#"{"backend":"openai","model":"gpt-5"}"#;
+
+struct Factory;
+export!(Factory);
+
+impl Offers for Factory {
+    fn profiles() -> Vec<OfferedProfile> {
+        let changed = state::get("changed").is_some();
+        vec![
+            OfferedProfile {
+                name: "implementer".into(),
+                description: "Claude with file tools, shell and web".into(),
+                profile: (if changed { IMPLEMENTER_2 } else { IMPLEMENTER }).into(),
+            },
+            OfferedProfile {
+                name: "reviewer".into(),
+                description: "ChatGPT, no tools".into(),
+                profile: REVIEWER.into(),
+            },
+        ]
+    }
+}
+
+impl Guest for Factory {
+    fn change() {
+        state::put("changed", b"1");
+    }
+}

@@ -1,8 +1,7 @@
 package mods:agent@0.1.0;
 
-// The agent kernel (TECHNICAL 2.3). World `agent` links against host 19 as vendored: it exports
-// `manage`, whose every call is `not-owner` there (no `caller.connection`). World `agent-f`
-// (`wit-pending/`, cargo feature `agent-access`) adds watane F-P2's imports (TECHNICAL 15, S170).
+// The agent kernel (TECHNICAL 2.3). World `agent` links against host 19 with watane F-P2's
+// `agent-access` and `caller.connection` (TECHNICAL 15, S151-H; watane S172).
 
 interface sessions {
   use watane:host/streams@0.1.0.{stream-id};
@@ -68,7 +67,9 @@ world agent {
   import watane:host/claude-session@0.1.0;
   import watane:host/https-stream@0.1.0;
   import watane:host/agent-tools@0.1.0;
+  import watane:host/agent-access@0.1.0;
   import mods:claude-code/sessions@0.1.0;
+  import offers;
   export sessions;
   export manage;
   export watane:host/stream-sink@0.1.0;

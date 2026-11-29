@@ -64,14 +64,11 @@ impl Host for WitHost {
     fn timer_firing_origin(&mut self) -> Option<String> {
         timers::firing_origin()
     }
-    /// `caller.connection()` (2.1, watane F-P2). Host 19 has none: `none`, so every `manage`
-    /// call is `not-owner` until the `agent-access` build (TECHNICAL 15, S170).
-    #[cfg(feature = "agent-access")]
+    /// `caller.connection()` (2.1, watane F-P2): the page's connection, else `none`.
     fn connection(&mut self) -> Option<String> {
         caller::connection()
     }
     /// `agent-access.ask` (2.1): a request, applied after the call commits.
-    #[cfg(feature = "agent-access")]
     fn access_ask(
         &mut self,
         q: agent_kernel::manage::AccessQuestion,
@@ -96,7 +93,6 @@ impl Host for WitHost {
         })
     }
     /// The `offers` collect (2.3, W34), in the order the host returns the answers.
-    #[cfg(feature = "agent-access")]
     fn offers_profiles(&mut self) -> Vec<agent_kernel::manage::OfferedProfile> {
         crate::mods::agent::offers::profiles()
             .into_iter()
