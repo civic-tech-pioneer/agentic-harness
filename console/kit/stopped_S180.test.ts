@@ -33,3 +33,15 @@ it("ac3_an_answer_on_a_call_that_ran_still_reads_allowed", () => {
   const w = run(running, ask(2, "a1", "c1"), short(3, 2, "a1", alice), idle({ kind: "done" }));
   expect(lines(w)[0]).toMatchObject({ who: "alice", what: "Allowed: Edit src/c1.ts" });
 });
+
+it("r1_F1_3_stop_relabels_the_pending_calls_own_answer_not_one_with_the_same_words", () => {
+  // Two calls with one title, both allowed by alice: the first ran, the second never began.
+  const same = (i: number, id: string, call: string) => entry(i, "ask", { id, kind: "ask", toolCallId: call, input: { file_path: "src/x.ts" }, "expires-at": 99, toolCall: { toolCallId: call, title: "Edit src/x.ts", kind: "edit", status: "pending", locations: [{ path: "src/x.ts" }] } });
+  const v = run(running, same(2, "a1", "c1"), short(3, 2, "a1", alice),
+    J({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" }),
+    same(4, "a2", "c2"), short(5, 4, "a2", alice), idle({ kind: "interrupted" }));
+  const l = lines(v);
+  expect(l).toHaveLength(2);
+  expect(l[0]).toMatchObject({ who: "alice", what: "Allowed: Edit src/x.ts" });
+  expect(l[1]).toMatchObject({ who: "Stopped", what: "Edit src/x.ts" });
+});
