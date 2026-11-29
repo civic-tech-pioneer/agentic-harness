@@ -289,7 +289,7 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
           return (
             <li key={x.id} className="wa-queue-note" role={x.error === undefined && x.tried !== "undo" ? "status" : undefined}>
               {x.error === undefined && x.tried === "undo"
-                ? <span className="wa-taken-text" role="status">Removed “<bdi>{preview(x.text, 40)}</bdi>” from the queue</span>
+                ? <><span className="wa-taken-text" role="status">Removed “<bdi>{preview(x.text, 40)}</bdi>” from the queue</span>{!x.held && undoShown(x) ? <span className="wa-taken-text"> Undo puts it back at the end.</span> : null}</>
                 : <span className="wa-taken-text">{x.error === undefined && (x.tried === "edit" ? "Taken out to edit. It goes to the end of the queue when sent. " : "Taken out to send. ")}<q><bdi>{preview(x.text)}</bdi></q></span>}
               <span className="wa-taken-ctl">
               {!x.held && undoShown(x) ? <button type="button" className="wa-queue-action" disabled={off || !!x.out} aria-describedby={x.out ? pendingId : off ? offId : undefined} title="Puts it back at the end of the queue" onClick={() => void again(x, "say")}>Undo</button> : null}
