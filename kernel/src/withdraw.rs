@@ -595,4 +595,270 @@ mod tests {
             vec!["local/d".to_string()]
         );
     }
+
+    fn cutoff_row(client: &str, profile: &str, below: u64) -> Withdrawal {
+        Withdrawal {
+            client: client.into(),
+            profiles: vec![ProfileCutoff {
+                name: profile.into(),
+                below,
+            }],
+        }
+    }
+    fn reason_of(e: KernelError) -> (String, String) {
+        match e {
+            KernelError::Refused(rs) => (rs[0].field.clone(), rs[0].reason.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Mutants: `withdrawing_clients` filter `p.name == profile` to `!=` or deleted (a client
+    // withdrawing another profile is listed); `load_withdrawing(..).ok()` turned to Some(vec![]).
+    #[test]
+    fn s179_ac5_withdrawing_clients_lists_only_the_asked_profile() {
+        let mut k = setup();
+        put(
+            &mut k.state,
+            "withdrawing",
+            &vec![
+                cutoff_row("local/c", "p", 5),
+                cutoff_row("local/d", "other", 5),
+            ],
+        );
+        assert_eq!(
+            withdrawing_clients(&mut k.state, "p").unwrap(),
+            vec!["local/c".to_string()]
+        );
+        assert_eq!(
+            withdrawing_clients(&mut k.state, "other").unwrap(),
+            vec!["local/d".to_string()]
+        );
+        assert!(withdrawing_clients(&mut k.state, "none")
+            .unwrap()
+            .is_empty());
+    }
+
+    // Mutants: `has_client_withdrawing` `r.client == client` to `!=`, `&&` to `||`, the
+    // emptiness test dropped; unreadable state not failing closed (`map_or(true` to `false`).
+    #[test]
+    fn s179_ac5_has_client_withdrawing_is_per_client_and_fails_closed() {
+        let mut k = setup();
+        assert!(!has_client_withdrawing(&mut k.state, "local/c"));
+        put(
+            &mut k.state,
+            "withdrawing",
+            &vec![
+                cutoff_row("local/c", "p", 5),
+                Withdrawal {
+                    client: "local/e".into(),
+                    profiles: vec![],
+                },
+            ],
+        );
+        assert!(has_client_withdrawing(&mut k.state, "local/c"));
+        assert!(!has_client_withdrawing(&mut k.state, "local/d"));
+        assert!(!has_client_withdrawing(&mut k.state, "local/e"));
+        k.state.put("withdrawing", b"broken".to_vec()).unwrap();
+        assert!(has_client_withdrawing(&mut k.state, "local/d"));
+    }
+
+    // Mutants: the `n < p.below` test to `<=` (the session at the cutoff is ended) or `>`; the
+    // `p.name == root.profile` test deleted; `w.client == owner` deleted; a root id outside
+    // `s<n>` not failing closed; unreadable state not failing closed.
+    #[test]
+    fn s179_ac5_withdrawing_checks_cutoff_profile_client_and_fails_closed() {
+        let mut k = setup();
+        add(&mut k, 4, "p");
+        add(&mut k, 5, "p");
+        add(&mut k, 6, "p");
+        put(
+            &mut k.state,
+            "withdrawing",
+            &vec![cutoff_row("local/c", "p", 5)],
+        );
+        let (four, five, six) = (
+            Record::load(&mut k.state, "s4").unwrap(),
+            Record::load(&mut k.state, "s5").unwrap(),
+            Record::load(&mut k.state, "s6").unwrap(),
+        );
+        assert!(k.withdrawing("local/c", &four));
+        assert!(!k.withdrawing("local/c", &five), "at the cutoff runs on");
+        assert!(!k.withdrawing("local/c", &six));
+        assert!(!k.withdrawing("local/d", &four), "another client");
+        let mut other = four.clone();
+        other.profile = "other".into();
+        assert!(!k.withdrawing("local/c", &other), "another profile");
+        let mut odd = four.clone();
+        odd.id = "x4".into();
+        assert!(k.withdrawing("local/c", &odd), "an id of no number");
+        k.state.put("withdrawing", b"broken".to_vec()).unwrap();
+        assert!(k.withdrawing("local/c", &four));
+    }
+
+    // Mutants: the pending-ask match `c == client && p == profile` weakened to `||` or either
+    // half deleted (another client's or another profile's pending allow is cancelled); the
+    // entries `retain(e.profile != profile)` inverted or deleted; `access-fields` of another
+    // profile deleted.
+    #[test]
+    fn s179_ac5_withdraw_touches_only_its_client_and_profile() {
+        let mut k = setup();
+        put(&mut k.state, "clients", &vec!["local/c", "local/d"]);
+        let digest = access::digest(b"{}");
+        let row = |name: &str| ProfileIndexEntry {
+            name: name.into(),
+            digest: digest.clone(),
+            rev: 1,
+            bytes: 2,
+            offer: None,
+            stale: false,
+            gone: false,
+        };
+        put(&mut k.state, "profiles", &vec![row("p"), row("q")]);
+        k.state.put("profile/q", b"{}".to_vec()).unwrap();
+        put(
+            &mut k.state,
+            "access/local/c",
+            &vec![
+                AccessEntry {
+                    profile: "p".into(),
+                    digest: digest.clone(),
+                    rev: 1,
+                },
+                AccessEntry {
+                    profile: "q".into(),
+                    digest: digest.clone(),
+                    rev: 1,
+                },
+            ],
+        );
+        put(
+            &mut k.state,
+            "access/local/d",
+            &vec![AccessEntry {
+                profile: "p".into(),
+                digest: digest.clone(),
+                rev: 1,
+            }],
+        );
+        k.state
+            .put("access-fields/local/c/q", b"{}".to_vec())
+            .unwrap();
+        k.state
+            .put("access-fields/local/d/p", b"{}".to_vec())
+            .unwrap();
+        put(&mut k.state, "access/local/e", &Vec::<AccessEntry>::new());
+        put(
+            &mut k.state,
+            "clients",
+            &vec!["local/c", "local/d", "local/e"],
+        );
+        k.manage_allow("page", "local/e", "p").unwrap();
+        k.manage_allow("page", "local/e", "q").unwrap();
+        let asks: Vec<String> = read(&mut k.state, "access-asks").unwrap();
+        assert_eq!(asks.len(), 2);
+        k.manage_withdraw("page", "local/c", "p").unwrap();
+        let left: Vec<String> = read(&mut k.state, "access-asks").unwrap();
+        assert_eq!(left, asks, "another client's pending allows stay");
+        let c = access::entries(&mut k.state, "local/c").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].profile, "q");
+        assert_eq!(access::entries(&mut k.state, "local/d").unwrap().len(), 1);
+        assert!(k.state.get("access-fields/local/c/q").is_some());
+        assert!(k.state.get("access-fields/local/d/p").is_some());
+        // The same client's pending allow of the same profile is cancelled; another profile's
+        // for that client is not.
+        put(&mut k.state, "access/local/d", &Vec::<AccessEntry>::new());
+        for a in asks {
+            k.cancel_question(&a);
+        }
+        k.manage_allow("page", "local/d", "p").unwrap();
+        k.manage_allow("page", "local/d", "q").unwrap();
+        let asks: Vec<String> = read(&mut k.state, "access-asks").unwrap();
+        assert_eq!(asks.len(), 2);
+        k.manage_withdraw("page", "local/d", "p").unwrap();
+        let left: Vec<String> = read(&mut k.state, "access-asks").unwrap();
+        assert_eq!(left.len(), 1, "only the allow of p was cancelled");
+        assert_eq!(left[0], asks[1]);
+    }
+
+    // Mutants: the `clients` check deleted (an unknown client is accepted) or `any` to `all`;
+    // pushing "page" deleted (the page cannot withdraw itself); the profile check deleted or its
+    // field changed; the reasons changed.
+    #[test]
+    fn s179_ac5_withdraw_names_the_field_it_refuses() {
+        let mut k = setup();
+        assert_eq!(
+            reason_of(k.manage_withdraw("page", "local/nobody", "p").unwrap_err()),
+            ("client".into(), "not a client of the kernel".into())
+        );
+        assert_eq!(
+            reason_of(k.manage_withdraw("page", "local/c", "none").unwrap_err()),
+            ("profile".into(), "no such profile".into())
+        );
+        assert!(k.state.get("withdrawing").is_none());
+        k.state.put("next-id", b"1".to_vec()).unwrap();
+        assert_eq!(k.manage_withdraw("page", "page", "p").unwrap(), 0);
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 0);
+    }
+
+    // Mutants: `ended + cascade > 16` to `>= 16` or `> 17`; `ended > 0` deleted (a first cascade
+    // of 20 is refused to start, the batch ends nothing, and the timer never finishes); the
+    // child count dropped from the cascade (`1 + children.len()` to `1`).
+    #[test]
+    fn s179_ac5_a_second_cascade_that_would_pass_16_waits_for_the_timer() {
+        let mut k = setup();
+        for n in 1..=20 {
+            add(&mut k, n, "p");
+        }
+        let family = |k: &mut Kernel<MemState, FakeHost>, root: u64, kids: std::ops::Range<u64>| {
+            let mut r = Record::load(&mut k.state, &format!("s{root}")).unwrap();
+            r.children = kids.clone().map(|n| format!("s{n}")).collect();
+            r.save(&mut k.state).unwrap();
+            for n in kids {
+                let mut c = Record::load(&mut k.state, &format!("s{n}")).unwrap();
+                c.parent = Some(format!("s{root}"));
+                c.save(&mut k.state).unwrap();
+            }
+        };
+        family(&mut k, 1, 2..11); // a cascade of 10
+        family(&mut k, 11, 12..21); // another of 10
+        k.state.put("next-id", b"21".to_vec()).unwrap();
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 10);
+        for n in 1..=10 {
+            assert!(!running(&mut k, &format!("s{n}")), "s{n}");
+        }
+        assert!(running(&mut k, "s11"), "the second cascade waits");
+        k.withdraw_firing();
+        for n in 11..=20 {
+            assert!(!running(&mut k, &format!("s{n}")), "s{n}");
+        }
+        assert!(withdrawing_clients(&mut k.state, "p").unwrap().is_empty());
+    }
+
+    // Mutants: `withdraw_firing` doing nothing; taking the wrong row's profile; the cleanup
+    // keeping a finished row (`left == 0` to `!= 0`) or dropping an unfinished one, and the
+    // timer not re-armed while rows remain (or armed when none remain).
+    #[test]
+    fn s179_ac5_firing_finishes_the_first_row_and_rearms_only_while_rows_remain() {
+        let mut k = setup();
+        k.withdraw_firing();
+        assert!(k.state.get("withdrawing").is_none());
+        for n in 1..=17 {
+            add(&mut k, n, "p");
+        }
+        k.state.put("next-id", b"18".to_vec()).unwrap();
+        k.manage_withdraw("page", "local/c", "p").unwrap();
+        assert!(running(&mut k, "s17"));
+        k.host.calls.clear();
+        k.withdraw_firing();
+        assert!(!running(&mut k, "s17"));
+        assert!(withdrawing_clients(&mut k.state, "p").unwrap().is_empty());
+        assert!(
+            !k.host
+                .calls
+                .iter()
+                .any(|c| matches!(c, HostCall::TimerAfter { .. })),
+            "no timer once every row is done"
+        );
+    }
 }
