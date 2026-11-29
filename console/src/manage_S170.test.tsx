@@ -16,12 +16,14 @@ describe("S170-3: the console and the manager", () => {
     expect(a.getAttribute("href")).toBe("manager/index.html");
   });
   it("ac2_no_file_of_console_src_names_a_manage_function", () => {
+    // The needle is built from parts, so this file is scanned too and names no call itself (S170 r1 P1.2).
+    const prefix = ["manage", "."].join("");
+    const quoted = new RegExp(`["'\`]${prefix.replace(".", "\\.")}`);
     const hits: string[] = [];
     for (const f of walk(__dirname)) {
-      if (f.endsWith("manage_S170.test.tsx")) continue; // this test names them to look for them
       const text = readFileSync(f, "utf8");
-      for (const fn of FNS) if (text.includes(`manage.${fn}`)) hits.push(`${f}: manage.${fn}`);
-      if (/["'`]manage\./.test(text)) hits.push(`${f}: a "manage." call name`);
+      for (const fn of FNS) if (text.includes(prefix + fn)) hits.push(`${f}: ${prefix}${fn}`);
+      if (quoted.test(text)) hits.push(`${f}: a quoted ${prefix} call name`);
     }
     expect(hits).toEqual([]);
   });

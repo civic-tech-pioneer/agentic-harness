@@ -93,8 +93,14 @@ impl World {
     }
     fn adopt(&mut self, name: &str, text: &str) {
         let digest = self.offer(name, text);
+        let before = self.stored();
         self.call(|k| k.manage_adopt("page", name, &digest, name))
             .unwrap();
+        assert_eq!(
+            self.stored(),
+            before,
+            "adopt stores nothing before the grant"
+        );
         let (q, s) = self.last_ask();
         match q {
             AccessQuestion::Store { profile, text } => {
@@ -105,9 +111,23 @@ impl World {
         }
         self.grant(&s, true);
     }
+    /// The stored profiles as (name, digest, linked to an offer).
+    fn stored(&mut self) -> Vec<(String, String, bool)> {
+        self.call(|k| k.manage_profiles("page", None, 64))
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.name, p.digest, p.offer.is_some()))
+            .collect()
+    }
     fn allow(&mut self) -> (String, String) {
+        let before = self.client_profiles();
         self.call(|k| k.manage_allow("page", CLIENT, "implementer"))
             .unwrap();
+        assert_eq!(
+            self.client_profiles(),
+            before,
+            "allow grants nothing before the answer"
+        );
         match self.last_ask() {
             (AccessQuestion::Allow { client, reach, .. }, s) => {
                 assert_eq!(client, CLIENT);
