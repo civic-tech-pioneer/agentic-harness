@@ -20,7 +20,10 @@ const run = (s) => new Promise((done) => {
   p.stderr.on("data", (d) => (out += d));
   p.on("close", (code) => done({ s, out, code: code ?? 1, secs: ((Date.now() - t) / 1000).toFixed(1) }));
 });
-const results = await Promise.all(scripts.map(run));
+const results = [];
+for (let i = 0; i < scripts.length; i += 4) {
+  results.push(...await Promise.all(scripts.slice(i, i + 4).map(run)));
+}
 for (const s of ALONE) if (all.includes(s)) results.push(await run(s));
 let worst = 0;
 for (const { s, out, code, secs } of results) {
