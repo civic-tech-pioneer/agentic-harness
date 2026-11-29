@@ -1997,7 +1997,10 @@ itself is aborted (the parent is interrupted, cancelled, deleted or
 restarted, or the child is cancelled or deleted). A refused dispatch returns `{"err":{"code":"refused","refusals":[
 <2.3 refusal records>]}}`; a failure before start has no child id.
 Outputs use the normal tool-output bound (9.4), cutting oversized text
-inside the result so the envelope stays valid. On termination the parent
+inside the result so the envelope stays valid; a refusal list over the bound
+is replaced by the one row `{"field":"profile","backend":"openai","model":"",
+"reason":"refusal details exceed the tool-output bound"}`, with `code` still
+`refused`. On termination the parent
 consumes the pending association once.
 Only the current association may produce an output. A parent follow-up
 request uses the origin and slot rules of 9.5, including stopping

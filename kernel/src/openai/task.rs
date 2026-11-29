@@ -576,3 +576,37 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(model: &str) -> Refusal {
+        Refusal {
+            field: "mode".into(),
+            backend: "openai".into(),
+            model: model.into(),
+            reason: "r".into(),
+        }
+    }
+
+    #[test]
+    fn ac2_short_refusals_serialize_unchanged() {
+        let out = refused_out(&[row("gpt-5")]);
+        let want = json!({"err": {"code": "refused", "refusals": [row("gpt-5")]}}).to_string();
+        assert_eq!(out, want);
+        assert!(out.contains(r#""model":"gpt-5""#));
+    }
+
+    #[test]
+    fn ac2_oversized_refusals_give_the_fallback_row() {
+        let out = refused_out(&[row(&"m".repeat(70_000))]);
+        assert!(out.len() <= OUTPUT_BYTES);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["err"]["code"], "refused");
+        assert_eq!(
+            v["err"]["refusals"],
+            json!([{"field":"profile","backend":"openai","model":"","reason":"refusal details exceed the tool-output bound"}])
+        );
+    }
+}

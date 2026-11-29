@@ -1697,6 +1697,11 @@ fn adv_s169_refusal_reason_passes_the_tool_output_bound() {
         "task output {} bytes",
         out.to_string().len()
     );
+    assert_eq!(
+        out["err"]["refusals"],
+        json!([{"field":"profile","backend":"openai","model":"","reason":"refusal details exceed the tool-output bound"}]),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1716,8 +1721,39 @@ fn adv_s169_refusal_cut_stalls_the_kernel() {
     let out = output_of(&last, "c1");
     assert_eq!(out["err"]["code"], "refused", "{out}");
     assert!(out.to_string().len() <= 64 * 1024);
+    assert_eq!(
+        out["err"]["refusals"],
+        json!([{"field":"profile","backend":"openai","model":"","reason":"refusal details exceed the tool-output bound"}]),
+        "{out}"
+    );
     assert!(
         took < std::time::Duration::from_millis(250),
         "one refused task call took {took:?}"
+    );
+}
+
+#[test]
+fn ac4_huge_valid_profile_refuses_in_linear_time() {
+    let mut k = kernel("");
+    let skills = (0..20_000)
+        .map(|n| format!(r#"{{"name":"s{n}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    // valid by grammar, refused only because a child names no delegates
+    let foreman = openai(&format!(r#","delegates":["x"],"skills":[{skills}]"#));
+    assert!(foreman.len() <= 1 << 20);
+    k.state
+        .put("profile/foreman", foreman.into_bytes())
+        .unwrap();
+    let root = start_root(&mut k);
+    let t = std::time::Instant::now();
+    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let took = t.elapsed();
+    let last = bodies(&k).last().unwrap().clone();
+    let out = output_of(&last, "c1");
+    assert_eq!(out["err"]["code"], "refused", "{out}");
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "one refused task call on 20,000 skills took {took:?}"
     );
 }
