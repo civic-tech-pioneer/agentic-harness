@@ -1574,7 +1574,8 @@ In the `queue` item, `input` is the input's JSON as a string (2.3
   while the reopened toolset is not usable yet, and goes into the wire after
   their outputs, with the next request. `interrupt`, `cancel` and `delete`
   abort owed calls like open ones, and a stop discards the held input (an
-  interrupt's replacement is sent alone). The restart step and
+  interrupt's replacement is sent alone); so does every end of the turn,
+  whatever its stop kind (a failed reopen included, S180 r2 F2.2). The restart step and
   any call or firing of another origin never reissue. Known limit (the
   deputy's cut, 2026-11-25): an OpenAI turn does not continue by itself after
   a restart; it waits for the owner's message.
@@ -4111,6 +4112,10 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
   PO, against `design/frames/Main-2`). "Needs you" scrolls
   to the first open ask and puts focus on Allow once. A session allow shows
   in the header until the session ends or `take-back`.
+  After a Stop, an allow whose call never began reads "Stopped" (S180).
+  Known limit (S180 r2 F2.1): when that allow arrived as a short decision
+  before its ask entry was read, its line still reads "Allowed"; only the
+  label is wrong, and the call never runs.
 - **Queue.** Up to 3 shown, then "+ n more". Take it back first (the
   deputy's rule, S36 r3, which replaces S36 r2's): a queue action calls
   `unqueue(n)` first, the kernel's one atomic take (9.3), so no turn can
