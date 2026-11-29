@@ -31,17 +31,9 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
-### S169: agentic-harness upkeep after stage F-P1 (upkeep lane)
-
-Sketched 2026-11-28 by Deputy Paper. Builder codex by rule 3 (last two handed out: S168 codex, watane S167 claude); reviewer claude. In flight (cloud, builder codex, Codex task https://chatgpt.com/local/6b0b2c82-ec7c-83ed-953e-f8878b621047 on GPT-6 Sol, 19:33 UTC). Exempt from size (upkeep).
-
-Issues, guards first: #146 (pin the stage-F guards: land the validators' tests), #149 and #153 (core), then #147 (with the two risks accepted at S168's merge), #148, #150, #151, #152, #154, #142, #136, #112, #106, #102, #100, #97. Left for F-P3: #155. Outcomes: each issue's check (its test red before the fix, or for a spec item the line it names); the mutants #146 lists die; `factory/gate.sh` and CI green.
-
-Touches: `kernel/src/` (not `kernel/wasm/`), `kernel/tests/`, `design/`, `AGENTS.md`. Constraints: no interface change; no weaker boundary (`BLOCKED`). Protects: *guard* (#146), *core*, *polish*.
-
 ### S170: stage F, the profile manager view (F-P3, main line, consumer half)
 
-Sketched 2026-11-28 by Deputy Paper. Builder claude by rule 3 (last two: S169 codex, S168 codex); reviewer codex. In flight (cloud, builder claude, routine `trig_01S7VrSyiU9t6yQ8VpkZ6kGQ`, 19:32 UTC).
+Sketched 2026-11-28 by Deputy Paper. Builder claude by rule 3 (last two: S169 codex, S168 codex); reviewer codex. In flight (cloud, builder claude, routine `trig_01S7VrSyiU9t6yQ8VpkZ6kGQ`, 19:32 UTC). Delivered PR #158, CI green; r1 Codex review https://chatgpt.com/local/6b0b495b-a140-83ed-bd4c-a6e224760068 21:40 UTC. r1: 0/3, `VERDICT: approve` at e90649f8 (posted by Deputy Scissors); user-sim REJECTED only because the served journey waits on watane S172 (F-P2), adversary HELD. Held approved-pending, no more rounds: once S172 merges, its last task merges main and runs AGT-J7 on the real host; watane S172 merged 2026-11-29 02:35 UTC (094804b8): continued by Claude routine `trig_01V2g4yduPzTuo2vfQ8VQcXN` 02:40 UTC (merge main, pin watane, AGT-J7 on the real host, the race risk line in 14) (Deputy Rock); then merge, with P1.1 to P1.3 as `upkeep` `polish` issues and the race risk (manager.ts:123, Close crossing a pending action) accepted into TECHNICAL 14 Not protected.
 
 Story: Alice opens the profile manager and sees each profile, what it grants and which clients may use it, and allows, stores, removes and withdraws there (18.1). TECHNICAL 17 row F-P3: the manager view, the wrapper's `manage` export and the access stream's routing, AGT-J7 on `watane-dev serve` with the fake `claude`.
 
@@ -72,6 +64,9 @@ Touches: `kernel/wasm/`, `manager/`, `ui/`, `console/` (the link). Interfaces: `
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+
+- 2026-11-28 (Deputy Scissors, S169 r1): S169's outcome narrows to the issues its PR closes; #112 and #102 go to the next upkeep slice (P1.4). Clause: deputy skill 2, upkeep outcomes are each issue's check. Undo: reopen them in S169.
+- 2026-11-28 (Deputy Scissors, S169 r2): R1.1 withdrawn (its bound was false: deny rules reach the root up to 64 KiB/1 MiB, unseen in the store question); the refusal output is cut at 64 KiB like `ok_out`. Clause: deputy skill 4, a boundary risk is accepted only when cheap to undo and outside what the vision promises; the fix is one line. Undo: drop the cut.
 
 - 2026-11-28 (Deputy Paper, S168 merge): two risks accepted, both outside what the vision promises and cheap to undo: integers above 2^53 in field digests compare as RFC 8785 doubles (the grant binds the exact bytes; at that size `max-tokens` and `ask-expiry` mean no limit); the FIFO jobs of a pre-stage-F loop on an edited profile run on (of a kind with TECHNICAL 14:3041). Lines in 14 via #147. Undo: a digest over exact integers; draining the FIFO on edit.
 

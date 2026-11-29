@@ -36,10 +36,12 @@ fn cutoff(state: &mut impl State) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-pub(crate) fn has_withdrawing(state: &mut impl State, client: &str, profile: &str) -> bool {
-    load_withdrawing(state).map_or(true, |rows| {
-        rows.iter()
-            .any(|r| r.client == client && r.profiles.iter().any(|p| p.name == profile))
+pub(crate) fn withdrawing_clients(state: &mut impl State, profile: &str) -> Option<Vec<String>> {
+    load_withdrawing(state).ok().map(|rows| {
+        rows.into_iter()
+            .filter(|row| row.profiles.iter().any(|p| p.name == profile))
+            .map(|row| row.client)
+            .collect()
     })
 }
 pub(crate) fn has_client_withdrawing(state: &mut impl State, client: &str) -> bool {
@@ -312,7 +314,9 @@ mod tests {
         }
         k.state.put("next-id", b"21".to_vec()).unwrap();
         assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 4);
-        assert!(has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(withdrawing_clients(&mut k.state, "p")
+            .unwrap()
+            .contains(&"local/c".to_string()));
         let old = Record::load(&mut k.state, "s20").unwrap();
         assert!(k.withdrawing("local/c", &old));
         k.manage_allow("page", "local/c", "p").unwrap();
@@ -321,8 +325,23 @@ mod tests {
             !k.may_work("local/c", &old),
             "re-allow cannot resume old work during the timer batch"
         );
+        let reason = match k.work_access_error("local/c", &old) {
+            KernelError::Refused(reasons) => reasons[0].reason.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason, "this client may not use this profile");
+        let mut child = old.clone();
+        child.id = "s21".into();
+        child.parent = Some("s20".into());
+        let reason = match k.work_access_error("local/c", &child) {
+            KernelError::Refused(reasons) => reasons[0].reason.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason, "this client may not use this profile");
         k.withdraw_firing();
-        assert!(!has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(!withdrawing_clients(&mut k.state, "p")
+            .unwrap()
+            .contains(&"local/c".to_string()));
         assert!(!Record::load(&mut k.state, "s20").unwrap().turn.is_active());
     }
     #[test]
@@ -352,7 +371,7 @@ mod tests {
     fn ac2_unreadable_withdrawal_state_fails_closed() {
         let mut k = setup();
         k.state.put("withdrawing", b"broken".to_vec()).unwrap();
-        assert!(has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(withdrawing_clients(&mut k.state, "p").is_none());
         assert_eq!(
             k.manage_withdraw("page", "local/c", "p")
                 .unwrap_err()
@@ -397,7 +416,9 @@ mod tests {
         k.manage_withdraw("page", "local/c", "p").unwrap();
         k.host.calls.clear();
         k.timer("withdraw");
-        assert!(!has_withdrawing(&mut k.state, "local/c", "p"));
+        assert!(!withdrawing_clients(&mut k.state, "p")
+            .unwrap()
+            .contains(&"local/c".to_string()));
         assert!(!k
             .host
             .calls
@@ -480,5 +501,98 @@ mod tests {
         let mut child = Record::load(&mut k.state, "s2").unwrap();
         child.parent = Some("missing".into());
         assert!(k.withdrawing("local/c", &child));
+        let reason = match k.work_access_error("local/c", &child) {
+            KernelError::Refused(reasons) => reasons[0].reason.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason, "this client may not use this profile");
+    }
+    fn running(k: &mut Kernel<MemState, FakeHost>, id: &str) -> bool {
+        Record::load(&mut k.state, id).unwrap().turn.is_active()
+    }
+    #[test]
+    fn regress_s169_withdraw_ends_only_old_sessions_of_the_profile() {
+        let mut k = setup();
+        add(&mut k, 1, "p");
+        add(&mut k, 2, "other");
+        add(&mut k, 3, "p");
+        k.state.put("next-id", b"3".to_vec()).unwrap();
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 0);
+        assert!(!running(&mut k, "s1"));
+        assert!(running(&mut k, "s2"), "another profile's session ended");
+        assert!(running(&mut k, "s3"), "a session at the cutoff ended");
+    }
+    #[test]
+    fn regress_s169_withdraw_refuses_an_unknown_client() {
+        let mut k = setup();
+        match k.manage_withdraw("page", "local/nobody", "p") {
+            Err(KernelError::Refused(rs)) => assert_eq!(rs[0].field, "client"),
+            other => panic!("{other:?}"),
+        }
+        assert!(k.state.get("withdrawing").is_none());
+    }
+    #[test]
+    fn regress_s169_withdraw_first_cascade_of_21_is_kept_whole() {
+        let mut k = setup();
+        for n in 1..=21 {
+            add(&mut k, n, "p");
+        }
+        let mut root = Record::load(&mut k.state, "s1").unwrap();
+        root.children = (2..=21).map(|n| format!("s{n}")).collect();
+        root.save(&mut k.state).unwrap();
+        for n in 2..=21 {
+            let mut child = Record::load(&mut k.state, &format!("s{n}")).unwrap();
+            child.parent = Some("s1".into());
+            child.save(&mut k.state).unwrap();
+        }
+        k.state.put("next-id", b"22".to_vec()).unwrap();
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 0);
+        for n in 1..=21 {
+            assert!(!running(&mut k, &format!("s{n}")), "s{n}");
+        }
+    }
+    #[test]
+    fn regress_s169_withdraw_rearms_and_raises_the_cutoff() {
+        let mut k = setup();
+        for n in 1..=17 {
+            add(&mut k, n, "p");
+        }
+        k.state.put("next-id", b"18".to_vec()).unwrap();
+        k.host.calls.clear();
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 1);
+        assert!(k
+            .host
+            .calls
+            .iter()
+            .any(|c| matches!(c, HostCall::TimerAfter { id, delay_ms: 0 } if id == "withdraw")));
+        for n in 18..=34 {
+            add(&mut k, n, "p");
+        }
+        k.state.put("next-id", b"35".to_vec()).unwrap();
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 2);
+        let rows: Vec<Withdrawal> = read(&mut k.state, "withdrawing").unwrap();
+        assert_eq!(rows[0].profiles[0].below, 35);
+    }
+    #[test]
+    fn regress_s169_withdraw_cleanup_keeps_other_clients_rows() {
+        let mut k = setup();
+        put(&mut k.state, "clients", &vec!["local/c", "local/d"]);
+        put(
+            &mut k.state,
+            "withdrawing",
+            &vec![Withdrawal {
+                client: "local/d".into(),
+                profiles: vec![ProfileCutoff {
+                    name: "p".into(),
+                    below: 9,
+                }],
+            }],
+        );
+        k.state.put("next-id", b"1".to_vec()).unwrap();
+        assert_eq!(k.manage_withdraw("page", "local/c", "p").unwrap(), 0);
+        assert_eq!(
+            withdrawing_clients(&mut k.state, "p").unwrap(),
+            vec!["local/d".to_string()]
+        );
     }
 }

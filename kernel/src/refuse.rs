@@ -77,11 +77,35 @@ pub fn refuse(
             if !p.tools.is_empty() {
                 add("tools", "refused unless empty on openai");
             }
-            if p.allow.iter().any(|r| is_path_rule(r)) {
-                add("allow", "an argument rule is refused on openai");
+            let allow_paths: Vec<&str> = p
+                .allow
+                .iter()
+                .filter(|r| is_path_rule(r))
+                .map(String::as_str)
+                .collect();
+            if !allow_paths.is_empty() {
+                add(
+                    "allow",
+                    &format!(
+                        "an argument rule is refused on openai: {}",
+                        allow_paths.join(", ")
+                    ),
+                );
             }
-            if p.deny.iter().any(|r| is_path_rule(r)) {
-                add("deny", "an argument rule is refused on openai");
+            let deny_paths: Vec<&str> = p
+                .deny
+                .iter()
+                .filter(|r| is_path_rule(r))
+                .map(String::as_str)
+                .collect();
+            if !deny_paths.is_empty() {
+                add(
+                    "deny",
+                    &format!(
+                        "an argument rule is refused on openai: {}",
+                        deny_paths.join(", ")
+                    ),
+                );
             }
             if p.mode
                 .as_deref()

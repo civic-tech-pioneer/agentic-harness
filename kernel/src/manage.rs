@@ -567,10 +567,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 _ => {}
             }
         }
-        for client in clients {
-            if crate::withdraw::has_withdrawing(&mut self.state, &client, profile) {
-                named.push(client);
-            }
+        match crate::withdraw::withdrawing_clients(&mut self.state, profile) {
+            Some(withdrawing) => named.extend(withdrawing),
+            None => named.extend(clients),
         }
         named.sort();
         named.dedup();
@@ -580,7 +579,6 @@ impl<S: State, H: Host> Kernel<S, H> {
         let connection = self.connection_for(caller)?;
         self.begin()?;
         let existing: Option<BoundStream> = read(&mut self.state, "manage-ask");
-        let active_lease: Option<BoundStream> = read(&mut self.state, "manage-lease");
         if existing
             .as_ref()
             .is_some_and(|a| a.connection == connection)
@@ -592,14 +590,8 @@ impl<S: State, H: Host> Kernel<S, H> {
             .access_ask(AccessQuestion::Manage)
             .map_err(|e| KernelError::Backend(e.code().into()))?;
         if let Some(old) = existing {
-            // A corrupt duplicate stream id must not cancel a live lease while replacing a question.
-            if active_lease
-                .as_ref()
-                .is_none_or(|lease| lease.stream != old.stream)
-            {
-                self.host.cancel_stream(&old.stream);
-                self.state.delete(&format!("stream/{}", old.stream));
-            }
+            self.host.cancel_stream(&old.stream);
+            self.state.delete(&format!("stream/{}", old.stream));
         }
         let pairing = code(&connection);
         put(
@@ -707,7 +699,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         let changed = changed_fields(previous.as_ref(), &next_fields);
         let mut text = reach(profile, None)?;
         if old.is_some() {
-            text.push_str(&format!("\nChanged: {}", changed.join(", ")));
+            if !changed.is_empty() {
+                text.push_str(&format!("\nChanged: {}", changed.join(", ")));
+            }
         } else {
             text.push_str("\nNew profile");
         }
@@ -1400,6 +1394,166 @@ mod tests {
         assert!(k.state.get("manage-lease").is_none());
     }
     #[test]
+    fn ac2_allow_only_lists_registered_clients() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        assert_eq!(
+            k.manage_allow("page", "local/unregistered", "p")
+                .unwrap_err()
+                .code(),
+            "refused"
+        );
+        assert!(k.state.get("access-ask/t3").is_none());
+    }
+    #[test]
+    fn ac2_allow_rechecks_digest_revision_and_stale_before_writing() {
+        for change in ["digest", "rev", "stale", "bytes"] {
+            let mut k = Kernel::new(
+                MemState::new(),
+                FakeHost {
+                    connection_id: Some("c".into()),
+                    ..FakeHost::default()
+                },
+            );
+            k.manage_open("page").unwrap();
+            k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+            k.manage_put_profile("page", "p", "{}").unwrap();
+            k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+            k.manage_on_ended("t2");
+            put(&mut k.state, "clients", &vec!["local/c"]);
+            k.manage_allow("page", "local/c", "p").unwrap();
+            let mut index = access::index(&mut k.state);
+            match change {
+                "digest" => index[0].digest = access::digest(b"different"),
+                "rev" => index[0].rev += 1,
+                "stale" => index[0].stale = true,
+                "bytes" => {
+                    k.state.put("profile/p", b"{ }".to_vec()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            put(&mut k.state, "profiles", &index);
+            k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+            assert!(
+                access::entries(&mut k.state, "local/c").is_none(),
+                "{change}"
+            );
+        }
+    }
+    #[test]
+    fn ac1_manager_pages_clip_to_their_bounds() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        let d = access::digest(b"{}");
+        let index: Vec<_> = (0..70)
+            .map(|n| ProfileIndexEntry {
+                name: format!("p{n}"),
+                digest: d.clone(),
+                rev: 1,
+                bytes: 2,
+                offer: None,
+                stale: false,
+                gone: false,
+            })
+            .collect();
+        put(&mut k.state, "profiles", &index);
+        assert_eq!(
+            k.manage_profiles("page", None, 0).unwrap_err().code(),
+            "refused"
+        );
+        assert_eq!(k.manage_profiles("page", None, 100).unwrap().len(), 64);
+        assert_eq!(
+            k.manage_profiles("page", Some("p63"), 100).unwrap().len(),
+            6
+        );
+        let clients: Vec<_> = (0..30).map(|n| format!("local/c{n}")).collect();
+        put(&mut k.state, "clients", &clients);
+        assert_eq!(
+            k.manage_clients("page", None, 0).unwrap_err().code(),
+            "refused"
+        );
+        assert_eq!(k.manage_clients("page", None, 100).unwrap().len(), 16);
+    }
+    #[test]
+    fn ac2_names_profile_reads_withdrawing_once_for_many_clients() {
+        let mut k = Kernel::new(MemState::new(), FakeHost::default());
+        put(
+            &mut k.state,
+            "clients",
+            &vec!["local/a", "local/b", "local/c"],
+        );
+        k.state
+            .put(
+                "withdrawing",
+            br#"[{"client":"local/a","profiles":[{"name":"q","below":5}]},{"client":"local/b","profiles":[{"name":"p","below":5}]}]"#.to_vec(),
+            )
+            .unwrap();
+        k.state.reset_counts();
+        assert_eq!(k.names_profile("p", None), vec!["local/b"]);
+        assert_eq!(
+            k.state
+                .get_keys()
+                .iter()
+                .filter(|key| key.as_str() == "withdrawing")
+                .count(),
+            1
+        );
+        k.state.put("withdrawing", b"broken".to_vec()).unwrap();
+        assert_eq!(
+            k.names_profile("p", None),
+            vec!["local/a", "local/b", "local/c", "page"]
+        );
+    }
+    #[test]
+    fn ac1_restore_with_same_fields_has_no_empty_changed_line() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("a".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", r#"{"mode":"manual","tools":["Read"]}"#)
+            .unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        k.manage_put_profile("page", "p", r#"{ "tools": ["Read"], "mode":"manual" }"#)
+            .unwrap();
+        let text = k
+            .host
+            .calls
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                crate::HostCall::AccessAsk {
+                    question: AccessQuestion::Store { text, .. },
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!text.contains("Changed:"), "{text}");
+    }
+    #[test]
     fn val_store_answer_rechecks_base_before_writing() {
         let mut k = Kernel::new(
             MemState::new(),
@@ -1460,5 +1614,135 @@ mod tests {
             })
             .unwrap();
         assert!(!reach.contains("Changed since the version"));
+    }
+    #[test]
+    fn val_names_profile_names_only_that_profiles_entries_and_questions() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        for (n, name) in [(2, "p"), (3, "q")] {
+            k.manage_put_profile("page", name, "{}").unwrap();
+            k.manage_on_item(&format!("t{n}"), &serde_json::json!({"type":"granted"}));
+            k.manage_on_ended(&format!("t{n}"));
+        }
+        put(&mut k.state, "clients", &vec!["local/a", "local/b"]);
+        k.manage_allow("page", "local/a", "q").unwrap();
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t4");
+        k.manage_allow("page", "local/b", "q").unwrap();
+        k.manage_put_profile("page", "q", r#"{"max-turns":2}"#)
+            .unwrap();
+        assert!(k.names_profile("p", None).is_empty());
+        assert_eq!(
+            k.names_profile("q", None),
+            vec!["local/a", "local/b", "open question"]
+        );
+    }
+    #[test]
+    fn val_allow_supersedes_only_its_own_clients_question() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        put(&mut k.state, "clients", &vec!["local/a", "local/b"]);
+        k.manage_allow("page", "local/a", "p").unwrap();
+        k.manage_allow("page", "local/b", "p").unwrap();
+        assert_eq!(pending(&mut k.state), vec!["t3", "t4"]);
+    }
+    fn leased() -> Kernel<MemState, FakeHost> {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", "{}").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        put(&mut k.state, "clients", &vec!["local/c"]);
+        k
+    }
+    #[test]
+    fn regress_s169_remove_is_refused_while_allowed_and_rechecked_at_answer() {
+        let mut k = leased();
+        k.manage_allow("page", "local/c", "p").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        match k.manage_delete_profile("page", "p") {
+            Err(KernelError::Refused(rs)) => assert_eq!(rs[0].reason, "allowed for local/c"),
+            other => panic!("{other:?}"),
+        }
+        let mut k = leased();
+        k.manage_delete_profile("page", "p").unwrap(); // t3: remove asked
+        k.manage_allow("page", "local/c", "p").unwrap(); // t4
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        assert!(access::index(&mut k.state).iter().any(|r| r.name == "p"));
+    }
+    #[test]
+    fn regress_s169_forget_refuses_entry_question_and_withdrawal() {
+        let mut k = leased();
+        k.manage_allow("page", "local/c", "p").unwrap();
+        assert!(k.manage_forget("page", "local/c").is_err(), "open question");
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        assert!(k.manage_forget("page", "local/c").is_err(), "entry");
+        k.state
+            .put(
+                "withdrawing",
+                br#"[{"client":"local/c","profiles":[{"name":"p","below":5}]}]"#.to_vec(),
+            )
+            .unwrap();
+        put(&mut k.state, "access/local/c", &Vec::<AccessEntry>::new());
+        assert!(k.manage_forget("page", "local/c").is_err(), "withdrawing");
+    }
+    #[test]
+    fn regress_s169_remove_answer_rechecks_its_base_digest() {
+        let mut k = leased();
+        k.manage_delete_profile("page", "p").unwrap(); // t3: remove asked on the first bytes
+        k.manage_put_profile("page", "p", r#"{"max-turns":2}"#)
+            .unwrap(); // t4
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t4");
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        assert!(access::index(&mut k.state).iter().any(|r| r.name == "p"));
+        assert!(k.state.get("profile/p").is_some());
+    }
+    #[test]
+    fn val_allow_supersedes_only_the_same_profiles_question() {
+        let mut k = leased();
+        k.manage_put_profile("page", "q", "{}").unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        k.manage_allow("page", "local/c", "p").unwrap();
+        k.manage_allow("page", "local/c", "q").unwrap();
+        assert_eq!(pending(&mut k.state), vec!["t4", "t5"]);
+    }
+    #[test]
+    fn regress_s169_forget_refuses_on_unreadable_withdrawal_state() {
+        let mut k = leased();
+        k.state.put("withdrawing", b"not json".to_vec()).unwrap();
+        assert!(k.manage_forget("page", "local/c").is_err());
+        assert_eq!(
+            read::<Vec<String>>(&mut k.state, "clients").unwrap(),
+            vec!["local/c"]
+        );
     }
 }

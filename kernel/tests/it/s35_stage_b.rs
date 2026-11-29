@@ -207,7 +207,7 @@ fn ac1_a_profile_name_outside_the_grammar_is_denied() {
         .unwrap();
     assert!(matches!(
         k.start("alice", "bad", "a b", "{}", IN),
-        Err(KernelError::Refused(ref v)) if v[0].field == "profile"
+        Err(KernelError::Refused(ref v)) if v[0].field == "profile" && v[0].reason == "this client may not use this profile"
     ));
     k.state
         .put(
@@ -223,7 +223,9 @@ fn ac1_a_profile_name_outside_the_grammar_is_denied() {
         )
         .unwrap();
     let r = k.start("alice", "long-bad", &long, "{}", IN);
-    assert!(matches!(r, Err(KernelError::Refused(ref v)) if v[0].field == "profile"));
+    assert!(
+        matches!(r, Err(KernelError::Refused(ref v)) if v[0].field == "profile" && v[0].reason == "this client may not use this profile")
+    );
     k.state.delete("profiles");
     crate::fixture_access::put(&mut k.state, "access/alice", br#"["long"]"#.to_vec()).unwrap();
     let id = k.start("alice", "valid", "long", "{}", IN).unwrap().value;
