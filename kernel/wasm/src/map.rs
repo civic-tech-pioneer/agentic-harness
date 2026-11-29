@@ -301,10 +301,172 @@ mod s170_tests {
         let (r, st, h) = call::run(MemState::new(), host(), |k| {
             sink_items(k, "p9", vec![(1, br#"{"type":"granted"}"#.to_vec())])
         });
-        let _ = r;
+        // The provider path's answer for a stream no session holds (S179-5 AC1).
+        let (direct, _, _) = call::run(MemState::new(), host(), |k| {
+            k.provider_lines("p9", vec![(1, br#"{"type":"granted"}"#.to_vec())])
+                .map(|c| c.value)
+        });
+        assert_eq!(format!("{r:?}"), format!("{direct:?}"));
         assert!(!st.get_keys().iter().any(|k| k == "manage-lease"));
         let (r, _, _) = call::run(st, h, |k| k.manage_profiles("page", None, 64));
         assert!(matches!(r, Err(KernelError::NotOwner)));
+    }
+
+    /// A page session on profile `p`, stored and allowed through the routed answers (S179-5).
+    fn page_session() -> (MemState, FakeHost, String) {
+        let (st, h) = leased();
+        let grant = |st, h, stream: &str| {
+            let (r, st, h) = call::run(st, h, |k| {
+                sink_items(k, stream, vec![(1, br#"{"type":"granted"}"#.to_vec())])
+            });
+            assert!(matches!(r.unwrap(), SinkOutcome::Taken));
+            (st, h)
+        };
+        let p = r#"{"mode":"manual","tools":["Read"],"max-turns":20}"#;
+        let (r, st, h) = call::run(st, h, |k| k.manage_put_profile("page", "p", p));
+        r.unwrap();
+        let (st, h) = grant(st, h, "t2");
+        let (r, st, h) = call::run(st, h, |k| k.manage_allow("page", "page", "p"));
+        r.unwrap();
+        let (st, h) = grant(st, h, "t3");
+        let (r, st, h) = call::run(st, h, |k| {
+            k.start("page", "k1", "p", "{}", r#"[{"type":"text","text":"hi"}]"#)
+        });
+        (st, h, r.unwrap().value)
+    }
+    fn record(st: MemState, h: FakeHost, id: &str) -> (agent_kernel::Record, MemState, FakeHost) {
+        let mut st = st;
+        let rec = agent_kernel::Record::load(&mut st, id).expect("the session's record");
+        (rec, st, h)
+    }
+
+    #[test]
+    fn s179_ac1_a_provider_streams_items_reach_the_provider_path() {
+        let (st, h, id) = page_session();
+        let (rec, st, h) = record(st, h, &id);
+        let stream = rec.streams[0].clone();
+        assert!(rec.claude_uuid.is_none());
+        let init = br#"{"type":"system","subtype":"init","session_id":"c0ffee00-0000-4000-8000-000000000001"}"#;
+        let (r, st, h) = call::run(st, h, |k| sink_items(k, &stream, vec![(1, init.to_vec())]));
+        assert!(matches!(r.unwrap(), SinkOutcome::Taken));
+        let (rec, _, _) = record(st, h, &id);
+        assert_eq!(
+            rec.claude_uuid.as_deref(),
+            Some("c0ffee00-0000-4000-8000-000000000001"),
+            "the line went to provider_lines, not to the access answers"
+        );
+    }
+
+    #[test]
+    fn s179_ac1_a_provider_streams_end_reaches_the_provider_path() {
+        let (st, h, id) = page_session();
+        let (rec, st, h) = record(st, h, &id);
+        let stream = rec.streams[0].clone();
+        assert!(matches!(rec.turn, agent_kernel::Turn::Running { .. }));
+        let (r, st, h) = call::run(st, h, |k| sink_ended(k, &stream, Some("gone".into())));
+        r.unwrap();
+        let (rec, _, _) = record(st, h, &id);
+        assert!(
+            matches!(rec.turn, agent_kernel::Turn::Idle { .. }),
+            "provider_ended_with ended the turn: {:?}",
+            rec.turn
+        );
+        assert!(!rec.streams.contains(&stream));
+    }
+
+    #[test]
+    fn s179_ac2_client_info_maps_each_standing() {
+        use agent_kernel::manage::Allowed;
+        let a = |p: &str, s| Allowed {
+            profile: p.into(),
+            digest: format!("d-{p}"),
+            standing: s,
+        };
+        let c = client_info(ClientInfo {
+            identity: "local/c".into(),
+            allowed: vec![
+                a("x", Standing::Current),
+                a("y", Standing::Changed),
+                a("z", Standing::Stale),
+            ],
+            asking: vec!["t9".into()],
+        });
+        assert_eq!(c.identity, "local/c");
+        assert_eq!(c.asking, vec!["t9".to_string()]);
+        let got: Vec<_> = c
+            .allowed
+            .iter()
+            .map(|x| (x.profile.as_str(), x.digest.as_str(), x.standing))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("x", "d-x", m::Standing::Current),
+                ("y", "d-y", m::Standing::Changed),
+                ("z", "d-z", m::Standing::Stale),
+            ]
+        );
+    }
+
+    #[test]
+    fn s179_ac2_offer_info_and_stored_profile_map_field_for_field() {
+        let o = offer_info(OfferInfo {
+            name: "n".into(),
+            description: "d".into(),
+            digest: "g".into(),
+            bytes: 7,
+            adopted_as: vec!["a".into(), "b".into()],
+        });
+        assert_eq!(
+            (
+                o.name.as_str(),
+                o.description.as_str(),
+                o.digest.as_str(),
+                o.bytes
+            ),
+            ("n", "d", "g", 7)
+        );
+        assert_eq!(o.adopted_as, vec!["a".to_string(), "b".to_string()]);
+        let p = stored_profile(StoredProfile {
+            name: "n".into(),
+            digest: "g".into(),
+            rev: 3,
+            bytes: 9,
+            offer: Some("o".into()),
+            stale: true,
+            gone: false,
+        });
+        assert_eq!(
+            (
+                p.name.as_str(),
+                p.digest.as_str(),
+                p.rev,
+                p.bytes,
+                p.offer.as_deref(),
+                p.stale,
+                p.gone
+            ),
+            ("n", "g", 3, 9, Some("o"), true, false)
+        );
+    }
+
+    #[test]
+    fn s179_ac2_refusal_maps_field_for_field() {
+        let r = refusal(Refusal {
+            field: "f".into(),
+            backend: "openai".into(),
+            model: "m".into(),
+            reason: "r".into(),
+        });
+        assert_eq!(
+            (
+                r.field.as_str(),
+                r.backend.as_str(),
+                r.model.as_str(),
+                r.reason.as_str()
+            ),
+            ("f", "openai", "m", "r")
+        );
     }
 
     #[test]
