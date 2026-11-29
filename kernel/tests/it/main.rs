@@ -39,6 +39,7 @@ mod record;
 mod refuse;
 mod regress_s14;
 mod regress_s168;
+mod regress_s179;
 mod regress_s25;
 mod regress_s26;
 mod regress_s35;
