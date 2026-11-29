@@ -744,21 +744,33 @@ mod tests {
     #[test]
     fn s179_ac3_a_summary_over_4_kib_is_refused_without_a_question() {
         let mut k = open_kernel();
-        let profile_with = |n: usize| {
-            let rules: Vec<String> = (0..n).map(|i| format!("Read(/{i:0>60})")).collect();
+        // `n` full rules plus a last one of `w` filler bytes, to land the summary on 4096.
+        let profile_with = |n: usize, w: usize| {
+            let mut rules: Vec<String> = (0..n).map(|i| format!("Read(/{i:0>60})")).collect();
+            if w > 0 {
+                rules.push(format!("Read(/z{})", "0".repeat(w)));
+            }
             serde_json::json!({"backend":"claude","tools":["Read"],"allow":rules}).to_string()
         };
-        let summary_len = |n: usize| {
-            crate::manage::reach(&profile_with(n), None).unwrap().len()
+        let summary_len = |n: usize, w: usize| {
+            crate::manage::reach(&profile_with(n, w), None)
+                .unwrap()
+                .len()
                 + "\nNew profile".len()
                 + "\nAdopted from an offer; watane does not say which mod offered it".len()
         };
         let mut n = 1;
-        while summary_len(n + 1) <= 4096 {
+        while summary_len(n + 1, 0) <= 4096 {
             n += 1;
         }
-        let fits = profile_with(n);
-        let wide = profile_with(n + 1);
+        n -= 1;
+        let mut w = 1;
+        while summary_len(n, w) < 4096 {
+            w += 1;
+        }
+        assert_eq!(summary_len(n, w), 4096);
+        let fits = profile_with(n, w);
+        let wide = profile_with(n, w + 1);
         assert!(crate::manage::valid_profile_text(&wide), "{}", wide.len());
         k.host.offered_profiles = vec![offer("fits", &fits), offer("wide", &wide)];
         let (df, dw) = (
@@ -766,7 +778,7 @@ mod tests {
             crate::access::digest(wide.as_bytes()),
         );
         k.manage_adopt("page", "fits", &df, "fits").unwrap();
-        assert!(last_summary(&k).len() <= 4096);
+        assert_eq!(last_summary(&k).len(), 4096);
         let before = asks(&k);
         assert_eq!(
             refused(k.manage_adopt("page", "wide", &dw, "wide")),

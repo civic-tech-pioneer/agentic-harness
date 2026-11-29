@@ -861,4 +861,56 @@ mod tests {
             "no timer once every row is done"
         );
     }
+
+    // Mutant (`ended += 1` for an already ended child, withdraw.rs:190): `+=` to `-=` or `*=`.
+    // An OpenAI root's cancel stops the children it holds in `Child` calls itself, so each
+    // counts through the else branch and a second cascade that would pass 16 must wait.
+    #[test]
+    fn s179_ac5_children_ended_by_their_root_count_toward_the_batch() {
+        use crate::openai::run::LoopState;
+        use crate::openai::tools::{Call, CallState};
+        let mut k = setup();
+        for n in 1..=17 {
+            add(&mut k, n, "p");
+        }
+        let kids: Vec<String> = (2..=11).map(|n| format!("s{n}")).collect();
+        let mut root = Record::load(&mut k.state, "s1").unwrap();
+        root.backend = "openai".into();
+        root.children = kids.clone();
+        root.save(&mut k.state).unwrap();
+        for id in &kids {
+            let mut c = Record::load(&mut k.state, id).unwrap();
+            c.parent = Some("s1".into());
+            c.save(&mut k.state).unwrap();
+        }
+        let ls = LoopState {
+            limits_compiled: true,
+            calls: kids
+                .iter()
+                .map(|id| Call {
+                    item: serde_json::json!({"call_id": format!("call-{id}")}),
+                    st: CallState::Child {
+                        session: id.clone(),
+                    },
+                })
+                .collect(),
+            ..LoopState::default()
+        };
+        put(&mut k.state, "loop/s1", &ls);
+        // A second cascade of 6: 11 + 6 > 16, so it waits.
+        let mut second = Record::load(&mut k.state, "s12").unwrap();
+        second.children = (13..=17).map(|n| format!("s{n}")).collect();
+        second.save(&mut k.state).unwrap();
+        for n in 13..=17 {
+            let mut c = Record::load(&mut k.state, &format!("s{n}")).unwrap();
+            c.parent = Some("s12".into());
+            c.save(&mut k.state).unwrap();
+        }
+        k.state.put("next-id", b"18".to_vec()).unwrap();
+        k.manage_withdraw("page", "local/c", "p").unwrap();
+        for n in 1..=11 {
+            assert!(!running(&mut k, &format!("s{n}")), "s{n}");
+        }
+        assert!(running(&mut k, "s12"), "the second cascade waits");
+    }
 }
