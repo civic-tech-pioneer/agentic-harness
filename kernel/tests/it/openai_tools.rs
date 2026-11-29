@@ -1316,6 +1316,39 @@ fn r1_f1_2_an_interrupt_with_a_replacement_sends_it_alone() {
     assert!(lp(&mut k, &id).get("held").is_none());
 }
 
+/// S180 r2 F2.2: a turn that ends because the reopen failed discards the input it held; the
+/// owner's next message is sent alone.
+#[test]
+fn r2_f2_2_a_failed_reopen_discards_the_held_input() {
+    let mut k = kernel();
+    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.host.tools_describe_error = Some("unknown-handle".into());
+    k.say("alice", &id, "s1", r#"[{"type":"text","text":"first"}]"#)
+        .unwrap();
+    k.host.now += 1_000;
+    k.host.firing_origin = Some("alice".into());
+    k.timer(&format!("s/{id}"));
+    assert!(
+        !rec(&mut k, &id).turn.is_active(),
+        "the failed reopen ends the turn"
+    );
+    k.host.tools_describe_error = None;
+    k.say("alice", &id, "s2", r#"[{"type":"text","text":"second"}]"#)
+        .unwrap();
+    let (_, job) = jobs(&mut k, &id).pop().unwrap();
+    finish(&mut k, &job, json!(1));
+    let reqs = starts(&k);
+    assert_eq!(reqs.len(), 2);
+    let body = body_of(&reqs[1]).to_string();
+    assert!(body.contains("second"), "{body}");
+    assert!(
+        !body.contains("first"),
+        "the failed turn's input is not sent: {body}"
+    );
+}
+
 /// S180-1 AC3: a retry firing of another origin runs nothing kept: the turn stops by the timer
 /// origin rule, with no toolset call and no request.
 #[test]
