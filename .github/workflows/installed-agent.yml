@@ -39,6 +39,12 @@ jobs:
         run: |
           rustup target add wasm32-wasip2
           xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
+      - name: Prepare Stage C browser and console
+        run: |
+          npm ci --prefix console
+          npm install -g playwright@1.58.2
+          playwright install --with-deps chromium
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
       - name: Test Stage C host consent journey
         env:
           WATANE_SRC: ${{ github.workspace }}/work/watane
@@ -47,6 +53,7 @@ jobs:
           rustup target add wasm32-wasip2
           xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
       - name: Test timer origin on the Harness and production scheduler
+        if: success() || failure()
         env:
           WATANE_SRC: ${{ github.workspace }}/work/watane
           RUSTUP_TOOLCHAIN: 1.100.0

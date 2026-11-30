@@ -39,7 +39,7 @@ export async function serveUi(wataneJs = "") {
 export async function launch() {
   let playwright;
   try { playwright = createRequire(import.meta.url)("playwright"); } catch {
-    console.error("NOT RUN test:slow: `playwright` cannot be required here (install it globally, or set NODE_PATH to it); the check in a real browser did not run.");
+    console.error(`NOT RUN ${process.env.npm_lifecycle_event ?? "browser check"}: \`playwright\` cannot be required here (install it globally, or set NODE_PATH to it); the check in a real browser did not run.`);
     process.exit(2);
   }
   return playwright.chromium.launch();
