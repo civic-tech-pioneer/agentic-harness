@@ -3033,7 +3033,7 @@ Not protected: an OpenAI session started before S166 keeps its stored loop
 policy until its next start; an argument rule that the old check let through
 is still skipped on that session until it is started again. `Name(arg)` has
 no second check at run time (undo: re-check stored loop policies on load). Esc on a stale view after the kernel ended a turn can
-interrupt the next turn, including its queued input (S145 A1.1: `interrupt` has no turn id, so the next turn can receive it); `persist: false` is not
+interrupt the next turn, including its queued input (S145 A1.1: `interrupt` has no turn id, so the next turn can receive it), or cancel a launch whose folder consent was already granted but whose page has not caught up (`cancel` ends the whole run); `persist: false` is not
 built for OpenAI root or child sessions; a message finished between its
 transcript write and `response.completed` can be shown after a host restart
 yet be missing from model history; after restart, open OpenAI tool jobs are
@@ -3058,8 +3058,10 @@ budget (owner byte quota and `BODY_MAX` bound them); the skill listing is
 not trimmed (the owner's own profile); a malformed skill call is answered
 before broker rules; a torn wire stamp that still reads as a number can
 hide a lost batch in Stage D metrics (S145 P1.2); the Stage D load
-timing window starts at the earliest Stop click, so time before a later
-session's own click is not checked for that session (S145 A1.2); a picked
+timing window has the measurement limit recorded in 16, Stage D Budget
+record (S145 A1.2); a folder name with bidirectional controls can look
+different in the console status (display only; consent is answered in
+watane's own window); a picked
 folder gives no file-write scope key; an Edit send
 refused after leaving the session keeps only the original text, and a reload
 while an accepted take's reply is in flight can offer it once more.
@@ -3820,8 +3822,8 @@ machine. A stage is done only within its budgets.
   D instrumented load was not run in S152 because the pinned preview
   binaries were missing. The click-to-Stop measurement starts at the
   earliest click among concurrent sessions, leaving a few milliseconds
-  before later clicks unchecked; it also excludes input queueing behind a
-  busy render, so it is not the whole click as felt.
+  before later clicks unchecked (S145 A1.2); it also excludes input
+  queueing behind a busy render, so it is not the whole click as felt.
   `npm run test:load:d` ran eight Claude sessions at the Stage B rate and
   eight OpenAI sessions at one four-tool step per second for a common
   7.06 s. The scripted server alternated owners on a 125 ms grid. Four
@@ -4063,7 +4065,8 @@ The frames give layout, spacing and words; these values are fixed:
 At a turn's start with no named activity, the word is “Working”; a streaming
 thought changes it to “Thinking”. A consent wait names the folder when the
 host provides one: “Waiting for your answer in watane”, followed by a
-muted subject “· asking you whether this session may use <folder>”. The
+muted subject “asking you whether this session may use <folder>”. A decorative
+separator is drawn before the subject and is not part of its text. The
 subject shows the full folder, with control characters rendered as visible
 symbols. Its
 “Open the question” action remains disabled until the host/page interface
@@ -4072,7 +4075,7 @@ Esc and Stop send `sessions.cancel` and Stop and send is off; the status
 shows “Esc to stop” while the page owns the turn. During any other consent
 wait, Esc and Stop send `interrupt`. The disabled “Open the question” button
 explains that this console cannot open it yet (States-2 shows the eventual
-enabled action). The word alone is the live region; the clock is not read out.
+enabled action). The word and subject are one live region; the clock is not read out.
 
 For an idle failed turn, a workspace refusal reads “Workspace access was
 refused for <folder>” when the host names the folder. A `gone` provider
@@ -4225,7 +4228,8 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
 - **Plan.** It folds to one line while an ask waits or inputs are queued,
   unless the participant opened it.
 - **Keys.** Enter sends, Shift+Enter is a new line, Esc in the composer
-  stops the turn.
+  stops the turn; during a folder-consent wait Esc cancels the launch with
+  `sessions.cancel` (18.5).
 - **Motion.** Only under `prefers-reduced-motion: no-preference`; hover
   styles only under `hover: hover`; a pressed button scales to 0.96 over
   150 ms.
