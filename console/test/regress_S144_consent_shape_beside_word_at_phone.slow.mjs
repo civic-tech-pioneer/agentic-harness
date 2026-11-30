@@ -2,6 +2,21 @@
 import assert from "node:assert/strict";
 import { buildOnce, launch, serveUi } from "./slow-kit.mjs";
 
+// The status separator as a sighted user gets it: the `::before` must have the dot as content, be
+// rendered (`display` not `none`) and be visible (`visibility: visible`). Reading `content` alone
+// passes a `::before` hidden either way (#204 P2.2).
+async function separatorOf(page) {
+  return page.evaluate(() => {
+    const style = getComputedStyle(document.querySelector(".wa-status-live .wa-status-subject"), "::before");
+    return { content: style.content, display: style.display, visibility: style.visibility };
+  });
+}
+function assertSeparatorShown(separator, width) {
+  assert.match(separator.content, /·/, `at ${width}px sighted users should see the status separator: ${JSON.stringify(separator)}`);
+  assert.notEqual(separator.display, "none", `at ${width}px the status separator should be rendered: ${JSON.stringify(separator)}`);
+  assert.equal(separator.visibility, "visible", `at ${width}px the status separator should be visible: ${JSON.stringify(separator)}`);
+}
+
 function fixture() {
   let receive;
   window.watane = {
@@ -39,12 +54,21 @@ try {
     assert.ok(announcement.includes("Waiting for your answer in watane") && announcement.includes("asking you whether this session may use /home/alice/notes/2026/meeting-notes"),
       `at ${width}px the word and folder should be announced together: ${announcement}`);
     assert.ok(!announcement.includes("·"), `at ${width}px the decorative dot should not be announced: ${announcement}`);
-    const { word, subject, separator } = await shape.evaluate((node) => {
+    const { word, subject } = await shape.evaluate((node) => {
       const live = node.parentElement.querySelector(".wa-status-live");
       const rects = (sel) => { const r = document.createRange(); r.selectNodeContents(live.querySelector(sel)); return [...r.getClientRects()].map((x) => x.toJSON()); };
-      return { word: rects(".wa-status-word"), subject: rects(".wa-status-subject"), separator: getComputedStyle(live.querySelector(".wa-status-subject"), "::before").content };
+      return { word: rects(".wa-status-word"), subject: rects(".wa-status-subject") };
     });
-    assert.match(separator, /·/, `at ${width}px sighted users should see the status separator`);
+    assertSeparatorShown(await separatorOf(page), width);
+    // The check must fail on a separator hidden either way: hide it, see the check refuse, unhide.
+    for (const hide of ["display: none", "visibility: hidden"]) {
+      const sheet = await page.addStyleTag({ content: `.wa-status-live .wa-status-subject::before { ${hide} !important; }` });
+      const hidden = await separatorOf(page);
+      assert.throws(() => assertSeparatorShown(hidden, width), assert.AssertionError,
+        `at ${width}px a separator hidden by ${hide} should fail the check: ${JSON.stringify(hidden)}`);
+      await sheet.evaluate((node) => node.remove());
+    }
+    assertSeparatorShown(await separatorOf(page), width);
     const last = word.at(-1), first = subject[0];
     assert.ok(Math.abs(first.top - last.top) < 1 && first.left >= last.right,
       `at ${width}px the subject should continue the word's line`);

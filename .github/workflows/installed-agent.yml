@@ -42,7 +42,10 @@ jobs:
       - name: Prepare Stage C browser and console
         run: |
           npm ci --prefix console
-          npm install -g playwright@1.58.2
+          # the one Playwright pin, shared with factory/cloud-setup.sh
+          playwright_version=$(cat console/test/playwright-version)
+          echo "$playwright_version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
+          npm install -g "playwright@$playwright_version"
           playwright install --with-deps chromium
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
           sh work/watane/dev/scripts/vendor.sh "$HOME/.cache/watane-dev/vendor"
