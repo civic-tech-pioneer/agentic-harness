@@ -9,13 +9,14 @@ section 17. Since S2 the three design files are the contract; N5 stays open unti
 
 | Stage | Builds | Where | State |
 |---|---|---|---|
-| 0 | Design slice: drafts become the contract (S2); open probes of proposal section 18 (S1) | this repo | sketched |
-| A | H1 streams, H5 durable requests, H7 timers; V8 prototype | watane host | cross-project, waits (below) |
-| B | H2 + unchecked provider + kernel Claude sessions; dev's fake `claude` | watane host, dev; kernel; provider | cross-project, waits |
-| C | H6 consents, app words, `claude` binary setting, plan line | watane app, pkg | cross-project, waits |
-| D | H3 accounts, OpenAI loop (kernel 9.5), scripted Responses server | watane host, dev; kernel | cross-project, waits |
-| E | Checked provider (needs a judge account, V7) | `provider-checked/` (R-B1); watane half done (S122) | S127 in flight; V7 on Jev: p50 173 ms, p95 267 ms |
-| F | Delegation and counters (kernel 9.7), factory profiles | kernel | N5 = (a) for now |
+| 0 | Design slice: drafts become the contract (S2); open probes of proposal section 18 (S1) | this repo | done (see factory/DONE.md) |
+| A | H1 streams, H5 durable requests, H7 timers; V8 prototype | watane host | done (see factory/DONE.md) |
+| B | H2 + unchecked provider + kernel Claude sessions; dev's fake `claude` | watane host, dev; kernel; provider | done (see factory/DONE.md) |
+| C | H6 consents, app words, `claude` binary setting, plan line | watane app, pkg | done (see factory/DONE.md) |
+| D | H3 accounts, OpenAI loop (kernel 9.5), scripted Responses server | watane host, dev; kernel | done (see factory/DONE.md) |
+| E | Checked provider (needs a judge account, V7) | `provider-checked/` (R-B1); watane half done (S122) | done (see factory/DONE.md) |
+| F | Delegation and counters (kernel 9.7), factory profiles | kernel | done (see factory/DONE.md) |
+| shell | the `claude-code-shell` grant and shell profiles (4.2) | watane host (S220), provider, kernel | S221 sketched |
 
 **Cross-project dependency.** Stages A to D put code in watane (`../../watane`: host, dev, pkg,
 app), which runs its own older factory and is not on this generic one. Each such stage becomes
@@ -30,6 +31,21 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
  No slice in flight. S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
+
+### S221: Alice gives her coding agent the shell profile (consumer half of watane S220)
+
+Sketched 2026-11-30 by Deputy Rock. Builder claude (rule 3: the last two handed out, watane S218 and S220, are Codex); reviewer codex (GPT-6 Sol). spec-check not run: a client of an interface both specs already write (watane host 19.3, here 4.2); the reviewer checks the spec diff. Beside watane S220 (PR #256, branch `slice/S220`), which builds `claude-code-shell.start` and the shell grant's settings; build against that interface as it stands on that branch, on dev's fake `claude`, and merge main once watane v-next with S220 is pinned.
+
+Story: Alice picks a shell profile in the agent console. Its consent tells her, in the words of 9.10, that the agent can run programs and use the web inside Claude's sandbox, which domains it may reach, and which folders it reads; once she allows it, a session on that profile runs `Bash` in her workspace through the provider mod's `claude-code-shell` grant.
+
+Outcomes (user-sim on `watane-dev serve` with dev's fake `claude`; the real sandbox is watane S220's CI probe):
+1. The provider mod holds the `claude-code-shell` grant (mod.toml, install consent) beside `claude-code`; a profile whose tools hold `Bash`, `WebFetch` or `WebSearch` starts through `claude-code-shell.start`, one with file tools only through `claude-code.start`, as today.
+2. A shell profile carries the 4.2 `sandbox` record (workspace, domain allowlist of plain names); the kernel refuses one without it, or with a field the host refuses (`allowUnsandboxedCommands`, `excludedCommands`, a non-plain domain), before any start.
+3. The consent words show "Can run programs and use the web, inside Claude's sandbox" and the reach: programs and web fetches reach only the allowlisted domains (watane Deputy decision 2026-11-30: `WebFetch(domain:)` rules; `WebSearch` runs on Anthropic's backend), or "no network".
+4. Under the fake `claude`, a shell-profile session's `Bash` turn streams into the console as any tool turn; a start refused by the host (S220's errors) shows its cause in the console.
+5. design/TECHNICAL.md 4.2, the consent words and the order of work say this; the factory's N5 row for the implementer shell (watane factory TECHNICAL 5) names what is now possible.
+
+Touches: `provider/` (mod.toml grant, start routing), `kernel/src/profile.rs` (sandbox record, refusal), `console/` or `ui/` (consent words, cause), `design/TECHNICAL.md` (4.2, 9.10 consent words, 17), tests. Interfaces: watane `watane:host/claude-code-shell` and the grant's `--settings=` as watane host 19.3 writes them on `slice/S220`; a needed change goes back to that slice as a question, never into watane from here. Constraints: no real provider call in a cloud test; no host egress component (V27). Protects: *core*. Boundary: a mod's authority (the provider's grant, consent): the adversary runs.
 
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
