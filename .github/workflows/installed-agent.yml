@@ -30,7 +30,7 @@ jobs:
         working-directory: work/watane
         run: |
           rustup show
-          cargo build --locked -p watane-app -p watane-dev --features watane-app/driver --bins
+          cargo build --locked -p watane-app -p watane-dev -p watane-host --features watane-app/driver --bins
           echo "WATANE_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
       - name: Test the installed releases
@@ -49,7 +49,7 @@ jobs:
       - name: Test Stage C host consent journey
         env:
           WATANE_SRC: ${{ github.workspace }}/work/watane
-          WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane-app
+          WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           rustup target add wasm32-wasip2
