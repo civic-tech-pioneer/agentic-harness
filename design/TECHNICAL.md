@@ -494,15 +494,15 @@ fields. Each value goes out as one `--flag=value` argument.
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` | `--effort=` |
 | `system-prompt` | `{replace \| append: text}`, at most 64 KiB | `--system-prompt=` / `--append-system-prompt=` |
 | `tools` | names from the grant's allowlist (4.2); an absent `tools` and `[]` both mean no built-in tools | `--tools=` |
-| `allow`, `deny` | `Name` or `Name(arg)`, `arg` without parentheses, no control character anywhere; Name from the allowlist or `mcp__watane__<tool>`; no comma, space or leading `-` outside the parentheses; an allow `Bash(…)` follows the grammar below | `--allowedTools=`, `--disallowedTools=` each |
+| `allow`, `deny` | `Name` or `Name(arg)`, `arg` without parentheses, no control character anywhere; Name from the allowlist or `mcp__watane__<tool>`; no comma, space or leading `-` outside the parentheses; an allow `Bash(…)` follows the grammar below; under the shell grant no `WebFetch` allow (those come from the sandbox's domain list, 4.2) | `--allowedTools=`, `--disallowedTools=` each |
 | `mode` | `manual`, `accept-edits`, `plan`, `dont-ask` | `--permission-mode=` |
-| `ask` | bool | `--permission-prompts=host --permission-prompt-tool=stdio`, or `--permission-prompts=none` |
+| `ask` | bool; `true` refused under the shell grant, which has no permission prompt tool (watane S220) | `--permission-prompts=host --permission-prompt-tool=stdio`, or `--permission-prompts=none` |
 | `pre-tool-check` | `{timeout-s: 5..120}` | the host's PreToolUse callback in `initialize` (4.5) |
 | `agent-handle` | a handle the origin client holds | `--mcp-config=/dev/fd/3` |
 | `subagents` | each exactly `{name [a-z0-9-]{1,64}, description, prompt, tools ⊆ tools, model}`; any other key is refused by name; 64 KiB in all (N9, the human, 2026-11-20: subagents stay `--agents=` flags) | `--agents=` |
 | `subagent-depth` | 0..3, default 1; 0 also removes `Task` | env `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` |
 | `skills` | `{name [a-z0-9-]{1,64}, files}`; paths under the skill folder, no `..`, 1 MiB in all; a `SKILL.md` that starts with `---` has strict frontmatter, below | the run folder's plugin, `--plugin-dir=` |
-| `sandbox` | the typed record of 4.2; required with the shell grant | the host's `--settings=`, which always sets `allowUnsandboxedCommands: false` itself: Claude's default is `true`, so "none of" in 4.2 means the key is written `false`, never left out (PLAN S33) |
+| `sandbox` | the typed record of 4.2, `{enabled: true, network?: {allowedDomains: [<plain domain>, …]}}` and no other key; required with the shell grant and refused without it (the kernel leaves it out of a launch whose tools hold no shell tool, so an overlay's `tools-` keeps a launch `claude-code.start` takes; S221) | the host's `--settings=`, which writes every other sandbox setting itself, `allowUnsandboxedCommands: false` among them: Claude's default is `true`, so "none of" in 4.2 means the key is written `false`, never left out (PLAN S33) |
 | `json-schema` | at most 64 KiB, valid JSON Schema | `--json-schema=` |
 | `max-turns` | 1..1000 | `--max-turns=` |
 | `max-budget-usd` | positive | `--max-budget-usd=` |
@@ -561,6 +561,26 @@ is empty before its first continuation. Each refusal names its reason.
 There are two grants (N1, the human, 2026-11-20): `claude-code`, file tools in
 confined folders, and `claude-code-shell`, shell and web inside Claude's
 sandbox.
+
+**The shell grant as watane S220 builds it** (host 19.3; S221 is its client).
+A profile names only `sandbox.enabled: true` and, optionally,
+`sandbox.network.allowedDomains`: at most 64 plain domain names (1 to 253
+bytes, no IP address, no leading or trailing dot, labels of 1 to 63
+`A-Za-z0-9-` that neither start nor end with `-`; the host lowercases them).
+Any other sandbox key is refused: the host's `--settings=` writes the rest
+(`failIfUnavailable: true`, `network.strictAllowlist: true`,
+`allowUnsandboxedCommands: false`, the reads outside the working folders
+blocked). The same list confines in-process `WebFetch`: the host writes one
+`permissions.allow` rule `WebFetch(domain:<d>)` per domain and no bare
+`WebFetch` allow, and the run has no permission prompt tool, so a fetch of
+any other host is denied (a redirect to another host returns its URL to
+Claude, and the next fetch needs its own rule). `WebSearch` runs on
+Anthropic's backend and reaches no host from the participant's machine (the
+deputy's ruling on S220, 2026-11-30). So a shell launch is refused with
+`ask: true` or with an `allow` rule on `WebFetch`. The kernel refuses each of
+these before any start and before any profile question (11, S221), and the
+unchecked provider starts a launch whose `tools` hold `Bash`, `WebFetch` or
+`WebSearch` through `claude-code-shell.start` (10).
 
 ### 4.3 Protected paths
 
@@ -2571,8 +2591,13 @@ empty line:
   `tools` holds a file tool, and "Can run programs and use the web, inside
   Claude's sandbox" when it holds a tool of the shell grant (4.2); "No
   built-in tools" when it holds none;
-- for Claude with a shell-grant tool: "Programs may reach: {domains}" (the
-  sandbox's network allowlist, 4.2), or "Programs have no network";
+- for Claude with a shell-grant tool: "Programs and web fetches may reach
+  only: {domains}" (the sandbox's network allowlist, 4.2, lowercased and
+  sorted), or "Programs and web fetches have no network"; and, when `tools`
+  holds `WebSearch`, "Web search runs on Anthropic's servers and reaches
+  nothing from this computer" (S221; the deputy's ruling on S220). A profile
+  whose sandbox the host would refuse (11) has no reach: the question is
+  refused `refused {profile: "<field>: <reason>"}` before it is asked;
 - "Tools: {names}";
 - "Without asking: {allow rules}";
 - who decides the other calls: with `ask: true`, "Asks {client} before each
@@ -2755,7 +2780,10 @@ these caps.
 
 ## 10. The providers (M1)
 
-- **Unchecked:** `start` checks the caller (2.2), calls `claude-code.start`
+- **Unchecked:** `start` checks the caller (2.2), calls
+  `claude-code-shell.start` when the launch's `tools` hold `Bash`, `WebFetch`
+  or `WebSearch` and `claude-code.start` otherwise (a launch that is not JSON
+  or whose `tools` is not a list of names included: the host judges it; S221),
   with the launch unchanged, then, while it is still the stream's consumer,
   `claude-session.say` with the input's text (2.1, "The kernel's calls on a
   provider stream"; none for an input with no text), then `streams.hand-off`,
@@ -2922,7 +2950,7 @@ these caps.
 | `skills` | plugin folder | the `skill` function below. Each skill must contain exactly `SKILL.md`; missing or extra files are refused on `skills[i].files` |
 | `subagents`, `subagent-depth` | flags, env | refused |
 | `delegates`, `subagent-limits` | refused | stage F, `task` and root limits (9.7) |
-| `sandbox`, `workspace` | settings, cwd | refused unless absent |
+| `sandbox`, `workspace` | settings, cwd; with a shell tool (`Bash`, `WebFetch`, `WebSearch`) refused when the sandbox is absent or not the record of 4.2 (field `sandbox`), with `ask: true` (field `ask`) or with a `WebFetch` allow (field `allow`), as host 19.3 refuses them (S221) | refused unless absent |
 | `json-schema` | flag; the kernel checks the answer; a missing `structured_output` fails | `text.format`; a schema outside the strict subset refused; the kernel checks the answer |
 | `max-turns` | native flag and result (9.7) | stage F, completed model steps |
 | `max-tool-errors`, `max-tokens` | refused | stage F, per-turn counters |
@@ -3886,9 +3914,12 @@ Two milestones, kept apart:
   implementer as N5 (a) chose it, a shell-capable provider path to
   `claude-code-shell.start` and the `claude-code-shell` grant on that
   provider mod (4.2, watane factory TECHNICAL 5 row "N5, implementer
-  shell": both open), and the human's disposition of V27 (the shell
-  sandbox's allowlisted names reach loopback, LAN and link-local addresses,
-  14, 16), which is a prerequisite of its own; for the reviewer, the
+  shell"): built by S221 on watane S220's shell start (the unchecked
+  provider routes a launch with a shell tool there, 10; the kernel refuses
+  what the host would, 11; `npm run test:host:shell` runs it on a preview),
+  live once watane releases S220; the human decided V27 on 2026-11-30 (the
+  allowlist is the participant's: its names may reach loopback, LAN and
+  link-local addresses, 14 "Not protected", 16); for the reviewer, the
   tool-free OpenAI profile and the participant's ChatGPT plan (stage D).
   None of these is a stage F slice; each is a wait of JF1-2 (watane
   factory TECHNICAL 6, row JF1-2).
