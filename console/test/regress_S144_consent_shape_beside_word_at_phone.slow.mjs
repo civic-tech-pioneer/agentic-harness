@@ -34,6 +34,21 @@ try {
     const shape = page.getByRole("img", { name: "Waiting for you" });
     await shape.waitFor();
     await page.evaluate(() => document.fonts.ready);
+    const live = page.locator(".wa-status-live");
+    const announcement = await live.ariaSnapshot();
+    assert.ok(announcement.includes("Waiting for your answer in watane") && announcement.includes("asking you whether this session may use /home/alice/notes/2026/meeting-notes"),
+      `at ${width}px the word and folder should be announced together: ${announcement}`);
+    assert.ok(!announcement.includes("·"), `at ${width}px the decorative dot should not be announced: ${announcement}`);
+    const { word, subject } = await shape.evaluate((node) => {
+      const live = node.parentElement.querySelector(".wa-status-live");
+      const rects = (sel) => { const r = document.createRange(); r.selectNodeContents(live.querySelector(sel)); return [...r.getClientRects()].map((x) => x.toJSON()); };
+      return { word: rects(".wa-status-word"), subject: rects(".wa-status-subject") };
+    });
+    const last = word.at(-1), first = subject[0];
+    assert.ok(Math.abs(first.top - last.top) < 1 && first.left >= last.right,
+      `at ${width}px the subject should continue the word's line`);
+    if (subject.length > 1) assert.ok(Math.abs(subject[1].left - word[0].left) < 1,
+      `at ${width}px the subject's next line should start under the word`);
     const { diamond, words } = await shape.evaluate((node) => {
       const word = node.parentElement.querySelector(".wa-status-word");
       const range = document.createRange();
