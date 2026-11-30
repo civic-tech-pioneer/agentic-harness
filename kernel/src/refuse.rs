@@ -23,6 +23,136 @@ pub(crate) fn is_path_rule(rule: &str) -> bool {
         .is_some_and(|(name, _)| PATH_TOOLS.contains(&name))
 }
 
+/// The tools only the `claude-code-shell` grant holds (4.2).
+pub(crate) const SHELL_TOOLS: [&str; 3] = ["Bash", "WebFetch", "WebSearch"];
+
+/// Whether a profile's tools need the `claude-code-shell` grant (4.2).
+pub(crate) fn is_shell(p: &Profile) -> bool {
+    p.tools.iter().any(|t| SHELL_TOOLS.contains(&t.as_str()))
+}
+
+/// A name watane's shell start takes in `sandbox.network.allowedDomains` (host 19.3): 1 to 253
+/// bytes, no IP address, no leading or trailing dot, labels of 1 to 63 `A-Za-z0-9-` that neither
+/// start nor end with `-`.
+pub(crate) fn plain_domain(d: &str) -> bool {
+    (1..=253).contains(&d.len())
+        && d.parse::<std::net::IpAddr>().is_err()
+        && d.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// The network allowlist of a well-formed sandbox (4.2), lowercased, each once, in its order.
+pub(crate) fn sandbox_domains(p: &Profile) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let list = p
+        .sandbox
+        .as_ref()
+        .and_then(|s| s.pointer("/network/allowedDomains"))
+        .and_then(serde_json::Value::as_array);
+    for d in list
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+    {
+        let d = d.to_ascii_lowercase();
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// What watane's shell start (host 19.3) would refuse in a Claude profile's sandbox, so the
+/// kernel refuses it before any start and before any profile question (4.1, 4.2, 11): shell
+/// tools without a sandbox; a sandbox other than `{enabled: true, network?: {allowedDomains}}`
+/// (the host writes every other setting itself); more than 64 domains or one that is not a plain
+/// name; `ask: true` (the shell run has no permission prompt tool); a `WebFetch` allow (those
+/// come only from the domain list). A sandbox on a profile with no shell tool is checked too, and
+/// left out of its launch (4.1).
+pub(crate) fn sandbox_problems(p: &Profile) -> Vec<Problem> {
+    let mut o = Vec::new();
+    let shell = is_shell(p);
+    match &p.sandbox {
+        None if shell => o.push(Problem::new(
+            "sandbox",
+            "tools with Bash, WebFetch or WebSearch need a sandbox (4.2)",
+        )),
+        None => {}
+        Some(sandbox) => {
+            let mut bad = |reason: String| o.push(Problem::new("sandbox", reason));
+            match sandbox.as_object() {
+                None => bad("a sandbox is an object (4.2)".into()),
+                Some(obj) => {
+                    if obj.get("enabled") != Some(&serde_json::Value::Bool(true)) {
+                        bad("enabled must be true (4.2)".into());
+                    }
+                    for k in obj
+                        .keys()
+                        .filter(|k| !["enabled", "network"].contains(&k.as_str()))
+                    {
+                        bad(format!(
+                            "{k} is not a sandbox setting a profile may hold: watane sets the rest (4.2)"
+                        ));
+                    }
+                    match obj.get("network") {
+                        None => {}
+                        Some(serde_json::Value::Object(net)) => {
+                            for k in net.keys().filter(|k| *k != "allowedDomains") {
+                                bad(format!(
+                                    "network.{k} is not a setting a profile may hold: only allowedDomains (4.2)"
+                                ));
+                            }
+                            match net.get("allowedDomains") {
+                                Some(serde_json::Value::Array(list)) => {
+                                    if list.len() > 64 {
+                                        bad("at most 64 allowed domains (4.2)".into());
+                                    }
+                                    for d in list {
+                                        match d.as_str() {
+                                            Some(d) if plain_domain(d) => {}
+                                            _ => {
+                                                bad(format!("{d} is not a plain domain name (4.2)"))
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => bad(
+                                    "network.allowedDomains must be a list of domain names (4.2)"
+                                        .into(),
+                                ),
+                            }
+                        }
+                        Some(_) => bad("network must be an object (4.2)".into()),
+                    }
+                }
+            }
+        }
+    }
+    if shell && p.ask == Some(true) {
+        o.push(Problem::new(
+            "ask",
+            "with Bash, WebFetch or WebSearch nobody is asked: the shell grant has no permission prompt (4.2)",
+        ));
+    }
+    if shell {
+        for r in &p.allow {
+            if r == "WebFetch" || r.starts_with("WebFetch(") {
+                o.push(Problem::new(
+                    "allow",
+                    format!("{r}: web fetches are allowed only by the sandbox's domain list (4.2)"),
+                ));
+            }
+        }
+    }
+    o
+}
+
 /// Applies the refuse table; every refusal is returned at once.
 pub fn refuse(
     p: &Profile,
@@ -44,15 +174,8 @@ pub fn refuse(
                     "Claude Code asks expire after 10 minutes (600 seconds) only",
                 );
             }
-            let shell = p
-                .tools
-                .iter()
-                .any(|t| ["Bash", "WebFetch", "WebSearch"].contains(&t.as_str()));
-            if shell && p.sandbox.is_none() {
-                add(
-                    "sandbox",
-                    "tools with Bash, WebFetch or WebSearch need a sandbox (4.2)",
-                );
+            for problem in sandbox_problems(p) {
+                add(&problem.field, &problem.reason);
             }
             if !p.delegates.is_empty() {
                 add("delegates", "refused on claude: delegation is OpenAI only");
