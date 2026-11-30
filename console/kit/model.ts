@@ -22,9 +22,15 @@ export function askArg(input: unknown): string | undefined {
   }
   return undefined;
 }
-/** The card's name for a call (9.4): with an ask, its input's argument; else the call's first path; else the title. */
+/** The card's argument (9.4, 18.3): with an ask, its input's argument; else the call's first path; else a program run's command
+ *  (a Bash call is titled "Bash", not its command: S221 r2 F2.1). */
+export function callArg(call: ToolCall, ask?: Ask): string | undefined {
+  if (ask) return askArg(ask.input);
+  return call.locations[0]?.path ?? (call.kind === "execute" ? askArg(call.rawInput) : undefined);
+}
+/** The card's name for a call (9.4): its argument (callArg), else the title. */
 export function cardName(call: ToolCall, ask?: Ask): string {
-  const path = ask ? askArg(ask.input) : call.locations[0]?.path;
+  const path = callArg(call, ask);
   return path ? `${call.kind.charAt(0).toUpperCase() + call.kind.slice(1)} ${path}` : call.title;
 }
 export type Activity = { kind: "checking"; on?: string } | { kind: "compacting" } | { kind: "consent"; what: string };
