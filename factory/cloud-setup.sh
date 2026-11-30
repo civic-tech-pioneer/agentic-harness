@@ -34,12 +34,14 @@ fi
 
 # Playwright for `npm run test:slow` in console/: not a dependency, so console/test/slow-kit.mjs
 # requires it from the global install through NODE_PATH. Installed globally with its Chromium (as
-# this user, into its cache) and that browser's system libraries (install-deps, through apt).
-playwright_version=1.65.1
+# this user, into its cache) and that browser's system libraries (install-deps, through apt). The
+# version is the one pin console/test/playwright-version holds, which CI's installed-agent job reads too.
+playwright_version=$(cat console/test/playwright-version 2>/dev/null)
+echo "$playwright_version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || playwright_version=
 if command -v npm >/dev/null 2>&1; then
   if [ "$apt_sudo" = none ]; then npm_sudo=; else npm_sudo=$apt_sudo; fi
   groot=$(npm root -g 2>/dev/null)
-  if [ -n "$groot" ] && [ ! -d "$groot/playwright" ]; then
+  if [ -n "$playwright_version" ] && [ -n "$groot" ] && [ ! -d "$groot/playwright" ]; then
     # shellcheck disable=SC2086
     npm install -g --silent "playwright@$playwright_version" >/dev/null 2>&1 ||
       $npm_sudo npm install -g --silent "playwright@$playwright_version" >/dev/null 2>&1
