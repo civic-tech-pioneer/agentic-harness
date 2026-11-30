@@ -1172,6 +1172,32 @@ mod tests {
             .any(|c| matches!(c, crate::HostCall::AccessAsk { stream, .. } if stream == "t2")));
     }
     #[test]
+    fn s221_r1_put_profile_refuses_a_sandbox_without_a_shell_tool_before_consent() {
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("k1".into()),
+                ..FakeHost::default()
+            },
+        );
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        let err = k
+            .manage_put_profile(
+                "page",
+                "p",
+                r#"{"tools":["Read"],"sandbox":{"enabled":true}}"#,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "refused");
+        assert!(format!("{err:?}").contains("sandbox"), "{err:?}");
+        assert!(!k
+            .host
+            .calls
+            .iter()
+            .any(|c| matches!(c, crate::HostCall::AccessAsk { stream, .. } if stream == "t2")));
+    }
+    #[test]
     fn ac2_restart_drops_question_and_lease_before_access_can_resume() {
         let mut k = Kernel::new(
             MemState::new(),
