@@ -85,3 +85,28 @@ it("ac2_a_completed_bash_row_with_no_ask_shows_its_command", async () => {
   if (toggle && toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
   expect(screen.getByText("ls")).toBeInTheDocument();
 });
+
+// S221 r2 F2.1, as the host streams it: the kernel's Bash call has no kind and no location.
+it("ac2_a_bash_row_as_the_kernel_streams_it_shows_its_command", async () => {
+  let started = false;
+  const row = { id: "s1", title: "list the files", profile: "shell", backend: "claude", workspace: "", updated: 1 };
+  const host = fakeWatane({
+    "sessions.profiles": () => ({ ok: [shell] }),
+    "sessions.check": () => ({ ok: [] }),
+    "sessions.list": () => ({ ok: started ? [row] : [] }),
+    "sessions.start": () => { started = true; return { ok: "s1" }; },
+    "sessions.attach": () => ({ ok: "st1" }),
+  });
+  render(<Console served={await served(host.w)} />);
+  await tick();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "list the files" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
+  await waitFor(() => expect(host.calls.some((c) => c.fn === "sessions.attach")).toBe(true));
+  act(() => host.push({ ...items(
+    [1, synced(0)],
+    [2, update({ sessionUpdate: "tool_call", toolCallId: "tu1", title: "Bash", status: "pending", rawInput: { command: "ls", description: "List files" } }, 1)],
+    [3, update({ sessionUpdate: "tool_call_update", toolCallId: "tu1", status: "completed", content: [{ type: "content", content: { type: "text", text: "Cargo.toml\nsrc" } }] }, 2)],
+  ), stream: "st1" }));
+  const card = (await screen.findByText("Done")).closest("section")!;
+  expect(card.querySelector("code.wa-tool-arg")).toHaveTextContent(/^ls$/);
+});
