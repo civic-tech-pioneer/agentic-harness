@@ -49,6 +49,7 @@ jobs:
       - name: Test Stage C host consent journey
         env:
           WATANE_SRC: ${{ github.workspace }}/work/watane
+          WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane-app
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           rustup target add wasm32-wasip2
