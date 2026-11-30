@@ -1009,3 +1009,13 @@ Outcomes: the Stage C host journey (`test:host:c`) runs in a CI job, so `console
 Touches: `console/test/`, `.github/workflows/` (one job or step). Constraints: no product code change unless a check fails on a real defect (then fix it at its cause and say so); no interface or format change. Protects: *polish*. Boundary: none, so no adversary.
 
   Merged 2026-11-30 07:45 UTC by Deputy Scissors (PR #203, rebase 8a85c928). Digest: the installed-agent CI job now runs Stage C on the real watane host (9 checks, S142's exact consent subject included), and S204's polish is done. Builder codex (GPT-6 Sol), reviewer claude; r1 1/3 (F1.ci took four pushes), r2 0/2 approve; adversary HELD, user-sim ACCEPTED. Polish #204. In flight ~2 h.
+
+### S212: agentic-harness upkeep, S207's polish (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Scissors. Builder claude by rule 3 (last two handed out: watane S211 codex, watane S209 codex). Reviewer codex (GPT-6 Sol). Exempt from size (upkeep). No other agentic-harness slice in flight. spec-check not run: a test and a pin, from a review. Gate scan: no human gate.
+
+Issues: #204 (P2.1 one Playwright pin for CI and the cloud setup; P2.2 the S144 separator check also reads `display` and `visibility`). Outcomes: CI and `factory/cloud-setup.sh` take Playwright from one place; the separator test fails on a `::before` hidden by `visibility: hidden` or `display: none`; installed-agent and gate green; the PR body lists `Fixes #204`.
+
+Touches: `.github/workflows/installed-agent.yml`, `factory/cloud-setup.sh`, `console/test/`. Constraints: no change to `console/src`, `ui/` or `kernel/`; the workflow keeps `contents: read`, `persist-credentials: false` and exact pins. Protects: *polish*. Boundary: the console's test only, so the adversary runs only if the foreman's rule says so.
+
+  Merged 2026-11-30 10:22 UTC by Deputy Scissors (PR #206, rebase). Digest: CI and the cloud setup take Playwright from one pin, the setup installs it on a version mismatch, and the S144 separator check fails on a hidden ::before. Builder claude, reviewer codex (GPT-6 Sol); r1 1/0, r2 0/1 approve; adversary HELD (r1), user-sim ACCEPTED. Polish as an issue. In flight ~1.6 h.
