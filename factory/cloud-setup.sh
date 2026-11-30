@@ -2,8 +2,8 @@
 # factory/cloud-setup.sh: the project's own SessionStart hook (.claude/settings.json), beside the
 # factory's .claude/factory/cloud-setup.sh (sync.sh writes that one, so this project's tools live here).
 # Readies an Anthropic cloud container for the console's browser and host tests. Does nothing on the
-# Mac. Runs at every session start: each step skips itself when its tool is present, prints nothing,
-# and the hook always exits 0.
+# Mac. Runs at every session start: each step skips itself when its tool is present (Playwright: at
+# the pinned version), prints nothing, and the hook always exits 0.
 [ "${CLAUDE_CODE_REMOTE:-}" = true ] || exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 
@@ -41,14 +41,17 @@ echo "$playwright_version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || playwright_ve
 if command -v npm >/dev/null 2>&1; then
   if [ "$apt_sudo" = none ]; then npm_sudo=; else npm_sudo=$apt_sudo; fi
   groot=$(npm root -g 2>/dev/null)
-  if [ -n "$playwright_version" ] && [ -n "$groot" ] && [ ! -d "$groot/playwright" ]; then
+  # The global one's version, empty when there is none: another version than the pin is replaced.
+  installed=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$groot/playwright/package.json" 2>/dev/null | head -n 1)
+  if [ -n "$playwright_version" ] && [ -n "$groot" ] && [ "$installed" != "$playwright_version" ]; then
     # shellcheck disable=SC2086
     npm install -g --silent "playwright@$playwright_version" >/dev/null 2>&1 ||
       $npm_sudo npm install -g --silent "playwright@$playwright_version" >/dev/null 2>&1
+    fresh=1 # a new version may need another Chromium build than the one in the cache
   fi
   if [ -n "$groot" ] && [ -f "$groot/playwright/cli.js" ]; then
     browsers="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
-    if ! ls -d "$browsers"/chromium-* >/dev/null 2>&1; then
+    if [ -n "${fresh:-}" ] || ! ls -d "$browsers"/chromium-* >/dev/null 2>&1; then
       node "$groot/playwright/cli.js" install chromium >/dev/null 2>&1
       if [ "$apt_sudo" != none ]; then
         # shellcheck disable=SC2086
