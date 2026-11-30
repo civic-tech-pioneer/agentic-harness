@@ -355,7 +355,11 @@ mod tests {
         ] {
             let mut h = Rec::default();
             start_with(&mut h, launch, "[]").unwrap();
-            assert_eq!(h.calls, [format!("start {launch}"), "hand-off S".into()], "{launch}");
+            assert_eq!(
+                h.calls,
+                [format!("start {launch}"), "hand-off S".into()],
+                "{launch}"
+            );
         }
     }
 
@@ -366,7 +370,10 @@ mod tests {
             start: Some(StartError::Full),
             ..Rec::default()
         };
-        assert!(matches!(start_with(&mut h, shell, INPUT), Err(StartError::Full)));
+        assert!(matches!(
+            start_with(&mut h, shell, INPUT),
+            Err(StartError::Full)
+        ));
         assert_eq!(h.calls, [format!("shell-start {shell}")]);
         let mut h = Rec {
             say: Some(SessionError::NotYours),
@@ -374,13 +381,20 @@ mod tests {
         };
         match start_with(&mut h, shell, "hi") {
             Err(StartError::BadLaunch(b)) => {
-                assert_eq!((b.field.as_str(), b.reason.as_str()), ("input", "not-yours"))
+                assert_eq!(
+                    (b.field.as_str(), b.reason.as_str()),
+                    ("input", "not-yours")
+                )
             }
             _ => panic!("expected bad-launch"),
         }
         assert_eq!(
             h.calls,
-            [format!("shell-start {shell}"), "say S hi".into(), "cancel S".into()]
+            [
+                format!("shell-start {shell}"),
+                "say S hi".into(),
+                "cancel S".into()
+            ]
         );
         let mut h = Rec {
             hand_off: Some(StreamError::Full),
@@ -392,7 +406,11 @@ mod tests {
         ));
         assert_eq!(
             h.calls,
-            [format!("shell-start {shell}"), "hand-off S".into(), "cancel S".into()]
+            [
+                format!("shell-start {shell}"),
+                "hand-off S".into(),
+                "cancel S".into()
+            ]
         );
     }
 
