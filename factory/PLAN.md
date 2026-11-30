@@ -31,6 +31,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S207: agentic-harness upkeep, S204's polish (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Paper. Builder codex by rule 3 (last two handed out: watane S206 codex, watane S205 claude). Reviewer claude. Exempt from size (upkeep). No other agentic-harness slice in flight. spec-check not run: no rule changes. Gate scan: no human gate for this slice; the main line's gates are under Waiting on the human.
+
+Issues: #201 (S204 r1 P1.1 to P1.3).
+
+Outcomes: the Stage C host journey (`test:host:c`) runs in a CI job, so `console/test/host/stage_c.mjs:269`'s `{ exact: true }` check is run there; the S144 consent-shape test asserts that the subject wraps at 390 px; a test asserts that sighted users still see the status separator (its `::before` content holds the dot); the PR body says `Fixes #201`; CI green.
+
+Touches: `console/test/`, `.github/workflows/` (one job or step). Constraints: no product code change unless a check fails on a real defect (then fix it at its cause and say so); no interface or format change. Protects: *polish*. Boundary: none, so no adversary.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
