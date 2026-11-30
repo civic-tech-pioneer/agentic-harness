@@ -22,11 +22,11 @@ export function askArg(input: unknown): string | undefined {
   }
   return undefined;
 }
-/** The card's argument (9.4, 18.3): with an ask, its input's argument; else the call's first path; else a program run's command
- *  (a Bash call is titled "Bash", not its command: S221 r2 F2.1). */
+/** The card's argument (9.4, 18.3): with an ask, its input's argument; else the call's first path; else its rawInput's argument
+ *  (Claude Code titles a Bash call "Bash" and the kernel gives it no kind, so its command comes from rawInput: S221 r2 F2.1). */
 export function callArg(call: ToolCall, ask?: Ask): string | undefined {
   if (ask) return askArg(ask.input);
-  return call.locations[0]?.path ?? (call.kind === "execute" ? askArg(call.rawInput) : undefined);
+  return call.locations[0]?.path ?? askArg(call.rawInput);
 }
 /** The card's name for a call (9.4): its argument (callArg), else the title. */
 export function cardName(call: ToolCall, ask?: Ask): string {
