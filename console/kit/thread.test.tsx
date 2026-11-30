@@ -261,7 +261,7 @@ describe("StatusLine", () => {
     const r = render(<StatusLine view={view} now={T + 12_000} stopping={!!o.stopping} actions={actions} onNeedsYou={onNeedsYou} />);
     return { actions, onNeedsYou, ...r };
   };
-  const word = () => screen.getByRole("status").textContent;
+  const word = () => document.querySelector(".wa-status-word")?.textContent;
   const shape = () => document.querySelector("[data-shape]")!.getAttribute("data-shape");
   /** An act with no kernel call yet: a disabled, described button that sends nothing to the agent. */
   const noKernel = (s: { actions: Actions }, label: string) => {
@@ -317,7 +317,8 @@ describe("StatusLine", () => {
   it("s140_p1_7_a_control_character_in_the_folder_is_shown_not_collapsed", () => {
     status({ state: "running", since: T, activity: { kind: "consent", what: "workspace:local/claude-code:/home/alice/a\nb\tc" } });
     expect(word()).toBe("Waiting for your answer in watane");
-    expect(document.querySelector(".wa-status-subject")).toHaveTextContent("/home/alice/a\u240ab\u2409c");
+    expect(document.querySelector(".wa-status-subject")?.textContent).toBe(" asking you whether this session may use /home/alice/a\u240ab\u2409c");
+    expect(screen.getByRole("status").textContent).toBe("Waiting for your answer in watane asking you whether this session may use /home/alice/a\u240ab\u2409c");
     cleanup();
     status({ state: "idle", stop: { kind: "failed", error: "provider-ended", cause: "consent-refused(workspace:/home/alice/a\nb)" } });
     expect(word()).toContain("Workspace access was refused for /home/alice/a\u240ab");

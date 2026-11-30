@@ -86,7 +86,7 @@ function spec(view: SessionView, now: number, answered: number, actions: Actions
       if (a?.kind === "consent") {
         const folder = workspaceFolder(a.what);
         const word = "Waiting for your answer in watane";
-        return { word, subject: folder ? ` · asking you whether this session may use ${folder}` : undefined, shape: "diamond", esc: true, act: { label: "Open the question" } };
+        return { word, subject: folder ? ` asking you whether this session may use ${folder}` : undefined, shape: "diamond", esc: true, act: { label: "Open the question" } };
       }
       return { word: runningWord(view.rows), shape: "dot", clock: clk, esc: true };
     }
@@ -121,8 +121,7 @@ export function StatusLine(props: { view: SessionView; now: number; stopping: bo
     <div className="wa-status" data-state={view.turn?.state ?? "none"}>
       <span className="wa-status-label">
         <span className="wa-shape" data-shape={s.shape} role="img" aria-label={NAMES[s.shape]} />
-        <span role="status" className="wa-status-word">{s.word}</span>
-        {s.subject ? <span className="wa-status-subject">{s.subject}</span> : null}
+        <span role="status" className="wa-status-live"><span className="wa-status-word">{s.word}</span>{s.subject ? <span className="wa-status-subject">{s.subject}</span> : null}</span>
       </span>
       {s.clock ? <span className="wa-status-clock" aria-hidden="true">· {s.clock}</span> : null}
       {s.act ? (

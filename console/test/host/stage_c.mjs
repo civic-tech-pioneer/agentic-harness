@@ -266,7 +266,7 @@ async function main() {
         const asked = home.asked.length;
         await startInPage(page, stoppedDir, "stop this launch");
         const question = await until(() => home.asked[asked], 20_000, "the folder question");
-        await page.getByText(` · asking you whether this session may use ${realpathSync(stoppedDir)}`, { exact: true }).waitFor({ timeout: 15_000 });
+        await page.locator(".wa-status-subject").getByText(`asking you whether this session may use ${realpathSync(stoppedDir)}`, { exact: false }).waitFor({ timeout: 15_000 });
         const session = await sessionOf(url, "stop this launch");
         await page.getByRole("button", { name: "Stop", exact: true }).click();
         await until(() => home.dropped.includes(question.i), 10_000, "the host to drop the folder question");
