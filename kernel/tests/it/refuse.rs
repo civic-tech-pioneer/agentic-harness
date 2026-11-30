@@ -175,7 +175,7 @@ fn s221_ac1_shell_profile_refusals_mirror_the_host() {
             "m",
             None
         ),
-        ["sandbox"]
+        ["sandbox", "sandbox"]
     );
 }
 
@@ -212,4 +212,21 @@ fn s221_r1_sandbox_without_a_shell_tool_is_refused() {
             "{doc}"
         );
     }
+}
+
+/// S221 r1 F1.1 (4.1): an overlay whose `tools-` takes every shell tool away drops the sandbox,
+/// so the launch is the file grant's and `check` refuses nothing; one shell tool left keeps it.
+#[test]
+fn s221_r1_overlay_taking_the_shell_tools_drops_the_sandbox() {
+    let profile =
+        json!({"tools": ["Read", "Bash", "WebSearch"], "sandbox": {"enabled": true}}).to_string();
+    let all = json!({"tools-": ["Bash", "WebSearch"]}).to_string();
+    assert!(agent_kernel::check(&profile, &all, Backend::Claude, "m", None).is_empty());
+    let (p, _) = parse(&profile);
+    let (o, _) = agent_kernel::parse_overlay(&all);
+    assert!(agent_kernel::apply_overlay(&p, &o).0.sandbox.is_none());
+    let one = json!({"tools-": ["Bash"]}).to_string();
+    let (o, _) = agent_kernel::parse_overlay(&one);
+    assert!(agent_kernel::apply_overlay(&p, &o).0.sandbox.is_some());
+    assert!(agent_kernel::check(&profile, &one, Backend::Claude, "m", None).is_empty());
 }

@@ -203,7 +203,8 @@ fn ac6_good_profile_round_trips_and_passes() {
     });
     let (p, ps) = parse(&doc.to_string());
     assert!(ps.is_empty(), "{ps:?}");
-    // S134-3: Claude refuses the stage F fields (11), and only those.
+    // S134-3: Claude refuses the stage F fields (11), and only those, and (S221 r1) the sandbox
+    // of a profile without a shell tool (4.1).
     let f: Vec<String> = refuse(&p, Backend::Claude, "claude-opus-5-5", None)
         .into_iter()
         .map(|r| r.field)
@@ -211,6 +212,7 @@ fn ac6_good_profile_round_trips_and_passes() {
     assert_eq!(
         f,
         [
+            "sandbox",
             "delegates",
             "subagent-limits",
             "max-tool-errors",

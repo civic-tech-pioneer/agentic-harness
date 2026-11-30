@@ -73,8 +73,8 @@ pub(crate) fn sandbox_domains(p: &Profile) -> Vec<String> {
 /// tools without a sandbox; a sandbox other than `{enabled: true, network?: {allowedDomains}}`
 /// (the host writes every other setting itself); more than 64 domains or one that is not a plain
 /// name; `ask: true` (the shell run has no permission prompt tool); a `WebFetch` allow (those
-/// come only from the domain list). A sandbox on a profile with no shell tool is checked too, and
-/// left out of its launch (4.1).
+/// come only from the domain list); a sandbox without a shell tool (the sandbox is the shell
+/// grant's, 4.1: an overlay whose `tools-` takes every shell tool away drops it instead).
 pub(crate) fn sandbox_problems(p: &Profile) -> Vec<Problem> {
     let mut o = Vec::new();
     let shell = is_shell(p);
@@ -86,6 +86,12 @@ pub(crate) fn sandbox_problems(p: &Profile) -> Vec<Problem> {
         None => {}
         Some(sandbox) => {
             let mut bad = |reason: String| o.push(Problem::new("sandbox", reason));
+            if !shell {
+                bad(
+                    "a sandbox is the shell grant's: tools need Bash, WebFetch or WebSearch (4.1)"
+                        .into(),
+                );
+            }
             match sandbox.as_object() {
                 None => bad("a sandbox is an object (4.2)".into()),
                 Some(obj) => {

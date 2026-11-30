@@ -146,6 +146,11 @@ pub fn apply_overlay(p: &Profile, o: &Overlay) -> (Profile, Vec<Problem>) {
         }
     }
     c.tools.retain(|t| !o.tools_minus.contains(t));
+    // The sandbox is the shell grant's (4.1): a launch whose shell tools the overlay took away
+    // is a `claude-code.start` launch, which holds none.
+    if crate::refuse::is_shell(p) && !crate::refuse::is_shell(&c) {
+        c.sandbox = None;
+    }
     for s in &mut c.subagents {
         s.tools.retain(|t| !o.tools_minus.contains(t));
     }
