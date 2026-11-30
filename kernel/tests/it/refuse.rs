@@ -197,3 +197,19 @@ fn s221_ac1_launch_keeps_the_sandbox_only_with_a_shell_tool() {
     .unwrap();
     assert!(doc.get("sandbox").is_none(), "{doc}");
 }
+
+/// S221 r1 F1.1 (4.1, 11): a sandbox belongs to the shell grant; a profile that holds one without
+/// a shell tool is refused, field `sandbox`, before any start.
+#[test]
+fn s221_r1_sandbox_without_a_shell_tool_is_refused() {
+    for doc in [
+        json!({"tools": ["Read"], "sandbox": {"enabled": true}}),
+        json!({"sandbox": {"enabled": true, "network": {"allowedDomains": ["example.com"]}}}),
+    ] {
+        assert_eq!(
+            names(doc.clone(), Backend::Claude, "m", None),
+            ["sandbox"],
+            "{doc}"
+        );
+    }
+}
