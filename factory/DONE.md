@@ -997,3 +997,15 @@ Outcomes: the live region's accessible name holds no "·" while the word and the
 Touches: `console/` (kit styles, tests, generated assets). Constraints: no interface or format change; no change to what a consent grants or when it is asked. Protects: *polish*. Boundary: the foreman decides on the adversary against TECHNICAL 14's file list.
 
   Merged 2026-11-30 ~02:37 UTC by Deputy Paper (PR #200, rebase a2f54009). Digest: the folder consent status no longer speaks its decorative dot; the 390 px text flow and the exact Stage C folder match have regression checks. Builder codex, reviewer claude; r1 0/3 approve, adversary HELD, user-sim ACCEPTED; ~45 min in flight. R1.1 accepted (CSS alt text is engine-dependent; line under TECHNICAL 18.5 via #201). Polish #201.
+
+### S207: agentic-harness upkeep, S204's polish (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Paper. Builder codex by rule 3 (last two handed out: watane S206 codex, watane S205 claude). Reviewer claude. Exempt from size (upkeep). No other agentic-harness slice in flight. spec-check not run: no rule changes. Gate scan: no human gate for this slice; the main line's gates are under Waiting on the human.
+
+Issues: #201 (S204 r1 P1.1 to P1.3).
+
+Outcomes: the Stage C host journey (`test:host:c`) runs in a CI job, so `console/test/host/stage_c.mjs:269`'s `{ exact: true }` check is run there; the S144 consent-shape test asserts that the subject wraps at 390 px; a test asserts that sighted users still see the status separator (its `::before` content holds the dot); the PR body says `Fixes #201`; CI green.
+
+Touches: `console/test/`, `.github/workflows/` (one job or step). Constraints: no product code change unless a check fails on a real defect (then fix it at its cause and say so); no interface or format change. Protects: *polish*. Boundary: none, so no adversary.
+
+  Merged 2026-11-30 07:45 UTC by Deputy Scissors (PR #203, rebase 8a85c928). Digest: the installed-agent CI job now runs Stage C on the real watane host (9 checks, S142's exact consent subject included), and S204's polish is done. Builder codex (GPT-6 Sol), reviewer claude; r1 1/3 (F1.ci took four pushes), r2 0/2 approve; adversary HELD, user-sim ACCEPTED. Polish #204. In flight ~2 h.
