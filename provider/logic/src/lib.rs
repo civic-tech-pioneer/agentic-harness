@@ -4,7 +4,7 @@ wit_bindgen::generate!({ path: "../wit", world: "claude-code", generate_all });
 use exports::mods::claude_code::sessions::{Guest, Started};
 use watane::host::claude_types::{Decision, SessionError, StartError};
 use watane::host::streams::{self, StreamError};
-use watane::host::{caller, claude_code, claude_session};
+use watane::host::{caller, claude_code, claude_code_shell, claude_session};
 
 /// The single kernel identity for this build (TECHNICAL 2.2). The release
 /// builder pins the publishing channel before compiling the provider.
@@ -21,9 +21,29 @@ fn is_kernel(identity: &str) -> bool {
 /// The host calls `start` makes, in the order it makes them.
 trait Host {
     fn start(&mut self, launch: &str) -> Result<String, StartError>;
+    fn shell_start(&mut self, launch: &str) -> Result<String, StartError>;
     fn say(&mut self, s: &str, text: &str) -> Result<(), SessionError>;
     fn hand_off(&mut self, s: &str) -> Result<(), StreamError>;
     fn cancel(&mut self, s: &str);
+}
+
+/// The tools that only the `claude-code-shell` grant holds (TECHNICAL 4.2).
+const SHELL_TOOLS: [&str; 3] = ["Bash", "WebFetch", "WebSearch"];
+
+/// Whether a launch goes to `claude-code-shell.start` (TECHNICAL 10 "Unchecked"): its `tools` list
+/// holds a tool of the shell grant. Any other launch, a malformed one included, goes to
+/// `claude-code.start`, and the host judges it.
+fn wants_shell(launch: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(launch)
+        .ok()
+        .as_ref()
+        .and_then(|doc| doc.get("tools"))
+        .and_then(|tools| tools.as_array())
+        .is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|t| t.as_str().is_some_and(|t| SHELL_TOOLS.contains(&t)))
+        })
 }
 
 /// The text of an input, as the kernel reads it: the `text` of the ACP text blocks of a JSON
@@ -72,7 +92,11 @@ fn bad_launch(field: &str, reason: &str) -> StartError {
 
 /// `start` after the owner check (10 "Unchecked").
 fn start_with<H: Host>(h: &mut H, launch: &str, input: &str) -> Result<Started, StartError> {
-    let s = h.start(launch)?;
+    let s = if wants_shell(launch) {
+        h.shell_start(launch)?
+    } else {
+        h.start(launch)?
+    };
     let said = match input_text(input) {
         Some(text) => h.say(&s, &text),
         None => Ok(()),
@@ -96,6 +120,9 @@ struct Real;
 impl Host for Real {
     fn start(&mut self, launch: &str) -> Result<String, StartError> {
         claude_code::start(launch)
+    }
+    fn shell_start(&mut self, launch: &str) -> Result<String, StartError> {
+        claude_code_shell::start(launch)
     }
     fn say(&mut self, s: &str, text: &str) -> Result<(), SessionError> {
         claude_session::say(s, text)
@@ -197,6 +224,13 @@ mod tests {
                 None => Ok("S".into()),
             }
         }
+        fn shell_start(&mut self, launch: &str) -> Result<String, StartError> {
+            self.calls.push(format!("shell-start {launch}"));
+            match self.start.take() {
+                Some(e) => Err(e),
+                None => Ok("S".into()),
+            }
+        }
         fn say(&mut self, s: &str, text: &str) -> Result<(), SessionError> {
             self.calls.push(format!("say {s} {text}"));
             self.say.take().map_or(Ok(()), Err)
@@ -287,6 +321,79 @@ mod tests {
             _ => panic!("expected bad-launch"),
         }
         assert_eq!(h.calls, ["start L", "hand-off S", "cancel S"]);
+    }
+
+    #[test]
+    fn s221_ac2_a_shell_tool_routes_to_the_shell_start() {
+        for tool in SHELL_TOOLS {
+            let launch = format!(r#"{{"version":1,"tools":["Read","{tool}"]}}"#);
+            let mut h = Rec::default();
+            start_with(&mut h, &launch, "hi").unwrap();
+            assert_eq!(
+                h.calls,
+                [
+                    format!("shell-start {launch}"),
+                    "say S hi".into(),
+                    "hand-off S".into()
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn s221_ac2_any_other_launch_routes_to_the_file_start() {
+        for launch in [
+            r#"{"version":1,"tools":["Read","Write","Edit","Glob","Grep"]}"#,
+            r#"{"version":1,"tools":[]}"#,
+            r#"{"version":1}"#,
+            r#"{"version":1,"tools":"Bash"}"#,
+            r#"{"version":1,"tools":[{"name":"Bash"}]}"#,
+            r#"{"version":1,"tools":["bash","Bash(ls)"]}"#,
+            r#"{"version":1,"sandbox":{"enabled":true}}"#,
+            "not json Bash",
+            "",
+        ] {
+            let mut h = Rec::default();
+            start_with(&mut h, launch, "[]").unwrap();
+            assert_eq!(h.calls, [format!("start {launch}"), "hand-off S".into()], "{launch}");
+        }
+    }
+
+    #[test]
+    fn s221_ac3_shell_route_keeps_errors_and_cancels() {
+        let shell = r#"{"tools":["Bash"]}"#;
+        let mut h = Rec {
+            start: Some(StartError::Full),
+            ..Rec::default()
+        };
+        assert!(matches!(start_with(&mut h, shell, INPUT), Err(StartError::Full)));
+        assert_eq!(h.calls, [format!("shell-start {shell}")]);
+        let mut h = Rec {
+            say: Some(SessionError::NotYours),
+            ..Rec::default()
+        };
+        match start_with(&mut h, shell, "hi") {
+            Err(StartError::BadLaunch(b)) => {
+                assert_eq!((b.field.as_str(), b.reason.as_str()), ("input", "not-yours"))
+            }
+            _ => panic!("expected bad-launch"),
+        }
+        assert_eq!(
+            h.calls,
+            [format!("shell-start {shell}"), "say S hi".into(), "cancel S".into()]
+        );
+        let mut h = Rec {
+            hand_off: Some(StreamError::Full),
+            ..Rec::default()
+        };
+        assert!(matches!(
+            start_with(&mut h, shell, "[]"),
+            Err(StartError::BadLaunch(_))
+        ));
+        assert_eq!(
+            h.calls,
+            [format!("shell-start {shell}"), "hand-off S".into(), "cancel S".into()]
+        );
     }
 
     #[test]

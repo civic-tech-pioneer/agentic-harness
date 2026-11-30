@@ -18,6 +18,7 @@ world claude-code {
   import watane:host/caller@0.1.0;
   import watane:host/streams@0.1.0;
   import watane:host/claude-code@0.1.0;
+  import watane:host/claude-code-shell@0.1.0;
   import watane:host/claude-session@0.1.0;
   export sessions;
   // The host makes a mod the consumer of a stream only when the mod exports `stream-sink`
