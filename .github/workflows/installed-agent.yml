@@ -39,6 +39,13 @@ jobs:
         run: |
           rustup target add wasm32-wasip2
           xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
+      - name: Test Stage C host consent journey
+        env:
+          WATANE_SRC: ${{ github.workspace }}/work/watane
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          rustup target add wasm32-wasip2
+          xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
       - name: Test timer origin on the Harness and production scheduler
         env:
           WATANE_SRC: ${{ github.workspace }}/work/watane
