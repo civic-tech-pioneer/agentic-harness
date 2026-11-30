@@ -259,6 +259,7 @@ try {
   ], JSON.stringify(sections));
   assert.deepEqual(section("Claude Code, unchecked").grants, [
     "Can start Claude Code with your Claude account, to read and change files in folders you choose. Not checked by watane.",
+    "Can start Claude Code with your Claude account and let it run programs and use the web, inside Claude's sandbox. Not checked by watane.",
   ], JSON.stringify(sections));
   await approve(alice);
   await until("both installed launcher tiles", () => alice.eval(main, "!!document.querySelector('[data-tile=agent]') && !!document.querySelector('[data-tile=claude-code]')"));
