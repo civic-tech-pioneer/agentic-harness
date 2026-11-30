@@ -110,3 +110,90 @@ fn s148_ac2_single_file_skills_are_accepted_by_both_backends() {
     assert!(names(doc.clone(), Backend::Openai, "gpt-x", None).is_empty());
     assert!(names(doc, Backend::Claude, "m", None).is_empty());
 }
+
+/// S221 (4.1, 4.2, 11): what watane's shell start refuses, the kernel refuses first, by field.
+#[test]
+fn s221_ac1_shell_profile_refusals_mirror_the_host() {
+    let shell = |extra: serde_json::Value| {
+        let mut doc = json!({"tools": ["Read", "Bash", "WebFetch", "WebSearch"],
+            "sandbox": {"enabled": true, "network": {"allowedDomains": ["example.com", "Docs.RS"]}}});
+        for (k, v) in extra.as_object().unwrap() {
+            doc[k] = v.clone();
+        }
+        names(doc, Backend::Claude, "m", None)
+    };
+    assert!(shell(json!({})).is_empty());
+    assert!(shell(json!({"sandbox": {"enabled": true}})).is_empty());
+    assert!(
+        shell(json!({"sandbox": {"enabled": true, "network": {"allowedDomains": []}}})).is_empty()
+    );
+    for bad in [
+        json!({"enabled": false}),
+        json!({}),
+        json!({"enabled": true, "allowUnsandboxedCommands": true}),
+        json!({"enabled": true, "excludedCommands": ["git"]}),
+        json!({"enabled": true, "failIfUnavailable": false}),
+        json!({"enabled": true, "network": {"allowedDomains": ["a.com"], "allowUnixSockets": ["/x"]}}),
+        json!({"enabled": true, "network": {"allowLocalBinding": true}}),
+        json!({"enabled": true, "network": ["a.com"]}),
+        json!({"enabled": true, "network": {"allowedDomains": "a.com"}}),
+        json!({"enabled": true, "network": {"allowedDomains": ["*.a.com"]}}),
+        json!({"enabled": true, "network": {"allowedDomains": ["10.0.0.1"]}}),
+        json!({"enabled": true, "network": {"allowedDomains": ["a.com:443"]}}),
+        json!({"enabled": true, "network": {"allowedDomains": ["https://a.com"]}}),
+        json!({"enabled": true, "network": {"allowedDomains": [7]}}),
+        json!({"enabled": true, "network": {"allowedDomains": (0..65).map(|n| format!("d{n}.com")).collect::<Vec<_>>()}}),
+    ] {
+        assert!(
+            shell(json!({"sandbox": bad.clone()}))
+                .iter()
+                .all(|f| f == "sandbox")
+                && !shell(json!({"sandbox": bad.clone()})).is_empty(),
+            "{bad}"
+        );
+    }
+    assert_eq!(shell(json!({"ask": true})), ["ask"]);
+    assert!(shell(json!({"ask": false})).is_empty());
+    assert_eq!(
+        shell(json!({"allow": ["WebFetch(domain:evil.com)"]})),
+        ["allow"]
+    );
+    assert_eq!(shell(json!({"allow": ["WebFetch"]})), ["allow"]);
+    assert!(shell(json!({"allow": ["Bash(git status)", "WebSearch"]})).is_empty());
+    // Without a shell tool the file grant's rules stand: `ask` and a sandbox's absence are fine.
+    assert!(names(
+        json!({"tools": ["Read"], "ask": true}),
+        Backend::Claude,
+        "m",
+        None
+    )
+    .is_empty());
+    assert_eq!(
+        names(
+            json!({"tools": ["Read"], "sandbox": {"enabled": true, "x": 1}}),
+            Backend::Claude,
+            "m",
+            None
+        ),
+        ["sandbox"]
+    );
+}
+
+/// S221 (4.1): the launch carries the sandbox only to the shell grant; an overlay that takes
+/// every shell tool away leaves a launch `claude-code.start` takes.
+#[test]
+fn s221_ac1_launch_keeps_the_sandbox_only_with_a_shell_tool() {
+    let sandbox = json!({"enabled": true, "network": {"allowedDomains": ["example.com"]}});
+    let (p, _) = parse(&json!({"tools": ["Read", "Bash"], "sandbox": sandbox}).to_string());
+    let doc: serde_json::Value = serde_json::from_str(&agent_kernel::launch::launch(
+        "dev", &p, true, "scratch", None,
+    ))
+    .unwrap();
+    assert_eq!(doc["sandbox"], sandbox);
+    let (p, _) = parse(&json!({"tools": ["Read"], "sandbox": sandbox}).to_string());
+    let doc: serde_json::Value = serde_json::from_str(&agent_kernel::launch::launch(
+        "dev", &p, true, "scratch", None,
+    ))
+    .unwrap();
+    assert!(doc.get("sandbox").is_none(), "{doc}");
+}

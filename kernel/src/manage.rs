@@ -345,59 +345,32 @@ pub(crate) fn reach(text: &str, client: Option<&str>) -> Result<String, KernelEr
         }) {
             lines.push("Can read and change files in the folders you choose".into());
         }
-        let shell = p
-            .tools
-            .iter()
-            .any(|t| ["Bash", "WebFetch", "WebSearch"].contains(&t.as_str()));
-        if shell {
+        if let Some(first) = crate::refuse::sandbox_problems(&p).first() {
+            return Err(refusal(
+                "profile",
+                &format!("{}: {}", first.field, first.reason),
+            ));
+        }
+        if crate::refuse::is_shell(&p) {
             lines.push("Can run programs and use the web, inside Claude's sandbox".into());
-            let sandbox = p
-                .sandbox
-                .as_ref()
-                .and_then(Value::as_object)
-                .ok_or_else(|| refusal("profile", "shell tools need an enabled sandbox"))?;
-            if sandbox.get("enabled").and_then(Value::as_bool) != Some(true)
-                || sandbox
-                    .keys()
-                    .any(|k| !["enabled", "network"].contains(&k.as_str()))
-            {
-                return Err(refusal("profile", "shell tools need an enabled sandbox"));
-            }
-            if sandbox
-                .get("network")
-                .and_then(Value::as_object)
-                .is_some_and(|o| o.keys().any(|k| k != "allowedDomains"))
-            {
-                return Err(refusal("profile", "invalid network allowlist"));
-            }
-            let domains = p
-                .sandbox
-                .as_ref()
-                .and_then(|v| v.pointer("/network/allowedDomains"));
-            let domains: Vec<String> = match domains {
-                None => Vec::new(),
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| refusal("profile", "invalid network allowlist"))?,
-                _ => return Err(refusal("profile", "invalid network allowlist")),
-            };
-            if domains.iter().any(|d| {
-                d.is_empty()
-                    || d.len() > 253
-                    || !d
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-            }) {
-                return Err(refusal("profile", "invalid network allowlist"));
-            }
-            if domains.is_empty() {
-                lines.push("Programs have no network".into());
+            let mut domains: Vec<String> = crate::refuse::sandbox_domains(&p)
+                .iter()
+                .map(|d| shown(d))
+                .collect();
+            domains.sort();
+            lines.push(if domains.is_empty() {
+                "Programs and web fetches have no network".into()
             } else {
-                let mut domains: Vec<String> = domains.iter().map(|d| shown(d)).collect();
-                domains.sort();
-                lines.push(format!("Programs may reach: {}", domains.join(", ")));
+                format!(
+                    "Programs and web fetches may reach only: {}",
+                    domains.join(", ")
+                )
+            });
+            if p.tools.iter().any(|t| t == "WebSearch") {
+                lines.push(
+                    "Web search runs on Anthropic's servers and reaches nothing from this computer"
+                        .into(),
+                );
             }
         }
         if p.tools.is_empty() {
@@ -1224,7 +1197,7 @@ mod tests {
         let safe = r#"{"backend":"claude","tools":["Bash"],"sandbox":{"enabled":true,"network":{"allowedDomains":["example.com"]}}}"#;
         assert!(reach(safe, Some("local/c"))
             .unwrap()
-            .contains("Programs may reach: example.com"));
+            .contains("Programs and web fetches may reach only: example.com"));
         let unsafe_text =
             r#"{"tools":["Bash"],"sandbox":{"enabled":true,"allowUnsandboxedCommands":true}}"#;
         assert_eq!(reach(unsafe_text, None).unwrap_err().code(), "refused");
@@ -2262,21 +2235,51 @@ mod tests {
                 None,
             )
         };
-        assert!(shell("").unwrap().contains("Programs have no network"));
-        let ok = shell(r#","network":{"allowedDomains":["b-1.example.com","a.io"]}"#).unwrap();
+        assert!(shell("")
+            .unwrap()
+            .contains("Programs and web fetches have no network"));
+        let ok =
+            shell(r#","network":{"allowedDomains":["b-1.example.com","A.io","a.io"]}"#).unwrap();
         assert!(
-            ok.contains("Programs may reach: a.io, b-1.example.com"),
+            ok.contains("Programs and web fetches may reach only: a.io, b-1.example.com\n"),
             "{ok}"
         );
-        let long = |n: usize| format!(r#","network":{{"allowedDomains":["{}"]}}"#, "a".repeat(n));
-        assert!(shell(&long(253)).is_ok());
-        for bad in [long(254), r#","network":{"allowedDomains":[""]}"#.into()] {
-            refused_with(shell(&bad), "profile", "invalid network allowlist");
+        assert!(!ok.contains("Web search"), "{ok}");
+        // S221: the host's rule (19.3): labels of 1 to 63 bytes, names of at most 253.
+        let name = |n: usize| {
+            let mut name = ["a".repeat(63).as_str(); 5].join(".");
+            name.truncate(n);
+            name
+        };
+        let domains = |d: &str| format!(r#","network":{{"allowedDomains":["{d}"]}}"#);
+        assert!(shell(&domains(&name(253))).is_ok());
+        for bad in [
+            name(254),
+            "a".repeat(64),
+            String::new(),
+            "a_b".into(),
+            "127.0.0.1".into(),
+            "*.example.com".into(),
+            ".example.com".into(),
+            "example.com.".into(),
+            "-a.example.com".into(),
+        ] {
+            refused_with(
+                shell(&domains(&bad)),
+                "profile",
+                &format!("sandbox: {bad:?} is not a plain domain name (4.2)"),
+            );
         }
-        refused_with(
-            shell(r#","network":{"allowedDomains":["a_b"]}"#),
-            "profile",
-            "invalid network allowlist",
+        let search = reach(
+            r#"{"tools":["WebSearch"],"sandbox":{"enabled":true}}"#,
+            None,
+        )
+        .unwrap();
+        assert!(
+            search.contains(
+                "Programs and web fetches have no network\nWeb search runs on Anthropic's servers and reaches nothing from this computer"
+            ),
+            "{search}"
         );
         let text = reach(r#"{"ask":true}"#, None).unwrap();
         assert!(

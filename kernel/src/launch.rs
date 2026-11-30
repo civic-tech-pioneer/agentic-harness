@@ -44,6 +44,11 @@ pub fn launch(
     if !base_tools && compiled.tools.is_empty() {
         doc.remove("tools");
     }
+    // The sandbox is the shell grant's (4.1): an overlay that took every shell tool away leaves
+    // a launch for `claude-code.start`, which refuses one.
+    if !crate::refuse::is_shell(compiled) {
+        doc.remove("sandbox");
+    }
     doc.insert("version".into(), json!(1));
     if is_launch_name(name) {
         doc.insert("profile".into(), json!(name));
