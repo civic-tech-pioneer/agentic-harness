@@ -27,7 +27,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+ S204 (upkeep #196 #197 #198) in flight. S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
 
@@ -48,6 +48,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 - S32 user-sim "felt wrong": the first tab freezes with no word when a second takes over; the status
   line reads Idle while probe items arrive; `probe.start` with two fields out of range names one.
 
+
+### S204: agentic-harness upkeep, S203 console polish (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Rock. Builder codex by rule 3 (last two handed out: S203 codex, S202 claude). Reviewer claude. Exempt from size (upkeep); the project's only open issues. spec-check not run: no rule changes. Gate scan: no human gate.
+
+Issues: #196 (the status separator is read aloud: CSS alt text `content: " ·" / ""`, pinned by an ariaSnapshot check in the S144 slow test), #197 (pin the 390 px wrap with the review's red-if-regressed check), #198 (`{ exact: true }` in `console/test/host/stage_c.mjs:269`). Texts and code in PR #195 review r1.
+
+Outcomes: the live region's accessible name holds no "·" while the word and the folder are announced together (TECHNICAL 18.5); each check fails if its behaviour regresses; the PR body lists `Fixes #196`, `Fixes #197`, `Fixes #198`; CI green.
+
+Touches: `console/` (kit styles, tests, generated assets). Constraints: no interface or format change; no change to what a consent grants or when it is asked. Protects: *polish*. Boundary: the foreman decides on the adversary against TECHNICAL 14's file list.
 
 ### Upkeep
 
