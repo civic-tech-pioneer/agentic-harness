@@ -31,6 +31,14 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S212: agentic-harness upkeep, S207's polish (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Scissors. Builder claude by rule 3 (last two handed out: watane S211 codex, watane S209 codex). Reviewer codex (GPT-6 Sol). Exempt from size (upkeep). No other agentic-harness slice in flight. spec-check not run: a test and a pin, from a review. Gate scan: no human gate.
+
+Issues: #204 (P2.1 one Playwright pin for CI and the cloud setup; P2.2 the S144 separator check also reads `display` and `visibility`). Outcomes: CI and `factory/cloud-setup.sh` take Playwright from one place; the separator test fails on a `::before` hidden by `visibility: hidden` or `display: none`; installed-agent and gate green; the PR body lists `Fixes #204`.
+
+Touches: `.github/workflows/installed-agent.yml`, `factory/cloud-setup.sh`, `console/test/`. Constraints: no change to `console/src`, `ui/` or `kernel/`; the workflow keeps `contents: read`, `persist-credentials: false` and exact pins. Protects: *polish*. Boundary: the console's test only, so the adversary runs only if the foreman's rule says so.
+
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
