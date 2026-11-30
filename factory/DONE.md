@@ -985,3 +985,15 @@ Outcomes: a screen reader announces the word and the folder together while a fol
 Touches: `console/` (src, tests, generated assets), `design/TECHNICAL.md` (14, 16 or 17, 18.5, 18.6). Constraints: no interface or format change; no change to what a consent grants or when it is asked. Protects: *polish*. Boundary: the foreman decides on the adversary against TECHNICAL 14's file list.
 
   Merged 2026-11-30 ~01:45 UTC by Deputy Rock (PR #195, rebase de63799f). Digest: while a folder consent waits, a screen reader announces the word and the folder together, the status reads as one sentence at 390 px, 18.6 says Esc cancels the launch then, and TECHNICAL 14 records R1 and R2. Fixes #193. Builder codex (GPT-6 Sol), reviewer claude; r1 0/3 approve; adversary HELD, user-sim ACCEPTED. Polish #196 #197 #198. In flight ~35 min.
+
+### S204: agentic-harness upkeep, S203 console polish (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Rock. Builder codex by rule 3 (last two handed out: S203 codex, S202 claude). Reviewer claude. Exempt from size (upkeep); the project's only open issues. spec-check not run: no rule changes. Gate scan: no human gate.
+
+Issues: #196 (the status separator is read aloud: CSS alt text `content: " ·" / ""`, pinned by an ariaSnapshot check in the S144 slow test), #197 (pin the 390 px wrap with the review's red-if-regressed check), #198 (`{ exact: true }` in `console/test/host/stage_c.mjs:269`). Texts and code in PR #195 review r1.
+
+Outcomes: the live region's accessible name holds no "·" while the word and the folder are announced together (TECHNICAL 18.5); each check fails if its behaviour regresses; the PR body lists `Fixes #196`, `Fixes #197`, `Fixes #198`; CI green.
+
+Touches: `console/` (kit styles, tests, generated assets). Constraints: no interface or format change; no change to what a consent grants or when it is asked. Protects: *polish*. Boundary: the foreman decides on the adversary against TECHNICAL 14's file list.
+
+  Merged 2026-11-30 ~02:37 UTC by Deputy Paper (PR #200, rebase a2f54009). Digest: the folder consent status no longer speaks its decorative dot; the 390 px text flow and the exact Stage C folder match have regression checks. Builder codex, reviewer claude; r1 0/3 approve, adversary HELD, user-sim ACCEPTED; ~45 min in flight. R1.1 accepted (CSS alt text is engine-dependent; line under TECHNICAL 18.5 via #201). Polish #201.
