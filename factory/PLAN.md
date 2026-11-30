@@ -27,7 +27,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+ S203 (upkeep #193) in flight. S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
 
@@ -48,6 +48,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 - S32 user-sim "felt wrong": the first tab freezes with no word when a second takes over; the status
   line reads Idle while probe items arrive; `probe.start` with two fields out of range names one.
 
+
+### S203: agentic-harness upkeep, S199 console polish and two not-protected lines (upkeep lane)
+
+Sketched 2026-11-30 by Deputy Rock. Builder codex by rule 3 (last two handed out: S202 claude, S201 codex). Reviewer claude. Exempt from size (upkeep). Every stage (A to F) is done; this is the project's one open upkeep issue. spec-check not run: no rule changes, only lines the deputy already decided (Deputy decisions, S199 merge) and wording a review proposed. Gate scan: no human gate.
+
+Issues: #193 (S199 r1 polish, PR #192 review r1 has each item's file:line): P1.1 the folder subject inside `role="status"` (AGT-F-52) and 18.5 to match; P1.2 the word and subject as one running sentence at 390 px (States-2); P1.3 pin the exact States-2 phrase, restore the folder assertion in `console/src/consent_S38.test.tsx`; P1.4 TECHNICAL 18.6 Keys: during a folder-consent wait Esc cancels the launch; P1.5 the " · " separator drawn by CSS, loosen `console/test/host/stage_c.mjs:269`; P1.6 move A1.2 to section 16 or 17 if it belongs there; R1 and R2 as one line each in TECHNICAL 14 "Not protected" (R2 extends the S145 A1.1 stale-Esc line to name `cancel`).
+
+Outcomes: a screen reader announces the word and the folder together while a folder consent waits (test on the live region's text); at 390 px the status reads as one sentence (user-sim on the real console); Esc's meaning during a folder-consent wait is what 18.6 says; TECHNICAL 14 holds the R1 and R2 lines; the PR body lists `Fixes #193`; CI green.
+
+Touches: `console/` (src, tests, generated assets), `design/TECHNICAL.md` (14, 16 or 17, 18.5, 18.6). Constraints: no interface or format change; no change to what a consent grants or when it is asked. Protects: *polish*. Boundary: the foreman decides on the adversary against TECHNICAL 14's file list.
 
 ### Upkeep
 
