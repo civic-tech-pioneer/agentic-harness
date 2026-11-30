@@ -40,7 +40,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 - S34 RISK 3: `session_firing` returns before re-arming and charging when a restart step fails, and
   a due firing with no step fails `quota` at the ceiling (`restart_firing` handles both).
 - S26 accepted limits and S28's: verify with the real host's rollback (7) once wired.
-- V27 (Waiting): the allowlist rule, before the shell grant (stage C).
+- V27: decided 2026-11-30 (Human answers): the allowlist is the participant's; named in 14 "Not protected".
 - S32 R1 (first, before any provider item reaches the kernel): in WASM a kernel error returns
   normally and the host commits writes made before it, while the crate assumes a failed call
   commits nothing: buffer writes in the crate until success (rec), or trap on error.
@@ -70,6 +70,8 @@ Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and
 (none in the veto window; the earlier ones wait in `factory/decisions/LOG.md` to be written into the specs that own them, #122)
 
 ## Human answers (2026-11-20, through the PO)
+
+- **2026-11-30, V27 decided (the human, to Deputy Scissors): the participant's allowlist is hers to get right.** "I would leave it just in the control of the user who configures things. If they somehow set up multiple aliases for localhost loopback interfaces, it is their responsibility to make sure that all of them are blocked. ... I would prefer to not introduce host components for this use case." So: no host egress broker and no resolved-address check; a name in the shell grant's allowlist that names or resolves to loopback, LAN or link-local is reachable, and TECHNICAL 4.2 and 14 ("Not protected") say so, the participant having chosen the allowlist. The shell path (stage F's implementer grant, TECHNICAL 17) no longer waits on V27. Undo: a refuse table or a dial-time check in a later slice.
 
 - 2026-11-28 (to Deputy Paper) **S151-H: accept H1 to H5 as written; on H2, pkg limits the import to `mods:agent`.** PR #69 merged at 40fa22fa. The H2 limit goes into the design with the next design-lane slice (Upkeep).
 
@@ -156,33 +158,6 @@ S2 writes each into the document that owns it.
   UTC). Options: (a) the deputy checks F6.2 with Codex's own command (`git show <sha>:design/TECHNICAL.md | grep -Fx` each
   copied row, exit 0) and green CI, then merges with no seventh review (rec: a citation, checked mechanically); (b) one
   more Codex review round first. Undo: (a) a revert of the merge.
-
-- **V27: the S37 spike report is in; your decision** (the human wants a profile setting for local network access, denied
-  by default). Report: `design/SPIKE-local-network.md` at 5f7392a on `slice/S37` (PR #48, closed unmerged). Its findings:
-  (A) the kernel refusing allowlist entries (`localhost`, `*.localhost`, local IP literals incl. IPv4-mapped) is cheap
-  and probed, but misses DNS names that resolve local, rebinding, and direct dials; (B) Claude's sandbox: on macOS
-  `["localhost"]` reached loopback through the sandbox proxy (S1, probed); Anthropic's sandbox-runtime has a
-  resolved-address guard at dial time (loopback, link-local, metadata by default; private and ULA ranges need extra
-  config) but whether the pinned Claude build exposes it is unverified; (C) a watane host egress broker that resolves
-  once and dials only a checked address covers rebinding, mixed answers, IPv6 and the metadata address (probed in a
-  Linux fixture), at the cost of a host component that must own both proxy paths; (D) OS egress rules (Linux cgroup or
-  nftables, macOS Network Extension) or a filtering resolver: costlier, admin-level, or partial. Recommendation: keep
-  the domain allowlist, add (A) as a first line, and call the setting enforced only with a dial-time address check (B if
-  the Claude build exposes it, else C); if neither is available, fail closed for a profile that promises local denial,
-  or label it best effort with the gaps named. Decide in stage C, with the probes in CI on Linux and macOS.
-  Was: V27 (decide after the S37 spike report; the human wants a profile setting for local network access, denied by default):
-  the shell grant's network allowlist reaches loopback through Claude's sandbox proxy**
-  (S1, PR #37, security boundary). With `allowedDomains: ["localhost"]`, a command reaches a
-  loopback server through the sandbox's own proxy (direct connections stay blocked); the proxy also
-  reaches LAN and `169.254.169.254` addresses behind any allowlisted name. TECHNICAL 4.2's
-  "loopback denied" holds only if no allowlisted name names or resolves to such an address.
-  Options: (a) the kernel refuses allowlist entries that are `localhost`, `*.localhost`, IP
-  literals, or private, loopback or link-local ranges (cheap, at profile check; does not stop
-  DNS names that resolve there or rebinding); (b) the host puts its own egress proxy in front of
-  the sandbox that checks the resolved address at connect time and refuses loopback, private and
-  link-local (robust; a watane host part, stage C with the shell grant); (c) name it in 14 "Not
-  protected" (the participant chose the allowlist). Rec: (a) now plus (b) before the shell grant
-  ships. Undo: (a) one refuse-table row; (b) a host component.
 
 ## Friction
 
