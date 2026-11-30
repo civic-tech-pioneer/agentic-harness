@@ -27,7 +27,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- S203 (upkeep #193) in flight. S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+ S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
 
@@ -49,23 +49,13 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
   line reads Idle while probe items arrive; `probe.start` with two fields out of range names one.
 
 
-### S203: agentic-harness upkeep, S199 console polish and two not-protected lines (upkeep lane)
-
-Sketched 2026-11-30 by Deputy Rock. Builder codex by rule 3 (last two handed out: S202 claude, S201 codex). Reviewer claude. Exempt from size (upkeep). Every stage (A to F) is done; this is the project's one open upkeep issue. spec-check not run: no rule changes, only lines the deputy already decided (Deputy decisions, S199 merge) and wording a review proposed. Gate scan: no human gate.
-
-Issues: #193 (S199 r1 polish, PR #192 review r1 has each item's file:line): P1.1 the folder subject inside `role="status"` (AGT-F-52) and 18.5 to match; P1.2 the word and subject as one running sentence at 390 px (States-2); P1.3 pin the exact States-2 phrase, restore the folder assertion in `console/src/consent_S38.test.tsx`; P1.4 TECHNICAL 18.6 Keys: during a folder-consent wait Esc cancels the launch; P1.5 the " · " separator drawn by CSS, loosen `console/test/host/stage_c.mjs:269`; P1.6 move A1.2 to section 16 or 17 if it belongs there; R1 and R2 as one line each in TECHNICAL 14 "Not protected" (R2 extends the S145 A1.1 stale-Esc line to name `cancel`).
-
-Outcomes: a screen reader announces the word and the folder together while a folder consent waits (test on the live region's text); at 390 px the status reads as one sentence (user-sim on the real console); Esc's meaning during a folder-consent wait is what 18.6 says; TECHNICAL 14 holds the R1 and R2 lines; the PR body lists `Fixes #193`; CI green.
-
-Touches: `console/` (src, tests, generated assets), `design/TECHNICAL.md` (14, 16 or 17, 18.5, 18.6). Constraints: no interface or format change; no change to what a consent grants or when it is asked. Protects: *polish*. Boundary: the foreman decides on the adversary against TECHNICAL 14's file list.
-
 ### Upkeep
 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
 
-- 2026-11-29 (Deputy Scissors, S199 merge, rung 1): accepted R1 and R2. R1: bidirectional controls in the folder subject can change how the console's status line looks; display only, since the consent is answered in watane's own window, and the limit predates S199. R2: Esc on an out-of-date folder-consent view sends `sessions.cancel`; this is the same kind as the S145 A1.1 stale-Esc limit. Each gets a line in TECHNICAL 14 via #193. Undo: strip the controls in 18.5; re-check the grant before cancel.
+- 2026-11-29 (Deputy Scissors, S199 merge, rung 1): accepted R1 and R2. R1: bidirectional controls in the folder subject can change how the console's status line looks; display only, since the consent is answered in watane's own window, and the limit predates S199. R2: Esc on an out-of-date folder-consent view sends `sessions.cancel`; this is the same kind as the S145 A1.1 stale-Esc limit. Each gets a line in TECHNICAL 14 via #193. Undo: strip the controls in 18.5; for R2 an interface change in 2.3 (`sessions.cancel` carries no turn or consent id, so the page cannot re-check the grant; S203 r1).
 
 - 2026-11-28 (Deputy Scissors, S169 r1): S169's outcome narrows to the issues its PR closes; #112 and #102 go to the next upkeep slice (P1.4). Clause: deputy skill 2, upkeep outcomes are each issue's check. Undo: reopen them in S169.
 - 2026-11-28 (Deputy Scissors, S169 r2): R1.1 withdrawn (its bound was false: deny rules reach the root up to 64 KiB/1 MiB, unseen in the store question); the refusal output is cut at 64 KiB like `ok_out`. Clause: deputy skill 4, a boundary risk is accepted only when cheap to undo and outside what the vision promises; the fix is one line. Undo: drop the cut.
