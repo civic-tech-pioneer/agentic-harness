@@ -69,10 +69,12 @@ try {
   claudeDir = join(dirname(preview.home), "claude");
   const fake = join(claudeDir, "fake-claude.json");
   if (!existsSync(fake)) throw new NotRun("the preview could not find fake-claude");
-  writeFileSync(fake, JSON.stringify({ steps: [
+  // watane S220 starts a shell session only on Claude Code 2.1.330 or later; dev's fake says 2.1.295 unless told
+  writeFileSync(fake, JSON.stringify({ version: "2.1.330", steps: [
     { do: "expect-user", contains: "list" },
     { do: "message", text: "Listing.", tool_use: [{ id: "tu1", name: "Bash", input: { command: "ls", description: "List files" } }] },
-    { do: "raw", line: JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: "Cargo.toml\nsrc" }] } }) },
+    // a tool result without a UUID session_id is no Claude Code line to the kernel (S221 r2 P2.1)
+    { do: "raw", line: JSON.stringify({ type: "user", session_id: "5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b11", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: "Cargo.toml\nsrc" }] } }) },
     { do: "message", text: "Two entries." },
     { do: "result" }, { do: "idle" },
   ] }));
@@ -142,7 +144,8 @@ try {
   // "Unchecked"); a host that answers that `say` `not-yours` for a shell stream breaks every shell start
   // (the question to watane S220 in S221's PR).
   assert.equal(said, "", "the host refused the first say on a shell stream started in the same call (not-yours): see S221's question to watane S220");
-  await con.getByText("ls", { exact: true }).first().waitFor({ timeout: 5_000 });
+  // S221-3 AC2 (r2 F2.1): the completed Bash row, which has no ask, shows its command.
+  await con.locator("section.wa-tool code.wa-tool-arg").filter({ hasText: /^ls$/ }).first().waitFor({ timeout: 5_000 });
   const log = readFileSync(join(claudeDir, "fake-claude.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const args = log.filter((l) => l.args).at(-1)?.args ?? [];
   const settings = JSON.parse(args.find((a) => a.startsWith("--settings="))?.slice("--settings=".length) ?? "{}");
