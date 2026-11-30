@@ -43,6 +43,8 @@ it.each([
   const push = (...messages: [number, string][]) => act(() => host.push({ ...items(...messages), stream: "st1" }));
   push([1, synced(0)], [2, turn({ state: "running", since: 1, activity: { kind: "consent", what: waiting } })]);
   expect(await screen.findByText("Waiting for your answer in watane")).toBeInTheDocument();
+  expect(document.querySelector(".wa-status-subject")?.textContent).toBe(` asking you whether this session may use ${folder}`);
+  expect(screen.getByRole("status").textContent).toBe(`Waiting for your answer in watane asking you whether this session may use ${folder}`);
   push([3, turn({ state: "running", since: 1 })]);
   await waitFor(() => expect(screen.queryByText("Waiting for your answer in watane")).toBeNull());
   push([4, turn({ state: "idle", stop: { kind: "failed", error: "provider-ended", cause } })]);
