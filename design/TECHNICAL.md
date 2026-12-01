@@ -4312,3 +4312,28 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
 
 The items of `FUNCTIONAL.md` section 5 under "In the console". Each needs its
 backend first, through this file's backend sections.
+
+## 19. Scripted sessions test mod (S239)
+
+`mock/` is a test-only Watane mod for capability tests and cloud previews. It
+exports the unchanged `mods:agent@0.1.0/sessions` interface of 2.3, so a client
+can link to it in place of the kernel in a disposable test home. It has no
+agent backend, HTTP grant, profile manager, or participant subscription. It is
+never a participant backend or a release artifact.
+
+Its own page installs fixture answers through `mods:agent@0.1.0/script`:
+`install(profile, subject, answer, failed)` and `clear()`. Only the mod's page
+may call them. `profile` is a role name; `subject` is the exact JSON ACP
+content-block input passed to `sessions.start` or `say`; `answer` is a JSON ACP
+content-block array. A matching input writes an agent `message` entry and an
+`idle` `turn` entry, with `stop.kind` `completed` or `failed`. Unknown role and
+subject pairs are refused. The mock lists installed roles through `profiles`;
+`check` reports a missing role. Each client's session ids, keys, transcript,
+read and attach stream are scoped by `caller.identity()` as in 2.3. Repeated
+keys return the earlier result. A test installs answers before starting its
+client; it does not depend on clock time or a provider's output.
+
+The conformance check for the shared C5 surface runs against this mock and the
+real kernel separately. The mock's narrower behavior is explicit: it has no
+workspace launch, asks, tool calls, queue, or live backend turn. Those methods
+return the 2.3 error types or the empty queue. It is only for tool-less roles.

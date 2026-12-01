@@ -1,0 +1,2 @@
+name = "Scripted agent sessions (test only)"
+summary = "Test-only scripted agent sessions for capability previews; no agent backend or subscription."
