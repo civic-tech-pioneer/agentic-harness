@@ -4,6 +4,20 @@ A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newe
 project has not run `spec-adopt` yet, so its config has only the older `spec = [...]` list and no
 `spec-lint`; entries cite sections, not ids.
 
+## 2026-12-01: the look is Drift, the house style (the human)
+
+The human chose Drift for watane and every mod on 2026-12-01 and asked for it across the whole
+app and its mods. Recorded as the human's decision; the build is slice S261.
+
+- TECHNICAL 18.4: the manager's own palette (Inter, JetBrains Mono, the frames' tokens) and the
+  9/12-14/18 px radii give way to Drift: one copy of watane's `drift.css` and its fonts per page
+  (console, manager, the checked provider's page), same-origin only; the pages' token names alias
+  Drift's, one palette; Drift's rules (WCAG 2.2 AA both themes, never colour alone, 32 px
+  targets, visible focus, reduced motion and transparency, one primary action, Undo over
+  confirm) with a contrast test; never the app's consent treatment (watane F-LOOK-4).
+- The frames ("Revision 2") still give layout, spacing and words; their colours and fonts no
+  longer hold.
+
 ## 2026-11-29: S180, case 22's idempotent half (#114)
 
 The sketch (Deputy Paper): undo S40's cut, keeping its promise that the restart pass acts under
