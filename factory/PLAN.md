@@ -28,12 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S245: upkeep: the mock harness follow-ups from S239
-
-Sketched 2026-12-01 14:05 UTC by Deputy Rock. Builder codex, reviewer claude. Upkeep lane; exempt from size. Its outcomes are each issue's check.
-Issues, core first: #224 (mock: per-owner keys and kernel parity of say/start, with tests), #225 (mock start writes the user message like the kernel; attach items checked on the host), then #227 (gate says when the mock contract is skipped; forward.json run or dropped), #226 (committed host.wit as watane-dev v0.1.1 writes it; page feedback; README and AGENTS row). The PR body lists `Fixes #n` for each.
-Touches: `mock/`, `console/test/host/c5client/`, `factory/gate.sh`, `.github/workflows/mock-ci.yml`, `AGENTS.md`, TECHNICAL 19. No interface change: the sessions interface (C5) stays as it is.
-
 
 ## Sketched
 
