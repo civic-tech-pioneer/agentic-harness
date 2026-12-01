@@ -1,0 +1,16 @@
+{
+  "fakes": {"mods:agent/sessions": {
+    "profiles": [{"name":"rater","backend":"mock","model":null}],
+    "check": [],
+    "start": {"ok":"s1"},
+    "read": {"ok":{"entries":[],"last":0}},
+    "list": {"ok":[]}
+  }},
+  "steps": [
+    {"call":"api.profiles","returns":["rater"]},
+    {"call":"api.check","args":{"profile":"rater","overlay":"{}"},"returns":[]},
+    {"call":"api.start","args":{"key":"k","profile":"rater","input":"[]"},"returns":{"ok":"s1"}},
+    {"call":"api.read","args":{"session":"s1","after":0,"before":null,"max":10},"returns":{"ok":{"entries":[],"last":0}}},
+    {"call":"api.list","returns":{"ok":[]}}
+  ]
+}
