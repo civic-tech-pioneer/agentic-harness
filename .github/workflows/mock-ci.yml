@@ -32,10 +32,9 @@ jobs:
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
       - name: Run mock contract
         run: |
-          cargo build --manifest-path mock/logic/Cargo.toml --release --target wasm32-wasip2
-          cp mock/logic/target/wasm32-wasip2/release/agent_mock.wasm mock/logic.wasm
           cd mock
           watane-dev test --json
+          test -z "$(git status --porcelain)"
       - name: Run shared C5 suite on served host
         run: |
           cd console
