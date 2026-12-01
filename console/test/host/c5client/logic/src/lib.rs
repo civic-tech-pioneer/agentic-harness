@@ -1,0 +1,47 @@
+//! S239: the same tool-less C5 caller is linked to the kernel and mock in separate previews.
+wit_bindgen::generate!({ world: "client", path: "../wit", generate_all });
+
+use exports::mods::c5client::api::{Guest, TranscriptPage};
+use mods::agent::sessions;
+
+struct Client;
+export!(Client);
+
+impl Guest for Client {
+    fn profiles() -> Vec<String> {
+        sessions::profiles().into_iter().map(|p| p.name).collect()
+    }
+    fn check(profile: String, overlay: String) -> Vec<String> {
+        sessions::check(&profile, &overlay)
+            .into_iter()
+            .map(|r| format!("{}: {}", r.field, r.reason))
+            .collect()
+    }
+    fn start(key: String, profile: String, input: String) -> Result<String, String> {
+        sessions::start(&key, &profile, "{}", &input).map_err(|e| format!("{e:?}"))
+    }
+    fn read(
+        session: String,
+        after: u64,
+        before: Option<u64>,
+        max: u32,
+    ) -> Result<TranscriptPage, String> {
+        sessions::read(&session, after, before, max)
+            .map(|p| TranscriptPage {
+                entries: p.entries,
+                last: p.last,
+            })
+            .map_err(|e| format!("{e:?}"))
+    }
+    fn attach(session: String, after: u64, caps: String) -> Result<String, String> {
+        sessions::attach(&session, after, &caps).map_err(|e| format!("{e:?}"))
+    }
+    fn delete(session: String) -> Result<(), String> {
+        sessions::delete(&session).map_err(|e| format!("{e:?}"))
+    }
+    fn list() -> Result<Vec<String>, String> {
+        sessions::list(None, 64)
+            .map(|s| s.into_iter().map(|i| i.id).collect())
+            .map_err(|e| format!("{e:?}"))
+    }
+}
