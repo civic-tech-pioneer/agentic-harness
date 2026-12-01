@@ -32,6 +32,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S227: upkeep, the stage C ~/.ssh refusal flake and S212's pin test (#210, #207)
+
+Sketched 2026-12-01 ~01:05 UTC by Deputy Rock. Builder codex by rule 3 (last two: watane S226 claude, watane S225 codex), reviewer claude. Exempt from size (upkeep).
+
+Issues, guards first: #210 (`installed-agent`, stage C, "home, outcome 4": the page did not name the `~/.ssh` refusal within 15 s at 7c0a8ebb, and passed on a rerun), #207 (`console/test/playwright_pin_S212.test.ts` reads the pinned version from `console/test/playwright-version`).
+
+Outcomes: #210's cause is named in the PR and fixed at its cause, or, if the test protects polish only, ignored with its cause after one diagnosis (factory/README.md, "Time and value"); #207 done; the PR body lists `Fixes #210` and `Fixes #207`; CI (`gate`, `installed-agent`) green.
+
+Touches: `console/test/host/stage_c*.mjs` and what #210's cause needs, `console/test/playwright_pin_S212.test.ts`. Protects: *guard* (#210), *polish* (#207).
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
