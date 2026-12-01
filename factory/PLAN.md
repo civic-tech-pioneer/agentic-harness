@@ -28,35 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S239: a mock harness mod answers capability roles from a script, on the real sessions interface (Initiative part: collective-stack / P12)
-
-Sketched 2026-12-01 10:05 UTC by Deputy Paper. Builder codex by rule 3 (last two: S237 claude, S238 claude), reviewer claude. Main line: the human asked for it (2026-12-01); it lets rating, ranking and deliberation test their roles end to end without a subscription. Size: below 1,500 lines is fine: it unblocks P2, P3 and P6's end-to-end tests. spec-check not run: a new test-only mod worded by the ledger; its TECHNICAL note is the slice's own.
-
-Initiative part: collective-stack / P12, ledger https://github.com/civic-tech-pioneer/watane-mods/blob/main/initiatives/collective-stack.md (9cbb21d). Copied verbatim from the ledger:
-
-Story:
-| 1 | ST1: Alice rates her backlog with two agent raters and sees where they split | rating showcase page: one-click demo, lens switch people/agents/both, split and divergence marked, worklist | attitudes core (D1, demand 4), rating (3), watane interface test (D11) | agreed |
-
-Part:
-| ST1, ST2, ST6 | agentic-harness | P12: a mock harness mod that exports `mods:agent@0.1.0` `sessions` (C5) and answers from a script the test installs (per role and subject; a `message` then a `turn` ending `idle`, or `idle {failed}`), with no backend and no subscription, so a capability's end-to-end test and cloud previews run its roles on the real interface. Passes C5's conformance suite beside the real kernel. Test-only: never offered to participants as a backend. | owns "the capabilities other mods rely on: sessions ..." | none | it is the fake: need = end-to-end tests of rating, ranking and deliberation roles without a subscription (the human, 2026-12-01); tests = C5 conformance (AGT-J7) run against both the kernel and the mock | agreed, ready | |
-
-Demand:
-| D12 | P2, P3, P6 | agentic-harness | ST1, ST2, ST6: a mod with the same `sessions` interface whose answers a test scripts, for end-to-end tests and previews | C5 |
-
-Contract it is party to:
-| C5 | agentic-harness | rating, ranking, deliberation | A client imports `mods:agent@0.1.0` `sessions` (harness TECHNICAL 2.3): `profiles()`, `check(profile, overlay)`, `start(key, profile, overlay, input)` idempotent by key, returning a session id at once; `attach(session, after, caps)` or `read(session, after, before, max)`; `delete`. Only the participant gives a client a profile (9.10): a capability may offer its role profile (`offers.profiles`, 2.3); the participant adopts (`store`) and allows it for that client (`allow`, an `agent-access.ask` answered in the app); `start` uses the pinned version; `withdraw` ends its turns. Tool-less: `tools: []` on Claude, no toolsets, skills or delegates on OpenAI (11, 9.5); the overlay only narrows (`system-prompt-append` carries the role's prompt). The answer (9.4): a `message` entry with role `agent`, then a `turn` entry ending `idle` or `idle {failed}`; with the profile's `json-schema` the kernel checks the structured answer. No kernel replay of recorded answers. | owned by agentic-harness: stage F's AGT-J7 (case 86), run against the kernel and the P12 mock; cloud teams test on `watane-dev serve --script` with dev's fake claude, scripted Responses server and fake access answers (watane S172 `094804b8` or later) | agreed |
-
-Outcomes:
-1. A mock harness mod in this repository exports `mods:agent@0.1.0` `sessions` with the kernel's WIT unchanged. A test installs a script (per role and subject); a client's `start` (idempotent by key) and `read`/`attach` then yield a `message` entry with role `agent` and a `turn` entry ending `idle`, or `idle {failed}` when the script says so.
-2. One C5 conformance suite runs the same client calls against the real kernel (on `watane-dev serve --script` with dev's fake claude) and against the mock; both pass, and it fails when the mock's `start` is no longer idempotent by key or its entries come in another order.
-3. A fixture client mod runs one tool-less role end to end on the mock on the real host, with no backend and no subscription.
-4. Test-only: the mock is never offered to participants as a backend; TECHNICAL says where it lives and how a capability's test installs a script.
-
-Touches: a new mod folder (the foreman names it), its tests, `design/TECHNICAL.md` (2.3 and a section on the mock). Interfaces: C5 as written; no change to `sessions`.
-Constraints: no kernel or provider code changes; no replay of recorded answers in the kernel (C5).
-
-No slice in flight. S232, S228, S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
-
 ## Sketched
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
