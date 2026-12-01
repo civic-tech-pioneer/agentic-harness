@@ -166,6 +166,10 @@ async function startInPage(page, folder, input) {
   await page.getByText("A new scratch folder if left blank").waitFor({ timeout: 15_000 });
   await page.getByLabel(/Folder path/).fill(folder);
   await page.getByRole("textbox", { name: "Message" }).fill(input);
+  await page.waitForFunction(() => {
+    const start = document.querySelector('button.wa-send[aria-label="Start session"]');
+    return start && !start.disabled;
+  }, null, { timeout: 15_000 });
   await page.keyboard.press("Enter");
 }
 const statusWord = (page) => page.evaluate(() => document.querySelector(".wa-status-word")?.textContent ?? "");
@@ -372,7 +376,7 @@ async function main() {
   }
 }
 
-async function refusedSsh(browser, url, where, newQuestions = () => 0) {
+async function refusedSsh(browser, url, where, newQuestions = null) {
   const ssh = join(homedir(), ".ssh");
   mkdirSync(ssh, { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(ssh, "stage-c-"));
@@ -383,10 +387,10 @@ async function refusedSsh(browser, url, where, newQuestions = () => 0) {
     const words = await until(async () => {
       const t = await page.evaluate(() => document.body.innerText);
       return /bad-launch: workspace: .*credentials/.test(t.replace(dir, "")) ? t : null;
-    }, 30_000, "the page to name the refusal").catch(async (e) => {
+    }, 15_000, "the page to name the refusal").catch(async (e) => {
       const body = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 400);
       const after = await ok(url, "sessions.list", { after: null, max: 256 });
-      throw new Error(`${e.message}; page: ${body}; new sessions: ${after.length - before}; app questions: ${newQuestions()}`);
+      throw new Error(`${e.message}; page: ${body}; new sessions: ${after.length - before}; app questions: ${newQuestions ? newQuestions() : "not observed (preview has no app)"}`);
     });
     const line = words.split("\n").find((l) => /bad-launch: workspace: .*credentials/.test(l.replace(dir, "")));
     say(`  ${where} names: ${line}`);
