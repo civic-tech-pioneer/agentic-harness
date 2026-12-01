@@ -32,6 +32,16 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S228: upkeep, the console's dropped Enter, the typecheck error and S227's polish (#214, #216, #215)
+
+Sketched 2026-12-01 ~02:52 UTC by Deputy Rock. Builder claude by rule 3 (last two: S227 codex, watane S226 claude), reviewer codex. Exempt from size (upkeep).
+
+Issues, guards first: #216 (console typecheck fails at `console/kit/reduce.ts:201`), #214 (an Enter typed while the profiles load is dropped silently: the launch waits until the profiles answer, or the console says why it did not start), #215 (the S227 regression test's fake `waitForFunction` ignores its predicate).
+
+Outcomes: the console typecheck passes in the gate; on the real console, Alice types a prompt and presses Enter before the profiles have loaded, and either her session starts once they load or the page tells her why it did not, with her text kept; #215's test fails for an always-true wait; the PR body lists `Fixes #214`, `Fixes #215` and `Fixes #216`; CI (`gate`, `installed-agent`) green.
+
+Touches: `console/kit/`, `console/ui/` (`Dock.tsx`, `Console.tsx`), `console/test/regress_S227_start_waits_for_profiles.test.ts`. Protects: *guard* (#216), *polish* (#214, #215).
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
