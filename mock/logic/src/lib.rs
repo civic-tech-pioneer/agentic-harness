@@ -747,6 +747,10 @@ mod review_tests {
             Err(Error::Refused(_))
         ));
         <Mock as Guest>::say(a.clone(), "say-key".into(), IN2.into()).unwrap();
+        assert!(matches!(
+            <Mock as Guest>::start("say-key".into(), "rater".into(), "{}".into(), IN1.into()),
+            Err(Error::Refused(_))
+        ));
         fake::who("local/ranking");
         let b = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into())
             .unwrap();
