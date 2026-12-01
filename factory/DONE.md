@@ -1036,3 +1036,15 @@ Outcomes (user-sim on `watane-dev serve` with dev's fake `claude`; the real sand
 Touches: `provider/` (mod.toml grant, start routing), `kernel/src/profile.rs` (sandbox record, refusal), `console/` or `ui/` (consent words, cause), `design/TECHNICAL.md` (4.2, 9.10 consent words, 17), tests. Interfaces: watane `watane:host/claude-code-shell` and the grant's `--settings=` as watane host 19.3 writes them on `slice/S220`; a needed change goes back to that slice as a question, never into watane from here. Constraints: no real provider call in a cloud test; no host egress component (V27). Protects: *core*. Boundary: a mod's authority (the provider's grant, consent): the adversary runs.
 
   Merged 2026-12-01 ~01:00 UTC by Deputy Rock (PR #209, rebase 86f53908; builder claude, reviewer codex (GPT-6 Sol); r1 2/0, r2 1/1, r3 0/0 approve with user-sim not run (S220 not merged), r4 0/0 approve with user-sim on watane 4b9a31ca; ~6 h in flight). Digest: Alice can give her coding agent the shell profile. It starts through watane's `claude-code-shell` grant, with the sandbox and the WebFetch domain allows, and its Bash turn streams. Checked on the real host. User-sim ACCEPTED (the rendered consent words are covered by kernel tests, not by the user-sim); adversary HELD. Flake #210.
+
+### S227: upkeep, the stage C ~/.ssh refusal flake and S212's pin test (#210, #207)
+
+Sketched 2026-12-01 ~01:05 UTC by Deputy Rock. Builder codex by rule 3 (last two: watane S226 claude, watane S225 codex), reviewer claude. Exempt from size (upkeep).
+
+Issues, guards first: #210 (`installed-agent`, stage C, "home, outcome 4": the page did not name the `~/.ssh` refusal within 15 s at 7c0a8ebb, and passed on a rerun), #207 (`console/test/playwright_pin_S212.test.ts` reads the pinned version from `console/test/playwright-version`).
+
+Outcomes: #210's cause is named in the PR and fixed at its cause, or, if the test protects polish only, ignored with its cause after one diagnosis (factory/README.md, "Time and value"); #207 done; the PR body lists `Fixes #210` and `Fixes #207`; CI (`gate`, `installed-agent`) green.
+
+Touches: `console/test/host/stage_c*.mjs` and what #210's cause needs, `console/test/playwright_pin_S212.test.ts`. Protects: *guard* (#210), *polish* (#207).
+
+  Merged 2026-12-01 ~02:50 UTC by Deputy Rock (PR #213, rebase b9460e49; builder codex (GPT-6 Sol), reviewer claude; r1 2/1, r2 0/2 approve; ~1 h 45 min in flight). Digest: stage C's host journey no longer flakes. Its page launches pressed Enter before Start was on, and Start stays off until the kernel lists the profiles; it now waits for Start (#210). The pin test reads the pin file (#207). User-sim ACCEPTED; adversary HELD. Follow-ups #214, #215, #216.
