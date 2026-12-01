@@ -4330,11 +4330,25 @@ content-block array. A matching input writes an agent `message` entry and an
 subject pairs are refused. The mock lists installed roles through `profiles`;
 `check` reports a missing role. Each client's session ids, keys, transcript,
 read and attach stream are scoped by `caller.identity()` as in 2.3. Repeated
-keys return the earlier result. A test installs answers before starting its
-client; it does not depend on clock time or a provider's output.
+keys return the earlier result, even after `delete`; a key used for another
+call kind or session is refused. A test installs answers before starting its
+client; it does not depend on clock time or a provider's output. Build the mock
+component, add it to the capability mod with `watane-dev add`, and use
+`serve --json` to open the page whose slug is `agent`. Its form calls
+`script.install`, or a browser test there calls
+`window.watane.call("script.install", {profile, subject, answer, failed})`.
+A client mod's `watane-dev test` contract cannot install a script through
+this other mod's page; use a served browser for that step.
 
 `console/test/host/c5_s239.mjs` runs one C5 conformance function with the
 fixture client `console/test/host/c5client/` against this mock and the real
 kernel in separate served Watane homes. The mock's narrower behavior is explicit: it has no
 workspace launch, asks, tool calls, queue, or live backend turn. Those methods
 return the 2.3 error types or the empty queue. It is only for tool-less roles.
+
+The following are **not protected** in this test-only mock, which is never
+offered to participants as a backend: sequential `mock-N` ids can reveal a
+session count through `unknown-session` versus `not-owner`; `clear` can reuse
+ids from before the clear; a failed stream push in `attach` or `say` can leave
+`live` naming a closed stream or entries pushed but not saved; and the mock's
+own page is a session owner whose `clear` ends every client's sessions.

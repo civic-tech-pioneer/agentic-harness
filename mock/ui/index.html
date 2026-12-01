@@ -14,15 +14,4 @@
 <button id="clear">Clear scripts and sessions</button>
 <pre id="status" role="status"></pre>
 <script src="/watane.js"></script>
-<script>
-const status = document.getElementById('status');
-document.getElementById('install').onsubmit = async (e) => {
-  e.preventDefault(); const f = e.target;
-  try { const r = await window.watane.call('script.install', {profile:f.profile.value,subject:f.subject.value,answer:f.answer.value,failed:f.failed.checked}); status.textContent = JSON.stringify(r); }
-  catch (error) { status.textContent = String(error); }
-};
-document.getElementById('clear').onclick = async () => {
-  try { status.textContent = JSON.stringify(await window.watane.call('script.clear', {})); }
-  catch (error) { status.textContent = String(error); }
-};
-</script>
+<script src="/page.js"></script>

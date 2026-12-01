@@ -149,6 +149,29 @@
       }
     },
     {
+      "call": "sessions.start",
+      "args": {
+        "key": "k1",
+        "profile": "rater",
+        "overlay": "{}",
+        "input": "[{\"type\":\"text\",\"text\":\"item-1\"}]"
+      },
+      "returns": {
+        "ok": "mock-1"
+      }
+    },
+    {
+      "call": "sessions.say",
+      "args": {
+        "session": "mock-1",
+        "key": "k2",
+        "input": "[{\"type\":\"text\",\"text\":\"item-2\"}]"
+      },
+      "returns": {
+        "ok": 3
+      }
+    },
+    {
       "call": "sessions.list",
       "args": {
         "max": 10
