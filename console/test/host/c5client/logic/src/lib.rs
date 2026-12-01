@@ -2,7 +2,9 @@
 wit_bindgen::generate!({ world: "client", path: "../wit", generate_all });
 
 use exports::mods::c5client::api::{Guest, TranscriptPage};
+use exports::watane::host::stream_sink;
 use mods::agent::sessions;
+use watane::host::streams;
 
 struct Client;
 export!(Client);
@@ -44,4 +46,13 @@ impl Guest for Client {
             .map(|s| s.into_iter().map(|i| i.id).collect())
             .map_err(|e| format!("{e:?}"))
     }
+}
+
+// A sessions.attach stream belongs to this caller. The real host requires the
+// consumer to export stream-sink before it will let the provider open one.
+impl stream_sink::Guest for Client {
+    fn items(_stream: String, _items: Vec<streams::Item>) -> streams::SinkOutcome {
+        streams::SinkOutcome::Taken
+    }
+    fn ended(_stream: String, _outcome: streams::Outcome) {}
 }
