@@ -6,5 +6,5 @@
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 [ -f wit/world.wit ] || exit 0
 rustup target add wasm32-wasip2 >/dev/null 2>&1
-command -v watane-dev >/dev/null || cargo install -q --locked --git https://github.com/civic-tech-pioneer/watane --tag v0.1.0 watane-dev >/dev/null 2>&1
+command -v watane-dev >/dev/null || cargo install -q --locked --git https://github.com/civic-tech-pioneer/watane --tag v0.1.1 watane-dev >/dev/null 2>&1
 exit 0

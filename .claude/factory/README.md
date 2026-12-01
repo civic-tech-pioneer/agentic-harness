@@ -10,12 +10,12 @@ it looks like this; that file is a record, this one is the contract for every pr
 
 | What | Where | Who edits it |
 |---|---|---|
-| The pipeline: skills, agents, scripts, CI | `watane-mods/factory/` | the human, or the deputy on the human's word |
-| Its copy in a project | `<project>/.claude/skills/foreman`, `.claude/agents/`, `.claude/factory/`, `.github/workflows/factory-ci.yml` | nobody: `factory/bin/sync.sh` writes it; commit it in the project |
-| The deputy | `~/.claude/skills/deputy`, a link to `watane-mods/factory/skills/deputy` | as the pipeline |
+| The pipeline: agents, scripts, CI | `watane-mods/factory/`; its skills and spec scripts in the plugin `github.com/mboogerd/claude-plugin` | the human, or the deputy on the human's word |
+| Its copy in a project | `<project>/.claude/skills/` (foreman, spec-*), `.claude/agents/`, `.claude/factory/`, `.github/workflows/factory-ci.yml` | nobody: `factory/bin/sync.sh` writes it; commit it in the project |
+| The deputy | the plugin skill `mboogerd:deputy` (`claude-plugin/skills/deputy`) | as the pipeline |
 | A project's settings | `<project>/factory/config.toml` | the project |
 | Its plan, briefs and run logs | `<project>/factory/PLAN.md`, `tasks/`, `runs/` (git-ignored) | deputy, foreman, scripts |
-| Its why, what and how | the files `spec` in its config names, in that order | the deputy plans from why and what; the foreman decides how |
+| Its why, what and how | the files its config's `[spec] levels` (or older top-level `spec`) names, in that order; the `spec-*` skills keep them | the deputy plans from why and what; the foreman decides how |
 
 The deputy runs only on the Mac, so it is a user skill and never copied. Every team runs in a
 cloud, in the project's own clone. A cloud session clones only that project and loads no
@@ -38,11 +38,15 @@ own four, so the project's agent survives every sync. An empty `adversary` skips
 ## Slices that span projects
 
 A story that needs code in two projects (a client and the service part it needs) becomes one
-slice per project. The deputy fixes the interface between them in both sketches, hands the
-provider's slice out first, and the other once the provider merged or a fake of it is in the
-sketch. One foreman never works in two repositories. A provider project that is not on this
-factory yet (watane, today) is a cross-project dependency in `PLAN.md`: the consumer's slice
-fakes it, and the provider's part waits for the human or that project's own deputy.
+slice per project. The deputy fixes the interface between them, with its contract tests, in both
+sketches, hands the provider's slice out first, and the consumer's once the provider merged or its
+branch passes the contract tests: the consumer builds on the real dependency. A consumer builds on a
+fake only when its initiative part allows it: a need for it (testing in isolation, a prototype, a
+showcase ahead of the implementation) and contract tests the fake passes (the decompose skill,
+section 3, Fakes). One foreman never works in two repositories. A provider project that is not on this
+factory yet (watane, today) is a cross-project dependency in `PLAN.md`: the provider's part goes
+to that project's own deputy or the human, and the consumer waits for it unless its initiative part
+allows a fake, as above.
 
 ## One writer on main
 
@@ -84,8 +88,8 @@ builds (the deputy skill, "Who builds, who reviews": Codex two slices in three).
 
 | Team | Who | Does | Ends each round with |
 |---|---|---|---|
-| Build | the foreman (`skills/foreman`): plans the slice into task briefs, builds them itself or with parallel `implementer` subagents | pushes `slice/<id>`, opens the PR, answers every finding | one push; last commit `<id> r<r>: answers`, a line `F<r>.<k> fixed in <sha>` or `F<r>.<k> disagree: <why>` per finding |
-| Review | the other vendor: a review lead running `validator`, `adversary` and `user-sim` (`.claude/agents/`) as subagents, each in a fresh context, then triaging their findings against the vision | reads the PR and runs the programs; pushes nothing | a PR comment: blocking findings, polish, proposed accepted risks, the trend and the lead's call, then one line `VERDICT: approve` or `VERDICT: changes (<n> blocking)` |
+| Build | the foreman (the plugin's `skills/foreman`): plans the slice into task briefs, builds them itself or with parallel `implementer` subagents | pushes `slice/<id>`, opens the PR, answers every finding | one push; last commit `<id> r<r>: answers`, a line `F<r>.<k> fixed in <sha>` or `F<r>.<k> disagree: <why>` per finding |
+| Review | the other vendor: a review lead (`.claude/factory/review-lead.md`) running `validator`, `adversary` and `user-sim` (`.claude/agents/`) as subagents, each in a fresh context, then triaging their findings against the vision | reads the PR and runs the programs; pushes nothing | a PR comment: blocking findings, polish, proposed accepted risks, the trend and the lead's call, then one line `VERDICT: approve` or `VERDICT: changes (<n> blocking)` |
 
 ```
 deputy: build brief ──> builder pushes slice/<id>, opens PR
@@ -102,7 +106,8 @@ deputy: review brief r ──> reviewer posts review r ──┬─ VERDICT: app
   environment (openai/codex#50182), and nobody uses computer use for it. The deputy skill holds the
   briefs, the steps and their failure modes.
 - **Waking.** No GitHub triggers: the deputy runs `scripts/watch-pr.sh` per slice, which
-  returns on a push, a comment or a closed PR. A Codex review shows only on its task page; the
+  returns on a push, a comment or a closed PR; `scripts/watch-all.sh` is one watcher for every
+  slice in both repos, waking only on news (`watch-all.test.sh` checks it). A Codex review shows only on its task page; the
   deputy copies it to the PR verbatim, so the PR thread stays the whole record.
 - **Memory.** Each round may be a fresh session: reviews list each finding in full, answers name
   each finding, and the PR thread carries the rest.
@@ -112,7 +117,9 @@ deputy: review brief r ──> reviewer posts review r ──┬─ VERDICT: app
 
 ## Nothing runs on the Mac
 
-The Mac runs only the deputy: no team, build or check. A check that needs macOS or
+The Mac runs only the deputy: no team, build or check. One exception: the deputy may call Codex
+locally, read-only (`codex exec -s read-only`), to deliberate a question, since that call reads
+documents and writes text only (the deputy skill, `deliberation.md`). A check that needs macOS or
 hardware the clouds lack (a device, timing, a GUI) runs in CI: `factory-ci.yml` runs the gate on
 `macos-15`, and a project adds its own workflow for more. The slice that first needs such a check
 adds its CI job as one of its tasks, so the check runs on every PR from then on. Until a job can
