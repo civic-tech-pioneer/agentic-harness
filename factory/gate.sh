@@ -52,6 +52,8 @@ if [ -f mock/logic/Cargo.toml ]; then
   if command -v watane-dev >/dev/null 2>&1; then
     echo "gate: mock Watane contract"
     (cd mock && watane-dev test --json)
+  else
+    echo "gate: mock Watane contract skipped (watane-dev missing)"
   fi
 fi
 
