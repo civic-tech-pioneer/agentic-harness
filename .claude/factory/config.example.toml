@@ -21,6 +21,7 @@ cloud_env = "env_01KZVAm2cjSpN4wbfAFeQNPD"
 foreman_model = "claude-opus-5-5"
 
 # The spec chain, why > what > how: the priority of truth, highest first. Code comes after.
+# spec-adopt replaces this line with the [spec] table below (TOML forbids a key and a table of one name).
 spec = ["spec/VISION.md", "spec/FUNCTIONAL.md", "spec/TECHNICAL.md"]
 
 # The section that lists the project's security boundaries, each with the FILES that hold it (paths
@@ -34,6 +35,13 @@ boundaries = "spec/TECHNICAL.md section 6"
 # [team]
 # builder = "codex"
 # reviewer = "claude"
+
+# The spec documents, once spec-adopt has run (skills/spec-change/references/links.md). With it, spec-lint
+# fails the gate on an error; without it, it reads `spec` above and its findings are warnings. levels: the project's VISION, FUNCTIONAL and
+# TECHNICAL, highest first. subsystems: folders that each hold the three; leave it out for a flat project.
+# [spec]
+# levels = ["spec/VISION.md", "spec/FUNCTIONAL.md", "spec/TECHNICAL.md"]
+# subsystems = ["net", "log"]
 
 [agents]
 # A Claude build team uses the agent named in implementer_cloud; a Codex build team implements itself.
