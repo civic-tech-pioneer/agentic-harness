@@ -28,15 +28,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S232: upkeep, the deferred Enter opens the session view (#219)
-
-Sketched 2026-12-01 05:35 UTC by Deputy Scissors. Builder codex by rule 3 (last two: S230 codex, S231 claude), reviewer claude. Exempt from size: upkeep lane, the only open upkeep issue here. Touches `console/src/` tests only; no interface, no boundary, no spec text, so no spec-check.
-
-Issues: #219 (polish).
-- Outcome: `console/src/regress_S228_enter_while_profiles_load.test.tsx` also asserts that the session view opens once the profiles answer after a deferred Enter, and fails when that step is removed.
-- Constraints: test only, unless the assertion shows the view does not open; then fix it in the console and say so in the PR.
-
-S228, S227, S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+No slice in flight. S232, S228, S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
 
