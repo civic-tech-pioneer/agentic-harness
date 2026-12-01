@@ -6,7 +6,10 @@ use exports::mods::agent::sessions::{
 };
 use exports::watane::host::stream_producer::Guest as ProducerGuest;
 use serde::{Deserialize, Serialize};
+#[cfg(not(test))]
 use watane::host::{caller, state, streams};
+#[cfg(test)]
+use fake::{caller, state, streams};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
@@ -518,5 +521,98 @@ mod tests {
                 .id,
             "mock-1"
         );
+    }
+}
+
+#[cfg(test)]
+mod fake {
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local! {
+        static WHO: RefCell<String> = RefCell::new("page".into());
+        static KV: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+        static NEXT: RefCell<u64> = RefCell::new(0);
+    }
+    pub fn reset() { WHO.with(|x| *x.borrow_mut() = "page".into()); KV.with(|x| x.borrow_mut().clear()); NEXT.with(|x| *x.borrow_mut() = 0); }
+    pub fn who(value: &str) { WHO.with(|x| *x.borrow_mut() = value.into()); }
+    pub mod caller {
+        pub fn identity() -> String { super::WHO.with(|x| x.borrow().clone()) }
+    }
+    pub mod state {
+        pub fn get(key: &str) -> Option<Vec<u8>> { super::KV.with(|x| x.borrow().get(key).cloned()) }
+        pub fn put(key: &str, value: &[u8]) { super::KV.with(|x| { x.borrow_mut().insert(key.into(), value.to_vec()); }); }
+    }
+    pub mod streams {
+        pub use crate::watane::host::streams::{Outcome, StreamError};
+        pub fn open() -> Result<String, StreamError> { Ok(super::NEXT.with(|x| { let mut n=x.borrow_mut(); *n+=1; format!("s{}",*n) })) }
+        pub fn push(_s: &str, _body: &[u8]) -> Result<(), StreamError> { Ok(()) }
+        pub fn close(_s: &str, _outcome: &Outcome) {}
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    const IN1: &str = r#"[{"type":"text","text":"item-1"}]"#;
+    const IN2: &str = r#"[{"type":"text","text":"item-2"}]"#;
+    fn setup() {
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), IN1.into(), "[]".into(), false).unwrap();
+        <Mock as ScriptGuest>::install("rater".into(), IN2.into(), "[]".into(), false).unwrap();
+        fake::who("local/rating");
+    }
+    #[test]
+    fn regress_s239_mock_page_has_no_inline_script() {
+        let html = include_str!("../../ui/index.html");
+        let mut rest = html;
+        while let Some(i) = rest.find("<script") {
+            let end = i + rest[i..].find('>').unwrap();
+            assert!(rest[i..=end].contains("src="), "inline <script> is blocked by Watane's CSP (script-src 'self')");
+            rest = &rest[end + 1..];
+        }
+    }
+    #[test]
+    fn adv_s239_start_key_after_delete() {
+        setup();
+        let a = <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        <Mock as Guest>::delete(a.clone()).unwrap();
+        let b = <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        assert_eq!(a,b);
+        assert!(<Mock as Guest>::list(None,64).unwrap().is_empty());
+    }
+    #[test]
+    fn adv_s239_say_key_reused_on_other_session() {
+        setup();
+        let a=<Mock as Guest>::start("ka".into(),"rater".into(),"{}".into(),IN1.into()).unwrap();
+        let b=<Mock as Guest>::start("kb".into(),"rater".into(),"{}".into(),IN1.into()).unwrap();
+        <Mock as Guest>::say(a,"k2".into(),IN2.into()).unwrap();
+        assert!(matches!(<Mock as Guest>::say(b,"k2".into(),IN2.into()),Err(Error::Refused(_))));
+    }
+    #[test]
+    fn adv_s239_say_reuses_start_key() {
+        setup();
+        let a=<Mock as Guest>::start("k".into(),"rater".into(),"{}".into(),IN1.into()).unwrap();
+        assert!(matches!(<Mock as Guest>::say(a,"k".into(),IN2.into()),Err(Error::Refused(_))));
+    }
+    #[test]
+    fn held_s239_owner_scope_and_idempotence() {
+        setup();
+        let a=<Mock as Guest>::start("k".into(),"rater".into(),"{}".into(),IN1.into()).unwrap();
+        assert_eq!(<Mock as Guest>::start("k".into(),"rater".into(),"{}".into(),IN1.into()).unwrap(),a);
+        assert_eq!(<Mock as Guest>::read(a.clone(),0,None,64).unwrap().last,2);
+        <Mock as Guest>::say(a.clone(),"more".into(),IN2.into()).unwrap();
+        let n=<Mock as Guest>::read(a.clone(),0,None,64).unwrap().last;
+        <Mock as Guest>::say(a.clone(),"more".into(),IN2.into()).unwrap();
+        assert_eq!(<Mock as Guest>::read(a.clone(),0,None,64).unwrap().last,n);
+        fake::who("local/ranking");
+        assert!(matches!(<Mock as Guest>::read(a.clone(),0,None,64),Err(Error::NotOwner)));
+        assert!(matches!(<Mock as Guest>::attach(a.clone(),0,"{}".into()),Err(Error::NotOwner)));
+        assert!(matches!(<Mock as Guest>::say(a.clone(),"other".into(),IN2.into()),Err(Error::NotOwner)));
+        assert!(matches!(<Mock as Guest>::rename(a.clone(),"title".into()),Err(Error::NotOwner)));
+        assert!(matches!(<Mock as Guest>::delete(a.clone()),Err(Error::NotOwner)));
+        assert!(<Mock as Guest>::list(None,64).unwrap().is_empty());
+        assert!(<Mock as ScriptGuest>::install("rater".into(),IN1.into(),"[]".into(),false).is_err());
+        assert!(<Mock as ScriptGuest>::clear().is_err());
+        fake::who("local/rating");
+        assert_eq!(<Mock as Guest>::read(a,0,None,64).unwrap().last,n);
     }
 }
