@@ -5,7 +5,7 @@
 # kernel/ `cargo fmt --check`, `cargo test`, then `cargo clippy --all-targets -- -D warnings` when kernel/Cargo.toml exists;
 # provider/logic `cargo fmt --check`, `cargo test`, `cargo clippy -- -D warnings` when provider/logic/Cargo.toml exists;
 # provider-checked/logic the same (fmt, test, clippy) when provider-checked/logic/Cargo.toml exists;
-# console/ `npm ci` then `npm test` when console/package.json exists.
+# console/ `npm ci`, `npm test`, then `npm run typecheck` (tsc --noEmit) when console/package.json exists.
 # See factory/PLAN.md, slice S3, outcome 5 and the decision "One gate script".
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -65,6 +65,8 @@ if [ -f console/package.json ]; then
   (cd console && npm ci)
   echo "gate: console npm test"
   (cd console && npm test)
+  echo "gate: console npm run typecheck"
+  (cd console && npm run typecheck)
 else
   echo "gate: console skipped (no console/package.json)"
 fi

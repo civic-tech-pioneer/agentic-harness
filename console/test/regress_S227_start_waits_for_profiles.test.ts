@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 const src = readFileSync(join(__dirname, "host", "stage_c.mjs"), "utf8");
-const body = src.match(/async function startInPage\(page, folder, input\) \{[\s\S]*?\n\}/)[0];
+const body = src.match(/async function startInPage\(page, folder, input\) \{[\s\S]*?\n\}/)![0];
 const startInPage = new Function(`return (${body.replace("async function startInPage", "async function")})`)() as (p: unknown, f: string, i: string) => Promise<void>;
 function lateProfilesPage(lateMs: number) {
   const opened = Date.now(); const startOn = () => Date.now() - opened >= lateMs;

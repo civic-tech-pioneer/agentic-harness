@@ -48,7 +48,7 @@ Each behaviour is proven at the lowest level that shows it
 
 | Level | Command |
 |---|---|
-| Gate (links, mod contract, kernel, console) | `factory/gate.sh` (runs `.claude/factory/check-mod.sh`, then each part below that exists) |
+| Gate (links, mod contract, kernel, console) | `factory/gate.sh` (runs `.claude/factory/check-mod.sh`, then each part below that exists; the console part ends with `npm run typecheck`) |
 | Kernel crate | `cargo test` in `kernel/` (a workspace: the crate and `kernel/wasm`, the mod's wrapper, whose host-independent mappings it tests natively) |
 | Kernel component | `cargo build --release --target wasm32-wasip2 -p agent-mod` in `kernel/`, copied to `kernel/wasm/logic.wasm` (prebuilt logic, watane dev 7.1; git-ignored); the gate does both. `watane-dev test --json` in `kernel/wasm/` needs `ui/` copied there and a watane-dev that links host 19 (not before watane S96) |
 | Timer origin on Watane (slow) | `kernel/wasm/tests/harness/run.sh` tests Harness default and override on a disposable build of the kernel. `kernel/wasm/tests/production/run.sh` tests the real scheduler with scripted Responses. Both need Watane S136 or later. Both scripts need a Watane source checkout at `../../watane` relative to `kernel/` or at `WATANE_SRC`. Installed-agent CI runs both scripts on Watane v0.1.1. Both client builds write to `$watane/target` in that checkout unless `CARGO_TARGET_DIR` is set. Set `WATANE_SRC` to override the checkout for the production scheduler check too. |

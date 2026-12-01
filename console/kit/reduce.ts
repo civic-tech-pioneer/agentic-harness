@@ -198,7 +198,8 @@ function stoppedAnswers(v: SessionView, x: Internal) {
     if (t.kind !== "tool" || !t.ask || !d || d.outcome !== "allow" || kernelClosed(d) !== undefined) continue;
     const key = x.decided?.[t.ask.id];
     const k = key === undefined ? -1 : v.rows.findIndex((r) => r.kind === "decision" && r.key === key);
-    if (k >= 0) put(v, k, { ...v.rows[k]!, who: "Stopped", what: t.call.title, reason: "the turn was stopped before Claude got the answer" });
+    const r = k >= 0 ? v.rows[k] : undefined;
+    if (r?.kind === "decision") put(v, k, { ...r, who: "Stopped", what: t.call.title, reason: "the turn was stopped before Claude got the answer" });
   }
 }
 
