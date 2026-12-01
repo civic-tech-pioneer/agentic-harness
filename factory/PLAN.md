@@ -28,19 +28,9 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- No slice in flight. S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+ No slice in flight. S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
-
-### S227: upkeep, the stage C ~/.ssh refusal flake and S212's pin test (#210, #207)
-
-Sketched 2026-12-01 ~01:05 UTC by Deputy Rock. Builder codex by rule 3 (last two: watane S226 claude, watane S225 codex), reviewer claude. Exempt from size (upkeep).
-
-Issues, guards first: #210 (`installed-agent`, stage C, "home, outcome 4": the page did not name the `~/.ssh` refusal within 15 s at 7c0a8ebb, and passed on a rerun), #207 (`console/test/playwright_pin_S212.test.ts` reads the pinned version from `console/test/playwright-version`).
-
-Outcomes: #210's cause is named in the PR and fixed at its cause, or, if the test protects polish only, ignored with its cause after one diagnosis (factory/README.md, "Time and value"); #207 done; the PR body lists `Fixes #210` and `Fixes #207`; CI (`gate`, `installed-agent`) green.
-
-Touches: `console/test/host/stage_c*.mjs` and what #210's cause needs, `console/test/playwright_pin_S212.test.ts`. Protects: *guard* (#210), *polish* (#207).
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
@@ -65,6 +55,7 @@ Touches: `console/test/host/stage_c*.mjs` and what #210's cause needs, `console/
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-01 (Deputy Rock, S227): accepted as stage C test limits, which weaken no product boundary: the 500 ms no-question wait, the loose cause regex, `sessions.list max: 256`, and that sessions are counted only when the refusal shows.
 
 - 2026-11-29 (Deputy Scissors, S199 merge, rung 1): accepted R1 and R2. R1: bidirectional controls in the folder subject can change how the console's status line looks; display only, since the consent is answered in watane's own window, and the limit predates S199. R2: Esc on an out-of-date folder-consent view sends `sessions.cancel`; this is the same kind as the S145 A1.1 stale-Esc limit. Each gets a line in TECHNICAL 14 via #193. Undo: strip the controls in 18.5; for R2 an interface change in 2.3 (`sessions.cancel` carries no turn or consent id, so the page cannot re-check the grant; S203 r1).
 
