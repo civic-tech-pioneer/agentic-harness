@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Scripted agent sessions</title>
+<style>body{font:16px system-ui;max-width:48rem;margin:3rem auto;padding:0 1rem}label{display:block;margin:1rem 0}input,textarea{display:block;width:100%;font:14px monospace;padding:.5rem}textarea{height:6rem}button{padding:.6rem 1rem}pre{white-space:pre-wrap}</style>
+<h1>Scripted agent sessions</h1>
+<p>Test-only fixture. Install an answer for a capability role and exact ACP input. Sessions run without an agent backend or subscription.</p>
+<form id="install">
+<label>Role <input name="profile" required placeholder="rater"></label>
+<label>Subject (ACP input JSON) <textarea name="subject" required>[{"type":"text","text":"item-1"}]</textarea></label>
+<label>Answer (ACP content blocks JSON) <textarea name="answer" required>[{"type":"text","text":"rated"}]</textarea></label>
+<label><input name="failed" type="checkbox" style="display:inline;width:auto"> Fail this turn</label>
+<button>Install answer</button>
+</form>
+<button id="clear">Clear scripts and sessions</button>
+<pre id="status" role="status"></pre>
+<script src="/watane.js"></script>
+<script>
+const status = document.getElementById('status');
+document.getElementById('install').onsubmit = async (e) => {
+  e.preventDefault(); const f = e.target;
+  try { const r = await window.watane.call('script.install', {profile:f.profile.value,subject:f.subject.value,answer:f.answer.value,failed:f.failed.checked}); status.textContent = JSON.stringify(r); }
+  catch (error) { status.textContent = String(error); }
+};
+document.getElementById('clear').onclick = async () => {
+  try { status.textContent = JSON.stringify(await window.watane.call('script.clear', {})); }
+  catch (error) { status.textContent = String(error); }
+};
+</script>
