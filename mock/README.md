@@ -19,3 +19,13 @@ A capability test installs this mod in a disposable home, links its
 its role/subject answers, then runs its ordinary client calls. The production
 kernel is installed in a separate home and uses the same client WIT. The
 mock's `script` export is fixture control, not a capability client grant.
+
+To script a capability preview, build the mock as above, run
+`watane-dev add <path-to-mock>` from the capability mod, and start
+`watane-dev serve --json`. In `result.pages`, open the page with slug `agent`.
+The page form installs an answer, or a browser test on that page calls
+`window.watane.call("script.install", {profile, subject, answer, failed})`.
+The `subject` and `answer` arguments are JSON strings as described above.
+A capability's `watane-dev test` contract cannot call this other mod's page;
+use the served browser for script setup. The extra `script` import suggested
+by `watane-dev add` is fixture control and should not be imported by clients.
