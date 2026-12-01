@@ -31,6 +31,31 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S261: every page of the mod in Drift, the house style (the human, 2026-12-01)
+
+Story: a participant opens the console, the profile manager and the checked provider's page and
+sees watane's house style, Drift, in light and dark as their system asks: the same look as the app
+and every other mod. Contract: `design/TECHNICAL.md` 18.4 (rewritten for this slice). Builder
+claude, reviewer codex. `deputy compares` (design page https://claude.ai/artifact/KfVzrKiC8cWELAt39CW1zD,
+design system https://claude.ai/artifact/RYuTQRvgF9VC58Z6zjaZ5w).
+
+Outcomes:
+1. Each page (console, manager, `provider-checked/ui`) loads one copy of watane's `drift.css` and its
+   fonts (Geist, Space Mono, OFL texts) from the mod's own `ui/`; no request leaves the origin.
+2. One palette: each page's own token names alias Drift's; no colour value is defined twice.
+3. A contrast test like watane's `dev/tests/it/drift.rs` passes: text 4.5:1, control edges and focus
+   rings 3:1 over the token pairs the pages use, light and dark; controls at least 32 px; reduced
+   motion and reduced transparency fall back (no animation, solid surfaces).
+4. The PR holds light and dark screenshots of each view (console: session, new session, needs-you;
+   manager; checked provider's page). Never the app's consent treatment (watane F-LOOK-4).
+5. Every existing test stays green (`factory/gate.sh`, `npm run test:slow`).
+
+Touches: `console/` (`src/theme.css`, `kit/styles/kit.css`, fonts), `manager/` (`src/style.css`),
+`provider-checked/ui/`, the built `ui/` (rebuilt, never hand-edited), a contrast test.
+Source of Drift: watane `dev/template/ui/drift.css` and `dev/template/ui/fonts/` from
+civic-tech-pioneer/watane#322 (on `main` once merged; until then branch `spec/house-style-drift`).
+Leaves out: layout and words (the frames keep them), any new behaviour. Polish slice, no boundary.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,

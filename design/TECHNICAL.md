@@ -4089,13 +4089,27 @@ The frames give layout, spacing and words; these values are fixed:
   the session's stream carries a `usage` item (9.4); the kernel pushes `usage`
   for OpenAI from stage D (9.5) and conditionally for Claude from stage F
   (9.7).
-- The manager's look: Inter, JetBrains Mono for code; light and dark token
-  sets of the frames (`--bg #F6F6F4`, `--panel #FFFFFF`, `--ink #18181B`,
-  `--muted #5D5E66`, `--line #E3E3DF`, `--accent #3355D6`, and their dark
-  values).
-- Buttons 36 px, chips 32 px, rows at least 44 px. Radii: 9 px for buttons,
-  12 to 14 px for cards, 18 px for the input. An outer radius is the inner
-  one plus the padding.
+- The look is Drift, watane's house style (the human, 2026-12-01; watane
+  FUNCTIONAL 2.12, F-LOOK-1 to F-LOOK-4; dev TECHNICAL 4.2), on every page of
+  this mod: the console, the manager and the checked provider's page. Each
+  page loads one copy of watane's `dev/template/ui/drift.css` and its fonts
+  (Geist for text, Space Mono for numbers and labels, with their OFL texts),
+  served from the mod's own `ui/` by same-origin `@font-face`; no other
+  origin. There is one palette: a page's own token names, where it keeps any,
+  are aliases of Drift's (`--panel` is `--surface`, `--font-sans` is
+  `--f-text`, `--font-mono` is `--f-mono`, and so on), never values of their
+  own. Light and dark follow the system setting.
+- Drift's rules hold on each page: text 4.5:1 and control edges and focus
+  rings 3:1 in both themes (WCAG 2.2 AA), checked by a contrast test over the
+  token pairs a page uses; no state by colour alone; controls at least 32 px
+  high, each with a visible focus ring; nothing moves on its own under
+  reduced motion and every surface is solid under reduced transparency; one
+  primary action per view; Undo over "Are you sure?".
+- Never the app's consent treatment (a solid surface, an ink double ring, a
+  mono consent mark): it is watane's alone (F-LOOK-4). Consents are answered
+  in watane's own window; the console only says that one waits.
+- Sizes and radii are Drift's: cards 12 px, controls 8 px, the input 20 px;
+  rows at least 44 px. An outer radius is the inner one plus the padding.
 
 ### 18.5 The status line
 
