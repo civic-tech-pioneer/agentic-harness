@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 const repo = join(__dirname, "..", "..");
 const read = (p: string) => readFileSync(join(repo, p), "utf8");
+const pinnedVersion = read("console/test/playwright-version").trim();
 
 describe("one Playwright pin", () => {
   it("is one exact version", () => {
@@ -32,7 +33,7 @@ describe("cloud setup installs the pinned Playwright", () => {
     try {
       const project = join(dir, "project");
       mkdirSync(join(project, "console", "test"), { recursive: true });
-      writeFileSync(join(project, "console", "test", "playwright-version"), "1.58.2\n");
+      writeFileSync(join(project, "console", "test", "playwright-version"), `${pinnedVersion}\n`);
       const groot = join(dir, "groot");
       mkdirSync(groot);
       if (installed !== null) {
@@ -75,12 +76,12 @@ describe("cloud setup installs the pinned Playwright", () => {
     }
   };
   it("installs the pin when none is installed", () => {
-    expect(run(null)).toContain("install -g --silent playwright@1.58.2");
+    expect(run(null)).toContain(`install -g --silent playwright@${pinnedVersion}`);
   });
   it("installs the pin over another version", () => {
-    expect(run("1.65.1")).toContain("install -g --silent playwright@1.58.2");
+    expect(run("0.0.0")).toContain(`install -g --silent playwright@${pinnedVersion}`);
   });
   it("leaves the pinned version alone", () => {
-    expect(run("1.58.2")).toBe("");
+    expect(run(pinnedVersion)).toBe("");
   });
 });
