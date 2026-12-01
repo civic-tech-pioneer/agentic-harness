@@ -8,12 +8,14 @@ interface api {
   record transcript-page { entries: list<string>, last: u64 }
   read: func(session: string, after: u64, before: option<u64>, max: u32) -> result<transcript-page, string>;
   attach: func(session: string, after: u64, caps: string) -> result<string, string>;
+  attach-items: func() -> list<string>;
   delete: func(session: string) -> result<_, string>;
   %list: func() -> result<list<string>, string>;
 }
 
 world client {
   import mods:agent/sessions@0.1.0;
+  import watane:host/state@0.1.0;
   export api;
   export watane:host/stream-sink@0.1.0;
 }

@@ -58,10 +58,19 @@ async function conformance(client, label) {
     const turn = es.findIndex((e, i) => i > message && e.kind === "turn" && e.body?.state === "idle");
     return message >= 0 && turn > message ? es : null;
   });
+  assert.equal(entries[0].kind, "message", `${label}: first entry is a message`);
+  assert.equal(entries[0].body?.role, "user", `${label}: first entry is the user`);
+  assert.deepEqual(entries[0].body?.content, JSON.parse(input), `${label}: first entry has input`);
   const message = entries.find((e) => e.kind === "message" && e.body?.role === "agent");
   assert.ok(message.body.content.some((b) => b.text === "rated"), `${label}: scripted answer`);
   assert.ok(entries.some((e) => e.kind === "turn" && e.body?.stop?.kind === "completed"), `${label}: completed turn`);
   assert.ok(typeof ok(await api(client, "attach", { session: id, after: 0, caps: "{}" }), `${label}: attach`) === "string");
+  const attached = await until(`${label}: attach replay`, async () => {
+    const items = (await api(client, "attach-items")).map((s) => JSON.parse(s)?._meta?.watane);
+    return items.some((item) => item?.type === "synced") ? items : null;
+  });
+  assert.deepEqual(attached.filter((item) => item?.type === "entry").map((item) => item.entry.i), entries.map((entry) => entry.i), `${label}: attach replays every entry`);
+  assert.equal(attached.find((item) => item?.type === "synced")?.through, entries.at(-1).i, `${label}: attach synced through last entry`);
   assert.ok(ok(await api(client, "list"), `${label}: list`).includes(id), `${label}: listed`);
   ok(await api(client, "delete", { session: id }), `${label}: delete`);
   assert.ok(!ok(await api(client, "list"), `${label}: list after delete`).includes(id), `${label}: deleted`);
@@ -76,7 +85,8 @@ try {
   if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
   run("npm", ["run", "build"], consoleDir);
   run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
-  run("cargo", ["build", "--release", "--target", "wasm32-wasip2"], join(root, "mock", "logic"));
+  const mockComponent = join(root, "mock", "logic", "target", "wasm32-wasip2", "release", "agent_mock.wasm");
+  if (!existsSync(mockComponent)) run("cargo", ["build", "--release", "--target", "wasm32-wasip2"], join(root, "mock", "logic"));
   const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
   const mockTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "mock", "logic"))).target_directory;
   for (const label of ["mock", "kernel"]) {
