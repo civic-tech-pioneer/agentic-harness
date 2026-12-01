@@ -288,7 +288,12 @@ impl Guest for Mock {
             "message",
             serde_json::json!({"role":"user","content":serde_json::from_str::<serde_json::Value>(&input).unwrap_or(serde_json::json!([]))}),
         );
-        entry(&mut s, "turn", serde_json::json!({"state":"running"}));
+        let since = s.updated;
+        entry(
+            &mut s,
+            "turn",
+            serde_json::json!({"state":"running","since":since}),
+        );
         run(&mut s, &script);
         d.sessions.push(s);
         d.keys.push(Kept {
