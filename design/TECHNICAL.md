@@ -4327,7 +4327,7 @@ may call them. `profile` is a role name; `subject` is the exact JSON ACP
 content-block input passed to `sessions.start` or `say`; `answer` is a JSON ACP
 content-block array. A matching input writes an agent `message` entry and an
 `idle` `turn` entry, with `stop.kind` `completed` or `failed`. Unknown role and
-subject pairs are refused. The mock lists installed roles through `profiles`;
+subject pairs are refused. A start first writes the user's `message` and a running `turn`, matching the kernel's first entry; then it writes the scripted response and idle turn. The mock lists installed roles through `profiles`;
 `check` reports a missing role. Each client's session ids, keys, transcript,
 read and attach stream are scoped by `caller.identity()` as in 2.3. Repeated
 keys return the earlier result, even after `delete`; a key used for another

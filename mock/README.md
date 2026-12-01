@@ -2,9 +2,9 @@
 
 Test-only Watane mod exporting `mods:agent@0.1.0` `sessions`. It is installed in test homes and cloud previews, never published or offered as a participant backend. It has no provider, HTTP, or subscription grants.
 
-The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact JSON `input` argument to `sessions.start` or `say` (ACP content blocks). `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted input writes an agent `message` followed by an `idle` `turn`; `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
+The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact JSON `input` argument to `sessions.start` or `say` (ACP content blocks). `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted start writes the user `message` and a running `turn` before the scripted agent `message` and `idle` `turn`; a later `say` writes the user message before the scripted response. `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
 
-To build and run its Watane contract test:
+To build and run its Watane contract test, use watane-dev v0.1.1 and ensure its vendored crate allowlist is available at `~/.cache/watane-dev/vendor` (or set `WATANE_DEV_VENDOR` to that directory):
 
 ```sh
 cd mock/logic

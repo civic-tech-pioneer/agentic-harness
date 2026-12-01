@@ -179,11 +179,10 @@ impl ScriptGuest for Mock {
         if owner() != "page" {
             return Err("only the mock page installs scripts".into());
         }
-        if profile.is_empty()
-            || profile.len() > 64
-            || subject.len() > 65536
-            || answer.len() > 262144
-        {
+        if profile.is_empty() {
+            return Err("role must not be empty".into());
+        }
+        if profile.len() > 64 || subject.len() > 65536 || answer.len() > 262144 {
             return Err("invalid script size".into());
         }
         if serde_json::from_str::<serde_json::Value>(&subject).is_err() {
@@ -284,7 +283,11 @@ impl Guest for Mock {
             updated: 0,
             live: None,
         };
-        entry(&mut s, "message", serde_json::json!({"role":"user","content":serde_json::from_str::<serde_json::Value>(&input).unwrap_or(serde_json::json!([]))}));
+        entry(
+            &mut s,
+            "message",
+            serde_json::json!({"role":"user","content":serde_json::from_str::<serde_json::Value>(&input).unwrap_or(serde_json::json!([]))}),
+        );
         entry(&mut s, "turn", serde_json::json!({"state":"running"}));
         run(&mut s, &script);
         d.sessions.push(s);
@@ -571,7 +574,6 @@ mod tests {
             get_for(&d, "missing", "local/rating"),
             Err(Error::UnknownSession)
         ));
-
     }
 }
 
@@ -733,30 +735,52 @@ mod review_tests {
     #[test]
     fn ac_s245_owner_keys_and_replay_scope() {
         setup();
-        let a = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
-        assert!(matches!(<Mock as Guest>::say(a.clone(), "shared".into(), IN2.into()), Err(Error::Refused(_))));
+        let a = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into())
+            .unwrap();
+        assert!(matches!(
+            <Mock as Guest>::say(a.clone(), "shared".into(), IN2.into()),
+            Err(Error::Refused(_))
+        ));
         <Mock as Guest>::say(a.clone(), "say-key".into(), IN2.into()).unwrap();
         fake::who("local/ranking");
-        let b = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        let b = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into())
+            .unwrap();
         assert_ne!(a, b);
         <Mock as Guest>::say(b, "ranking-say".into(), IN2.into()).unwrap();
-        assert!(matches!(<Mock as Guest>::say(a, "ranking-say".into(), IN2.into()), Err(Error::NotOwner)));
+        assert!(matches!(
+            <Mock as Guest>::say(a, "ranking-say".into(), IN2.into()),
+            Err(Error::NotOwner)
+        ));
     }
     #[test]
     fn ac_s245_key_and_input_limits() {
         setup();
         let long = "k".repeat(257);
-        assert!(matches!(<Mock as Guest>::start(long.clone(), "rater".into(), "{}".into(), IN1.into()), Err(Error::TooLarge(256))));
-        let a = <Mock as Guest>::start("start".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
-        assert!(matches!(<Mock as Guest>::say(a.clone(), long, IN2.into()), Err(Error::TooLarge(256))));
-        assert!(matches!(<Mock as Guest>::say(a, "say".into(), "x".repeat(262145)), Err(Error::TooLarge(262144))));
+        assert!(matches!(
+            <Mock as Guest>::start(long.clone(), "rater".into(), "{}".into(), IN1.into()),
+            Err(Error::TooLarge(256))
+        ));
+        let a = <Mock as Guest>::start("start".into(), "rater".into(), "{}".into(), IN1.into())
+            .unwrap();
+        assert!(matches!(
+            <Mock as Guest>::say(a.clone(), long, IN2.into()),
+            Err(Error::TooLarge(256))
+        ));
+        assert!(matches!(
+            <Mock as Guest>::say(a, "say".into(), "x".repeat(262145)),
+            Err(Error::TooLarge(262144))
+        ));
     }
     #[test]
     fn ac_s245_start_begins_with_user_message_and_running_turn() {
         setup();
-        let a = <Mock as Guest>::start("start".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        let a = <Mock as Guest>::start("start".into(), "rater".into(), "{}".into(), IN1.into())
+            .unwrap();
         let entries = <Mock as Guest>::read(a, 0, None, 64).unwrap().entries;
-        let entries: Vec<serde_json::Value> = entries.iter().map(|e| serde_json::from_str(e).unwrap()).collect();
+        let entries: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap())
+            .collect();
         assert_eq!(entries[0]["body"]["role"], "user");
         assert_eq!(entries[0]["body"]["content"][0]["text"], "item-1");
         assert_eq!(entries[1]["body"]["state"], "running");
@@ -781,6 +805,14 @@ mod review_tests {
             <Mock as Guest>::list(None, 0),
             Err(Error::Refused(_))
         ));
+    }
+    #[test]
+    fn ac_s245_empty_role_names_role() {
+        fake::reset();
+        assert_eq!(
+            <Mock as ScriptGuest>::install("".into(), "[]".into(), "[]".into(), false),
+            Err("role must not be empty".into())
+        );
     }
     #[test]
     fn polish_s239_unknown_role_uses_profile_field() {
