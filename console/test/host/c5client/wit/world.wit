@@ -1,0 +1,18 @@
+package mods:c5client@0.1.0;
+
+/// Test-only C5 caller (S239). Every function forwards to the linked sessions provider.
+interface api {
+  profiles: func() -> list<string>;
+  check: func(profile: string, overlay: string) -> list<string>;
+  start: func(key: string, profile: string, input: string) -> result<string, string>;
+  record transcript-page { entries: list<string>, last: u64 }
+  read: func(session: string, after: u64, before: option<u64>, max: u32) -> result<transcript-page, string>;
+  attach: func(session: string, after: u64, caps: string) -> result<string, string>;
+  delete: func(session: string) -> result<_, string>;
+  %list: func() -> result<list<string>, string>;
+}
+
+world client {
+  import mods:agent/sessions@0.1.0;
+  export api;
+}

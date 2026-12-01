@@ -1,0 +1,129 @@
+// S239 C5: one tool-less client suite on the real kernel and on the scripted mock.
+// Slow: each leg starts a real Watane preview and the kernel leg uses the fake Claude binary.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { launch } from "../slow-kit.mjs";
+import { NotRun } from "./outcome.mjs";
+
+const consoleDir = fileURLToPath(new URL("../..", import.meta.url));
+const root = join(consoleDir, "..");
+const temp = mkdtempSync(join(tmpdir(), "c5-s239-"));
+const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
+const input = '[{"type":"text","text":"item-1"}]';
+const answer = '[{"type":"text","text":"rated"}]';
+const clientIdentity = "local/c5client";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const run = (bin, args, cwd) => execFileSync(bin, args, { cwd, env, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", timeout: 900_000 });
+const stage = (from, to) => cpSync(from, to, { recursive: true, filter: (p) => !p.split("/").some((x) => ["target", "logic.wasm", "node_modules"].includes(x)) });
+function dev(dir, ...args) {
+  const r = spawnSync("watane-dev", [...args, "--json", "--dir", dir], { env, encoding: "utf8", timeout: 900_000 });
+  if (r.error?.code === "ENOENT") throw new NotRun("watane-dev is missing from PATH");
+  assert.equal(r.status, 0, `watane-dev ${args.join(" ")}: ${r.stdout || r.stderr}`);
+  return JSON.parse(r.stdout).result;
+}
+async function until(what, f, ms = 20_000) {
+  const end = Date.now() + ms; let last;
+  while (Date.now() < end) {
+    try { last = await f(); if (last) return last; } catch (e) { last = e; }
+    await sleep(200);
+  }
+  throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
+}
+const pageOf = (preview, slug) => preview.pages.find((p) => p.slug === slug || p.local === slug)?.url;
+async function pageAt(browser, url) {
+  assert.ok(url, "preview has the page");
+  const page = await browser.newPage(); await page.goto(url); await page.waitForFunction(() => window.watane); return page;
+}
+const call = (page, fn, args = {}) => page.evaluate(([fn, args]) => window.watane.call(fn, args), [fn, args]);
+const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
+const ok = (r, what) => { assert.ok(r && Object.hasOwn(r, "ok"), `${what}: ${JSON.stringify(r)}`); return r.ok; };
+
+// The same assertions run on each provider. A changed mock that duplicates a key or
+// reverses message and turn fails here, as does a client WIT mismatch.
+async function conformance(client, label) {
+  const profiles = await api(client, "profiles");
+  assert.ok(profiles.includes("rater"), `${label}: profile visible`);
+  assert.deepEqual(await api(client, "check", { profile: "rater", overlay: "{}" }), [], `${label}: profile checks`);
+  const start = () => api(client, "start", { key: "c5-key", profile: "rater", input });
+  const id = ok(await start(), `${label}: start`);
+  assert.equal(ok(await start(), `${label}: repeated start`), id, `${label}: start key is idempotent`);
+  const entries = await until(`${label}: agent message and idle turn`, async () => {
+    const p = ok(await api(client, "read", { session: id, after: 0, before: null, max: 256 }), `${label}: read`);
+    const es = p.entries.map((s) => JSON.parse(s));
+    const message = es.findIndex((e) => e.kind === "message" && e.body?.role === "agent");
+    const turn = es.findIndex((e, i) => i > message && e.kind === "turn" && e.body?.state === "idle");
+    return message >= 0 && turn > message ? es : null;
+  });
+  const message = entries.find((e) => e.kind === "message" && e.body?.role === "agent");
+  assert.ok(message.body.content.some((b) => b.text === "rated"), `${label}: scripted answer`);
+  assert.ok(entries.some((e) => e.kind === "turn" && e.body?.stop?.kind === "completed"), `${label}: completed turn`);
+  assert.ok(typeof ok(await api(client, "attach", { session: id, after: 0, caps: "{}" }), `${label}: attach`) === "string");
+  assert.ok(ok(await api(client, "list"), `${label}: list`).includes(id), `${label}: listed`);
+  ok(await api(client, "delete", { session: id }), `${label}: delete`);
+  assert.ok(!ok(await api(client, "list"), `${label}: list after delete`).includes(id), `${label}: deleted`);
+  console.log(`PASS C5 ${label}: tool-less client, repeated key, message then idle, attach, delete`);
+}
+
+let browser, preview, activeClient;
+try {
+  for (const bin of ["watane-dev", "watane", "fake-claude", "cargo"]) if (spawnSync(bin, ["--version"]).error?.code === "ENOENT") throw new NotRun(`${bin} is missing from PATH`);
+  browser = await launch().catch((e) => { throw new NotRun(`Chromium cannot start: ${e.message.split("\n")[0]}`); });
+  const vendor = join(process.env.HOME ?? "", ".cache", "watane-dev", "vendor");
+  if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
+  run("npm", ["run", "build"], consoleDir);
+  run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
+  run("cargo", ["build", "--release", "--target", "wasm32-wasip2"], join(root, "mock", "logic"));
+  const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
+  const mockTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "mock", "logic"))).target_directory;
+  for (const label of ["mock", "kernel"]) {
+    const folder = join(temp, label); const agent = join(folder, "agent");
+    const client = join(folder, "c5client");
+    stage(join(root, label === "mock" ? "mock" : "kernel/wasm"), agent);
+    stage(join(consoleDir, "test", "host", "c5client"), client);
+    const built = label === "mock" ? join(mockTarget, "wasm32-wasip2", "release", "agent_mock.wasm")
+      : join(kernelTarget, "wasm32-wasip2", "release", "agent_mod.wasm");
+    cpSync(built, join(agent, "logic.wasm"));
+    if (label === "kernel") {
+      rmSync(join(agent, "ui"), { recursive: true, force: true }); cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
+      dev(agent, "add", join(root, "provider"));
+    }
+    dev(client, "add", agent);
+    preview = dev(client, "serve", "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
+    activeClient = client;
+    const clientPage = await pageAt(browser, pageOf(preview, "c5client"));
+    const agentPage = await pageAt(browser, pageOf(preview, "agent"));
+    if (label === "mock") {
+      ok(await call(agentPage, "script.install", { profile: "rater", subject: input, answer, failed: false }), "install script");
+    } else {
+      const fake = join(dirname(preview.home), "claude", "fake-claude.json");
+      if (!existsSync(fake)) throw new NotRun("preview did not supply fake Claude");
+      writeFileSync(fake, JSON.stringify({ steps: [{ do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" }] }));
+      await api(clientPage, "profiles"); // registers the client with the kernel
+      const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href);
+      await manager.getByRole("button", { name: "Open" }).click();
+      await manager.locator(".wm-code").waitFor({ timeout: 15_000 });
+      ok(await call(manager, "manage.put-profile", { name: "rater", profile: '{"backend":"claude","tools":[]}' }), "store profile");
+      await until("stored rater", async () => ok(await call(manager, "manage.profiles", { after: null, max: 64 }), "stored profiles").some((p) => p.name === "rater"));
+      ok(await call(manager, "manage.allow", { client: clientIdentity, profile: "rater" }), "allow profile");
+      await until("rater allowed", async () => (await api(clientPage, "profiles")).includes("rater"));
+      await manager.close();
+    }
+    await conformance(clientPage, label);
+    await clientPage.close(); await agentPage.close();
+    dev(client, "serve", "--stop");
+    activeClient = null;
+  }
+} catch (e) {
+  const notRun = e instanceof NotRun;
+  console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:c5: ${e.stack ?? e}`);
+  if (preview?.log && existsSync(preview.log)) console.error(readFileSync(preview.log, "utf8").split("\n").slice(-30).join("\n"));
+  process.exitCode = notRun ? 2 : 1;
+} finally {
+  await browser?.close();
+  if (activeClient) { try { dev(activeClient, "serve", "--stop"); } catch {} }
+  rmSync(temp, { recursive: true, force: true });
+}

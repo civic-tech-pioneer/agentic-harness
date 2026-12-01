@@ -4333,7 +4333,8 @@ read and attach stream are scoped by `caller.identity()` as in 2.3. Repeated
 keys return the earlier result. A test installs answers before starting its
 client; it does not depend on clock time or a provider's output.
 
-The conformance check for the shared C5 surface runs against this mock and the
-real kernel separately. The mock's narrower behavior is explicit: it has no
+`console/test/host/c5_s239.mjs` runs one C5 conformance function with the
+fixture client `console/test/host/c5client/` against this mock and the real
+kernel in separate served Watane homes. The mock's narrower behavior is explicit: it has no
 workspace launch, asks, tool calls, queue, or live backend turn. Those methods
 return the 2.3 error types or the empty queue. It is only for tool-less roles.

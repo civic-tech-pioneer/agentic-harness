@@ -1,0 +1,2 @@
+name = "C5 fixture client"
+summary = "Test-only tool-less client for the kernel and scripted sessions mock."
