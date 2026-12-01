@@ -38,6 +38,23 @@ else
   echo "gate: kernel skipped (no kernel/Cargo.toml)"
 fi
 
+if [ -f mock/logic/Cargo.toml ]; then
+  echo "gate: mock cargo fmt --check"
+  (cd mock/logic && cargo fmt --check)
+  echo "gate: mock cargo test"
+  (cd mock/logic && cargo test --lib)
+  echo "gate: mock cargo clippy"
+  (cd mock/logic && cargo clippy --all-targets -- -D warnings)
+  echo "gate: mock component build"
+  (cd mock/logic && cargo build --release --target wasm32-wasip2)
+  mock_target=$(cd mock/logic && cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+  cp "$mock_target/wasm32-wasip2/release/agent_mock.wasm" mock/logic.wasm
+  if command -v watane-dev >/dev/null 2>&1; then
+    echo "gate: mock Watane contract"
+    (cd mock && watane-dev test --json)
+  fi
+fi
+
 if [ -f provider/logic/Cargo.toml ]; then
   echo "gate: provider cargo fmt --check"
   (cd provider/logic && cargo fmt --check)

@@ -1,0 +1,144 @@
+{
+  "steps": [
+    {
+      "call": "script.install",
+      "args": {
+        "profile": "rater",
+        "subject": "[{\"type\":\"text\",\"text\":\"item-1\"}]",
+        "answer": "[{\"type\":\"text\",\"text\":\"rated\"}]",
+        "failed": false
+      }
+    },
+    {
+      "call": "sessions.profiles",
+      "returns": [
+        {
+          "name": "rater",
+          "backend": "mock",
+          "model": null
+        }
+      ]
+    },
+    {
+      "call": "sessions.check",
+      "args": {
+        "profile": "rater",
+        "overlay": "{}"
+      },
+      "returns": []
+    },
+    {
+      "call": "sessions.start",
+      "args": {
+        "key": "k1",
+        "profile": "rater",
+        "overlay": "{}",
+        "input": "[{\"type\":\"text\",\"text\":\"item-1\"}]"
+      },
+      "returns": {
+        "ok": "mock-1"
+      }
+    },
+    {
+      "call": "sessions.start",
+      "args": {
+        "key": "k1",
+        "profile": "rater",
+        "overlay": "{}",
+        "input": "[{\"type\":\"text\",\"text\":\"item-1\"}]"
+      },
+      "returns": {
+        "ok": "mock-1"
+      }
+    },
+    {
+      "call": "script.install",
+      "args": {
+        "profile": "rater",
+        "subject": "[{\"type\":\"text\",\"text\":\"item-2\"}]",
+        "answer": "[{\"type\":\"text\",\"text\":\"also rated\"}]",
+        "failed": true
+      }
+    },
+    {
+      "call": "sessions.attach",
+      "args": {
+        "session": "mock-1",
+        "after": 0,
+        "caps": "{}"
+      }
+    },
+    {
+      "call": "sessions.say",
+      "args": {
+        "session": "mock-1",
+        "key": "k2",
+        "input": "[{\"type\":\"text\",\"text\":\"item-2\"}]"
+      },
+      "returns": {
+        "ok": 3
+      }
+    },
+    {
+      "call": "sessions.say",
+      "args": {
+        "session": "mock-1",
+        "key": "k2",
+        "input": "[{\"type\":\"text\",\"text\":\"item-2\"}]"
+      },
+      "returns": {
+        "ok": 3
+      }
+    },
+    {
+      "call": "sessions.read",
+      "args": {
+        "session": "mock-1",
+        "after": 0,
+        "max": 10
+      }
+    },
+    {
+      "call": "sessions.list",
+      "args": {
+        "max": 10
+      }
+    },
+    {
+      "call": "sessions.start",
+      "args": {
+        "key": "k3",
+        "profile": "rater",
+        "overlay": "{}",
+        "input": "[{\"type\":\"text\",\"text\":\"missing\"}]"
+      },
+      "returns": {
+        "err": {
+          "refused": [
+            {
+              "field": "input",
+              "backend": "mock",
+              "model": "",
+              "reason": "no installed answer for role and subject"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "sessions.delete",
+      "args": {
+        "session": "mock-1"
+      }
+    },
+    {
+      "call": "sessions.list",
+      "args": {
+        "max": 10
+      },
+      "returns": {
+        "ok": []
+      }
+    }
+  ]
+}

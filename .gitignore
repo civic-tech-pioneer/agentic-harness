@@ -6,3 +6,4 @@ factory/runs/
 kernel/target*
 kernel/wasm/logic.wasm
 kernel/wasm/ui
+mock/logic.wasm

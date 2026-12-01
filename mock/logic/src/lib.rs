@@ -1,4 +1,4 @@
-wit_bindgen::generate!({ world: "mock", path: "wit", generate_all });
+wit_bindgen::generate!({ world: "mock", path: "../wit", generate_all });
 
 use exports::mods::agent::script::Guest as ScriptGuest;
 use exports::mods::agent::sessions::{
@@ -81,9 +81,13 @@ fn get_mut<'a>(d: &'a mut Data, id: &str) -> Result<&'a mut Session, Error> {
 }
 fn entry(s: &mut Session, kind: &str, body: serde_json::Value) {
     let i = s.entries.len() as u64 + 1;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     s.entries
-        .push(serde_json::json!({"v":1,"i":i,"kind":kind,"at":i,"body":body}).to_string());
-    s.updated = i;
+        .push(serde_json::json!({"v":1,"i":i,"kind":kind,"at":at,"body":body}).to_string());
+    s.updated = at;
 }
 fn answer(d: &Data, profile: &str, subject: &str) -> Result<Script, Error> {
     d.scripts
@@ -184,6 +188,11 @@ impl ScriptGuest for Mock {
         if owner() != "page" {
             return Err("only the mock page clears scripts".into());
         }
+        for s in load().sessions {
+            if let Some(id) = s.live {
+                streams::close(&id, &streams::Outcome::Closed);
+            }
+        }
         save(&Data::default());
         Ok(())
     }
@@ -221,13 +230,19 @@ impl Guest for Mock {
         overlay: String,
         input: String,
     ) -> Result<String, Error> {
-        if serde_json::from_str::<serde_json::Value>(&overlay).is_err() {
-            return Err(refusal("overlay", "invalid JSON"));
-        }
         let mut d = load();
         let who = owner();
         if let Some(s) = d.sessions.iter().find(|s| s.owner == who && s.key == key) {
             return Ok(s.id.clone());
+        }
+        if key.len() > 256 {
+            return Err(Error::TooLarge(256));
+        }
+        if input.len() > 262144 {
+            return Err(Error::TooLarge(262144));
+        }
+        if serde_json::from_str::<serde_json::Value>(&overlay).is_err() {
+            return Err(refusal("overlay", "invalid JSON"));
         }
         let script = answer(&d, &profile, &input)?;
         d.next += 1;
@@ -260,12 +275,12 @@ impl Guest for Mock {
     fn attach(session: String, after: u64, _caps: String) -> Result<String, Error> {
         let mut d = load();
         let s = get_mut(&mut d, &session)?;
+        if s.entries.len() as u64 > after.saturating_add(256) {
+            return Err(Error::Behind(s.entries.len() as u64));
+        }
         let id = streams::open().map_err(|e| Error::Backend(format!("{e:?}")))?;
         if let Some(old) = s.live.replace(id.clone()) {
             streams::close(&old, &streams::Outcome::Replaced);
-        }
-        if s.entries.len() as u64 > after.saturating_add(256) {
-            return Err(Error::Behind(s.entries.len() as u64));
         }
         for e in page(s, after, None, 256)?.entries {
             let entry: serde_json::Value = serde_json::from_str(&e).unwrap();
@@ -396,7 +411,15 @@ impl Guest for Mock {
 }
 impl ProducerGuest for Mock {
     fn ready(_s: String) {}
-    fn ended(_s: String, _outcome: streams::Outcome) {}
+    fn ended(stream: String, _outcome: streams::Outcome) {
+        let mut d = load();
+        for s in &mut d.sessions {
+            if s.live.as_deref() == Some(&stream) {
+                s.live = None;
+            }
+        }
+        save(&d);
+    }
 }
 
 #[cfg(test)]
