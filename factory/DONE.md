@@ -1048,3 +1048,15 @@ Outcomes: #210's cause is named in the PR and fixed at its cause, or, if the tes
 Touches: `console/test/host/stage_c*.mjs` and what #210's cause needs, `console/test/playwright_pin_S212.test.ts`. Protects: *guard* (#210), *polish* (#207).
 
   Merged 2026-12-01 ~02:50 UTC by Deputy Rock (PR #213, rebase b9460e49; builder codex (GPT-6 Sol), reviewer claude; r1 2/1, r2 0/2 approve; ~1 h 45 min in flight). Digest: stage C's host journey no longer flakes. Its page launches pressed Enter before Start was on, and Start stays off until the kernel lists the profiles; it now waits for Start (#210). The pin test reads the pin file (#207). User-sim ACCEPTED; adversary HELD. Follow-ups #214, #215, #216.
+
+### S228: upkeep, the console's dropped Enter, the typecheck error and S227's polish (#214, #216, #215)
+
+Sketched 2026-12-01 ~02:52 UTC by Deputy Rock. Builder claude by rule 3 (last two: S227 codex, watane S226 claude), reviewer codex. Exempt from size (upkeep).
+
+Issues, guards first: #216 (console typecheck fails at `console/kit/reduce.ts:201`), #214 (an Enter typed while the profiles load is dropped silently: the launch waits until the profiles answer, or the console says why it did not start), #215 (the S227 regression test's fake `waitForFunction` ignores its predicate).
+
+Outcomes: the console typecheck passes in the gate; on the real console, Alice types a prompt and presses Enter before the profiles have loaded, and either her session starts once they load or the page tells her why it did not, with her text kept; #215's test fails for an always-true wait; the PR body lists `Fixes #214`, `Fixes #215` and `Fixes #216`; CI (`gate`, `installed-agent`) green.
+
+Touches: `console/kit/`, `console/ui/` (`Dock.tsx`, `Console.tsx`), `console/test/regress_S227_start_waits_for_profiles.test.ts`. Protects: *guard* (#216), *polish* (#214, #215).
+
+  Merged 2026-12-01 ~03:30 UTC by Deputy Rock (PR #218, rebase; builder claude, reviewer codex (GPT-6 Sol); r1 0/1 approve; ~50 min in flight). Digest: Alice can press Enter before the profiles have loaded, and her session starts once they load, keeping her text (#214). The console typecheck passes (#216), and S227's regression test now runs its predicate (#215). User-sim ACCEPTED on focused tests (the hosted journey is CI's installed-agent, green); adversary HELD. Polish issue filed.

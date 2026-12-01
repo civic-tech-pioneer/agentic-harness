@@ -28,19 +28,9 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
- No slice in flight. S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
+ No slice in flight. S228, S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 ## Sketched
-
-### S228: upkeep, the console's dropped Enter, the typecheck error and S227's polish (#214, #216, #215)
-
-Sketched 2026-12-01 ~02:52 UTC by Deputy Rock. Builder claude by rule 3 (last two: S227 codex, watane S226 claude), reviewer codex. Exempt from size (upkeep).
-
-Issues, guards first: #216 (console typecheck fails at `console/kit/reduce.ts:201`), #214 (an Enter typed while the profiles load is dropped silently: the launch waits until the profiles answer, or the console says why it did not start), #215 (the S227 regression test's fake `waitForFunction` ignores its predicate).
-
-Outcomes: the console typecheck passes in the gate; on the real console, Alice types a prompt and presses Enter before the profiles have loaded, and either her session starts once they load or the page tells her why it did not, with her text kept; #215's test fails for an always-true wait; the PR body lists `Fixes #214`, `Fixes #215` and `Fixes #216`; CI (`gate`, `installed-agent`) green.
-
-Touches: `console/kit/`, `console/ui/` (`Dock.tsx`, `Console.tsx`), `console/test/regress_S227_start_waits_for_profiles.test.ts`. Protects: *guard* (#216), *polish* (#214, #215).
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
@@ -65,6 +55,7 @@ Touches: `console/kit/`, `console/ui/` (`Dock.tsx`, `Console.tsx`), `console/tes
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-01 (Deputy Rock, S228): accepted: an Enter deferred while the profiles load can reach `sessions.start` before an asynchronous profile check updates the page. The kernel still refuses; no authority boundary is crossed. To record in design/TECHNICAL.md 18's new-session paragraph.
 - 2026-12-01 (Deputy Rock, S227): accepted as stage C test limits, which weaken no product boundary: the 500 ms no-question wait, the loose cause regex, `sessions.list max: 256`, and that sessions are counted only when the refusal shows.
 
 - 2026-11-29 (Deputy Scissors, S199 merge, rung 1): accepted R1 and R2. R1: bidirectional controls in the folder subject can change how the console's status line looks; display only, since the consent is answered in watane's own window, and the limit predates S199. R2: Esc on an out-of-date folder-consent view sends `sessions.cancel`; this is the same kind as the S145 A1.1 stale-Esc limit. Each gets a line in TECHNICAL 14 via #193. Undo: strip the controls in 18.5; for R2 an interface change in 2.3 (`sessions.cancel` carries no turn or consent id, so the page cannot re-check the grant; S203 r1).
