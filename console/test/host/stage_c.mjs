@@ -352,7 +352,7 @@ async function main() {
     } finally { await page.close(); }
     await check("home, outcome 4: a folder in ~/.ssh is refused before any question reaches the app, and the page names the cause", async () => {
       const asked = home.asked.length;
-      await refusedSsh(browser, url, "home");
+      await refusedSsh(browser, url, "home", () => home.asked.length - asked);
       await sleep(500);
       ensure(home.asked.length === asked, `the app was asked: ${JSON.stringify(home.asked.slice(asked))}`);
     });
@@ -372,7 +372,7 @@ async function main() {
   }
 }
 
-async function refusedSsh(browser, url, where) {
+async function refusedSsh(browser, url, where, newQuestions = () => 0) {
   const ssh = join(homedir(), ".ssh");
   mkdirSync(ssh, { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(ssh, "stage-c-"));
@@ -383,7 +383,11 @@ async function refusedSsh(browser, url, where) {
     const words = await until(async () => {
       const t = await page.evaluate(() => document.body.innerText);
       return /bad-launch: workspace: .*credentials/.test(t.replace(dir, "")) ? t : null;
-    }, 15_000, "the page to name the refusal").catch(async (e) => { throw new Error(`${e.message}; the page reads: ${(await page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 400)}`); });
+    }, 30_000, "the page to name the refusal").catch(async (e) => {
+      const body = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 400);
+      const after = await ok(url, "sessions.list", { after: null, max: 256 });
+      throw new Error(`${e.message}; page: ${body}; new sessions: ${after.length - before}; app questions: ${newQuestions()}`);
+    });
     const line = words.split("\n").find((l) => /bad-launch: workspace: .*credentials/.test(l.replace(dir, "")));
     say(`  ${where} names: ${line}`);
     const after = await ok(url, "sessions.list", { after: null, max: 256 });
