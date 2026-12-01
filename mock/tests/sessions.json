@@ -76,7 +76,7 @@
         "input": "[{\"type\":\"text\",\"text\":\"item-2\"}]"
       },
       "returns": {
-        "ok": 3
+        "ok": 5
       }
     },
     {
@@ -87,7 +87,7 @@
         "input": "[{\"type\":\"text\",\"text\":\"item-2\"}]"
       },
       "returns": {
-        "ok": 3
+        "ok": 5
       }
     },
     {
@@ -100,7 +100,7 @@
       "returns": {
         "ok": {
           "entries": [],
-          "last": 5
+          "last": 7
         }
       }
     },
@@ -168,7 +168,7 @@
         "input": "[{\"type\":\"text\",\"text\":\"item-2\"}]"
       },
       "returns": {
-        "ok": 3
+        "ok": 5
       }
     },
     {
