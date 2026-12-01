@@ -4,7 +4,7 @@ wit_bindgen::generate!({ world: "client", path: "../wit", generate_all });
 use exports::mods::c5client::api::{Guest, TranscriptPage};
 use exports::watane::host::stream_sink;
 use mods::agent::sessions;
-use watane::host::streams;
+use watane::host::{state, streams};
 
 struct Client;
 export!(Client);
@@ -38,6 +38,13 @@ impl Guest for Client {
     fn attach(session: String, after: u64, caps: String) -> Result<String, String> {
         sessions::attach(&session, after, &caps).map_err(|e| format!("{e:?}"))
     }
+    fn attach_items() -> Vec<String> {
+        let bytes = state::get("attach-items").unwrap_or_default();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
     fn delete(session: String) -> Result<(), String> {
         sessions::delete(&session).map_err(|e| format!("{e:?}"))
     }
@@ -51,7 +58,13 @@ impl Guest for Client {
 // A sessions.attach stream belongs to this caller. The real host requires the
 // consumer to export stream-sink before it will let the provider open one.
 impl stream_sink::Guest for Client {
-    fn items(_stream: String, _items: Vec<streams::Item>) -> streams::SinkOutcome {
+    fn items(_stream: String, items: Vec<streams::Item>) -> streams::SinkOutcome {
+        let mut bytes = state::get("attach-items").unwrap_or_default();
+        for item in items {
+            bytes.extend_from_slice(&item.body);
+            bytes.push(b'\n');
+        }
+        state::put("attach-items", &bytes);
         streams::SinkOutcome::Taken
     }
     fn ended(_stream: String, _outcome: streams::Outcome) {}
