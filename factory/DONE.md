@@ -1101,3 +1101,11 @@ Constraints: no kernel or provider code changes; no replay of recorded answers i
 No slice in flight. S232, S228, S227, S221, S212, S207, S204, S203, S199, S138, S142, S144, S145, S148, S151, S152, S153, S154, S156, S160, S163, S165, S166, S168, S187, S188 merged.
 
 Digest: a capability can test its roles against a mock harness mod that answers from a script, on the real sessions interface (C5 contract both legs). Builder codex, reviewer claude; 2 rounds (r1 3/9, r2 0/6); r1 four test-only risks accepted (TECHNICAL 19). Polish #224-#227. Merged #223 2026-12-01 ~14:00 UTC.
+
+### S245: upkeep: the mock harness follow-ups from S239
+
+Sketched 2026-12-01 14:05 UTC by Deputy Rock. Builder codex, reviewer claude. Upkeep lane; exempt from size. Its outcomes are each issue's check.
+Issues, core first: #224 (mock: per-owner keys and kernel parity of say/start, with tests), #225 (mock start writes the user message like the kernel; attach items checked on the host), then #227 (gate says when the mock contract is skipped; forward.json run or dropped), #226 (committed host.wit as watane-dev v0.1.1 writes it; page feedback; README and AGENTS row). The PR body lists `Fixes #n` for each.
+Touches: `mock/`, `console/test/host/c5client/`, `factory/gate.sh`, `.github/workflows/mock-ci.yml`, `AGENTS.md`, TECHNICAL 19. No interface change: the sessions interface (C5) stays as it is.
+
+Digest: the mock harness behaves as the C5 suite says on a fresh build, its gate names every skipped part, and its CI checks the checkout stays clean. Builder codex, reviewer claude; 2 rounds (r1 2/7, r2 0/2); R2.1 (CI builds the mock twice) accepted (#237). Polish #230-#236. Merged #229 2026-12-01 ~16:50 UTC (~2.3 h in flight).
