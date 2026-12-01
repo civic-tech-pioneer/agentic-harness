@@ -4349,6 +4349,8 @@ return the 2.3 error types or the empty queue. It is only for tool-less roles.
 The following are **not protected** in this test-only mock, which is never
 offered to participants as a backend: sequential `mock-N` ids can reveal a
 session count through `unknown-session` versus `not-owner`; `clear` can reuse
-ids from before the clear; a failed stream push in `attach` or `say` can leave
-`live` naming a closed stream or entries pushed but not saved; and the mock's
-own page is a session owner whose `clear` ends every client's sessions.
+ids from before the clear; a failed live-stream push in `say` or `attach` can
+leave `live` naming a closed stream or deliver entries before their save, so
+a retry can send the same entry index to the owner's own stream again (the
+client drops an item at or below its last `seq`, 2.1); and the mock's own
+page is a session owner whose `clear` ends every client's sessions.

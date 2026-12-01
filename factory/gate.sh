@@ -3,6 +3,8 @@
 # Runs, in order: when kernel/wasm exists, its build to kernel/wasm/logic.wasm (cargo build --release --target wasm32-wasip2);
 # .claude/factory/check-mod.sh (Markdown links; watane-dev when wit/world.wit exists);
 # kernel/ `cargo fmt --check`, `cargo test`, then `cargo clippy --all-targets -- -D warnings` when kernel/Cargo.toml exists;
+# mock/logic `cargo fmt --check`, `cargo test --lib`, `cargo clippy --all-targets -- -D warnings`,
+# component build, and `watane-dev test --json` when available;
 # provider/logic `cargo fmt --check`, `cargo test`, `cargo clippy -- -D warnings` when provider/logic/Cargo.toml exists;
 # provider-checked/logic the same (fmt, test, clippy) when provider-checked/logic/Cargo.toml exists;
 # console/ `npm ci`, `npm test`, then `npm run typecheck` (tsc --noEmit) when console/package.json exists.
@@ -22,6 +24,8 @@ if [ -f kernel/wasm/Cargo.toml ]; then
   # The target dir may be moved (CARGO_TARGET_DIR): ask cargo where it is.
   tdir=$(cd kernel && cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
   cp "$tdir/wasm32-wasip2/release/agent_mod.wasm" kernel/wasm/logic.wasm
+else
+  echo "gate: kernel/wasm build skipped (no kernel/wasm/Cargo.toml)"
 fi
 
 echo "gate: check-mod.sh"
@@ -55,6 +59,8 @@ if [ -f mock/logic/Cargo.toml ]; then
   else
     echo "gate: mock Watane contract skipped (watane-dev missing)"
   fi
+else
+  echo "gate: mock skipped (no mock/logic/Cargo.toml)"
 fi
 
 if [ -f provider/logic/Cargo.toml ]; then

@@ -85,8 +85,7 @@ try {
   if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
   run("npm", ["run", "build"], consoleDir);
   run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
-  const mockComponent = join(root, "mock", "logic", "target", "wasm32-wasip2", "release", "agent_mock.wasm");
-  if (!existsSync(mockComponent)) run("cargo", ["build", "--release", "--target", "wasm32-wasip2"], join(root, "mock", "logic"));
+  run("cargo", ["build", "--release", "--target", "wasm32-wasip2"], join(root, "mock", "logic"));
   const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
   const mockTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "mock", "logic"))).target_directory;
   for (const label of ["mock", "kernel"]) {
@@ -102,6 +101,11 @@ try {
       dev(agent, "add", join(root, "provider"));
     }
     dev(client, "add", agent);
+    if (label === "mock") {
+      const contract = dev(client, "test").contract;
+      assert.equal(contract.files, 1, "c5client: forward.json is its contract");
+      assert.equal(contract.failed, 0, `c5client contract: ${JSON.stringify(contract.failures)}`);
+    }
     preview = dev(client, "serve", "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
     activeClient = client;
     const clientPage = await pageAt(browser, pageOf(preview, "c5client"));
