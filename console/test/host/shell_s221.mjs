@@ -1,5 +1,5 @@
 // Slow (S221): Alice's shell profile on `watane-dev serve` with dev's fake `claude` and fake
-// profile answers (watane S220 or later: `claude-code-shell.start` and the shell grant's
+// profile answers (watane `4b9a31ca`, S220 merged, or later: `claude-code-shell.start` and the shell grant's
 // `--settings=`). She saves a profile with Bash, WebFetch and WebSearch in the manager, allows it
 // to the console, and starts a session on it: the provider starts it through the shell grant (the
 // host's `--settings=` holds the sandbox and one `WebFetch(domain:)` allow per domain), and a
