@@ -1060,3 +1060,13 @@ Outcomes: the console typecheck passes in the gate; on the real console, Alice t
 Touches: `console/kit/`, `console/ui/` (`Dock.tsx`, `Console.tsx`), `console/test/regress_S227_start_waits_for_profiles.test.ts`. Protects: *guard* (#216), *polish* (#214, #215).
 
   Merged 2026-12-01 ~03:30 UTC by Deputy Rock (PR #218, rebase; builder claude, reviewer codex (GPT-6 Sol); r1 0/1 approve; ~50 min in flight). Digest: Alice can press Enter before the profiles have loaded, and her session starts once they load, keeping her text (#214). The console typecheck passes (#216), and S227's regression test now runs its predicate (#215). User-sim ACCEPTED on focused tests (the hosted journey is CI's installed-agent, green); adversary HELD. Polish issue filed.
+
+### S232: upkeep, the deferred Enter opens the session view (#219)
+
+Sketched 2026-12-01 05:35 UTC by Deputy Scissors. Builder codex by rule 3 (last two: S230 codex, S231 claude), reviewer claude. Exempt from size: upkeep lane, the only open upkeep issue here. Touches `console/src/` tests only; no interface, no boundary, no spec text, so no spec-check.
+
+Issues: #219 (polish).
+- Outcome: `console/src/regress_S228_enter_while_profiles_load.test.tsx` also asserts that the session view opens once the profiles answer after a deferred Enter, and fails when that step is removed.
+- Constraints: test only, unless the assertion shows the view does not open; then fix it in the console and say so in the PR.
+
+  Merged 2026-12-01 06:12 UTC by Deputy Scissors (PR #221, rebase; builder codex (GPT-6 Sol), reviewer claude; r1 0/1 approve; ~0.5 h in flight). Digest: the deferred-Enter test also proves the session view opens once the profiles answer (#219); no product change. User-sim ACCEPTED; adversary not run (test only). P1.1 (assert sessions.attach id) not filed: optional.
