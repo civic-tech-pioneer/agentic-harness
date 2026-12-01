@@ -94,7 +94,7 @@
       "call": "sessions.read",
       "args": {
         "session": "mock-1",
-        "after": 5,
+        "after": 7,
         "max": 10
       },
       "returns": {
