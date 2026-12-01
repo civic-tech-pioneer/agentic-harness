@@ -41,6 +41,8 @@ describe("regress_S228 Enter while the profiles load", () => {
     await answer(scratch);
     expect(starts(f)).toHaveLength(1);
     expect(starts(f)[0]!.args.input).toBe("read my notes");
+    expect(screen.getByRole("heading", { level: 1, name: "read my notes" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "New session" })).toBeNull();
   });
   it("ac3_an_empty_list_says_why_and_keeps_the_text", async () => {
     const { f, answer } = lateProfiles();
