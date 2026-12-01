@@ -4008,7 +4008,13 @@ say (layout, spacing, words).
   `Claude Code` or `ChatGPT` with the model when there is one; the first is
   selected). The list is the kernel's: the view adds no profile of its own and
   calls `check` only for a listed one; an empty list, or a kernel that cannot
-  answer, shows no profile and Start is off, saying why as text (S40 r1). The
+  answer, shows no profile and Start is off, saying why as text (S40 r1). An
+  Enter pressed before the list answers waits for it, the line beside Start
+  reading "Starts once the kernel lists your profiles."; once the list
+  answers, the first Send follows if Start is on; if Start is off, the line
+  says why. An Enter while Start is off says why in that line as a
+  `role="status"`; the text stays in the box (S228, #214). Clearing the box
+  cancels the wait. The
   composer's placeholder names the selected backend (`Message Claude…`,
   `Message ChatGPT…`). "Runs on"
   marks the selected profile's backend; the other is not selectable (title
