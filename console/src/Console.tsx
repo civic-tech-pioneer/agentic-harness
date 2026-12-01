@@ -89,6 +89,7 @@ export function NewSession({ kernel, sessions, onNew, start }: { kernel: Kernel;
         </div>
         <div className="wa-dock">
           <Composer queued={0} draftKey={NEW_KEY} placeholder={profile?.backend === "openai" ? "Message ChatGPT…" : "Message Claude…"} sendLabel="Start session" blocked={blocked}
+            waiting={profiles === null ? "Starts once the kernel lists your profiles." : undefined}
             actions={{ say: (input) => profile ? start(input, folder.trim() ? folder : undefined, profile) : Promise.resolve(), answer: () => {}, stop: () => {}, takeBack: () => {} }} />
         </div>
       </main>

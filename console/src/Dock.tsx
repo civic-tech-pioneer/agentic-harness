@@ -35,7 +35,7 @@ const writeUnsure = (key: string | undefined, f: (xs: Unsure[]) => Unsure[]) => 
  * and the link leave together, and clearing the composer gives the item back to its row (S36 r5 F5.1, r6 F6.1). */
 type Ctl = { text(): string; put(t: string, error?: unknown, from?: string): boolean };
 
-export function Composer({ queued, actions, busy = false, stopping = false, session, draftKey, placeholder: given, sendLabel, blocked, ctl, epoch, taken, offReasonId = actions.offReasonId }: {
+export function Composer({ queued, actions, busy = false, stopping = false, session, draftKey, placeholder: given, sendLabel, blocked, waiting, ctl, epoch, taken, offReasonId = actions.offReasonId }: {
   queued: number; /** The session's capacity epoch (taken.ts); none: the queue's length and the turn stand for it. */ epoch?: () => number; actions: Actions; busy?: boolean; stopping?: boolean; session?: { model?: string; mode?: string };
   offReasonId?: string;
   /** Where the unsent text is kept (`sessionStorage`); none keeps nothing. */ draftKey?: string;
@@ -43,11 +43,16 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   /** Filled with a hold on the text (the queue's Edit reads and sets it). */ ctl?: MutableRefObject<Ctl | null>;
   /** Words for a composer that is not a session's (the new-session view). */ placeholder?: string; sendLabel?: string;
   /** Why Start is off (the new-session view's refusals); none: not blocked. */ blocked?: string;
+  /** Set while `blocked` stands only because a list has not answered: an Enter then waits for it (these words show meanwhile), and
+   * sends once it is unset, or says why Start stayed off (S228, #214). */ waiting?: string;
 }) {
   const [text, setText_] = useState(() => draftOf(draftKey));
   const [emptyAttempt, setEmptyAttempt] = useState(false);
   const now = useRef(text); // the text as of the last change, for calls that land in one render batch (S36 r5 F5.1)
-  const setText = (t: string) => { now.current = t; setText_(t); setEmptyAttempt(false); };
+  // an Enter while Start is off says why as a status (S228, #214); one while `waiting` holds waits for it
+  const [blockedAttempt, setBlockedAttempt] = useState(false);
+  const [launchWaits, setLaunchWaits] = useState(false);
+  const setText = (t: string) => { now.current = t; setText_(t); setEmptyAttempt(false); setBlockedAttempt(false); if (!t.trim()) setLaunchWaits(false); };
   /** The taken item the composer's text was copied from, while it holds it (S36 r6 F6.1). */
   const held = () => (taken === undefined ? undefined : heldOf(taken));
   const holdIt = (id?: string) => { if (taken !== undefined) hold(taken, id); };
@@ -80,8 +85,9 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   };
   const off = !!actions.off; // 18.6 "Another tab": the stream is not this tab's
   const send = () => {
-    if (full || off || blocked) return;
+    if (full || off) return;
     const t = now.current.trim();
+    if (blocked) { if (waiting && t) setLaunchWaits(true); else setBlockedAttempt(true); return; }
     if (!t) { setEmptyAttempt(true); return; }
     const of = held();
     if (of !== undefined && !claim(taken!, of)) return; // the item's one guard: a call of it is in flight
@@ -105,6 +111,8 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
     const returned = () => { inFlight.delete(copy.id); writeUnsure(draftKey, (xs) => xs.filter((y) => y.id !== copy.id)); };
     try { Promise.resolve(actions.say(t)).then(() => { returned(); if (of !== undefined) drop(taken!, of); }, (e) => { returned(); back(e); }); } catch (e) { returned(); back(e); }
   };
+  const waitsNow = launchWaits && !!waiting;
+  useEffect(() => { if (launchWaits && !waiting) { setLaunchWaits(false); send(); } }, [launchWaits, waiting]); // eslint-disable-line react-hooks/exhaustive-deps -- this render's send
   const why = queued >= QUEUE_MAX ? `The queue is full: ${QUEUE_MAX} messages wait. Remove one, or stop the turn.`
     : full ? "The queue is full: the messages that wait hold all the text it takes. Remove one, or stop the turn." : null;
   const placeholder = given ?? why ?? (busy ? "Add a message: it is queued and sent when this turn ends"
@@ -112,7 +120,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   const reasonId = useId();
   const fullReasonId = useId();
   const emptyReason = "Enter a message first.";
-  const sendReason = off ? SESSION_IN_ANOTHER_TAB : blocked ?? why ?? (emptyAttempt ? emptyReason : null);
+  const sendReason = off ? SESSION_IN_ANOTHER_TAB : waitsNow ? waiting : blocked ?? why ?? (emptyAttempt ? emptyReason : null);
   const fullReason = off || blocked ? null : why;
   const sendDescription = off && offReasonId ? offReasonId : fullReason ? fullReasonId : reasonId;
   const tags = [session?.model, session?.mode].filter((x): x is string => !!x);
@@ -137,7 +145,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
       <div className="wa-irow">
         {tags.map((t, n) => <span key={n} className="wa-tag">{n > 0 ? <span aria-hidden="true">· </span> : null}{t}</span>)}
         <span id={fullReasonId} role={fullReason ? "status" : undefined} aria-live="polite" aria-atomic="true" className={fullReason ? "wa-control-reason" : "wa-sr"}>{fullReason}</span>
-        {sendReason && !fullReason && !(off && offReasonId) ? <span id={reasonId} role={emptyAttempt && !off && !blocked ? "status" : undefined} className="wa-control-reason">{sendReason}</span> : null}
+        {sendReason && !fullReason && !(off && offReasonId) ? <span id={reasonId} role={!off && (blocked ? blockedAttempt || waitsNow : emptyAttempt) ? "status" : undefined} className="wa-control-reason">{sendReason}</span> : null}
         {busy ? (
           <button type="button" className="wa-stop" disabled={off} aria-describedby={off ? sendDescription : undefined} onClick={() => actions.stop()}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
