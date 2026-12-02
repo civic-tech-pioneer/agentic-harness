@@ -11,7 +11,7 @@ permissions:
 jobs:
   installed-agent:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +58,10 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           rustup target add wasm32-wasip2
-          xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
+          for run in $(seq 1 20); do
+            echo "Stage C run $run/20"
+            xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
+          done
       - name: Test timer origin on the Harness and production scheduler
         if: success() || failure()
         env:
