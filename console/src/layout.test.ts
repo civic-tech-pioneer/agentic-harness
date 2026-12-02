@@ -26,13 +26,12 @@ const block = (css: string, head: string): string => {
 const token = (css: string, name: string) => new RegExp(`${esc(name)}:\\s*([^;]+);`).exec(css)?.[1].trim();
 
 describe("layout", () => {
-  it("ac5_light_tokens_exactly_and_dark_values_under_prefers_color_scheme", () => {
+  it("ac5_tokens_are_drift_aliases_with_no_values_of_their_own", () => {
+    // S261 (18.4): the look is Drift; its light and dark values live in ui/drift.css alone (test/drift_S261.test.ts checks them)
     const root = rule(theme, ":root");
-    const want = { "--bg": "#F6F6F4", "--panel": "#FFFFFF", "--ink": "#18181B", "--muted": "#5D5E66", "--line": "#E3E3DF", "--accent": "#3355D6" };
-    for (const [k, v] of Object.entries(want)) expect(token(root, k)).toBe(v);
-    const dark = block(theme, "@media (prefers-color-scheme: dark)");
-    for (const k of Object.keys(want)) expect(token(dark, k)).toMatch(/^#[0-9A-Fa-f]{6}$/);
-    for (const k of Object.keys(want)) expect(token(dark, k)).not.toBe(want[k as keyof typeof want]);
+    expect(token(root, "--panel")).toBe("var(--surface)");
+    for (const k of ["--bg", "--ink", "--muted", "--line", "--accent"]) expect(token(root, k)).toBeUndefined();
+    expect(theme).not.toMatch(/@media \(prefers-color-scheme: dark\)/);
   });
 
   it("ac5_sidebar_260_hidden_under_760_column_780", () => {
@@ -48,11 +47,10 @@ describe("layout", () => {
     expect(rule(kit, ".wa-row")).toMatch(/min-height:\s*44px/);
     expect(rule(theme, ".wa-srow")).toMatch(/min-height:\s*44px/);
     const root = rule(theme, ":root");
-    expect(token(root, "--radius-button")).toBe("9px");
-    expect(token(root, "--radius-input")).toBe("18px");
-    const card = Number(/(\d+)px/.exec(token(root, "--radius-card")!)![1]);
-    expect(card).toBeGreaterThanOrEqual(12);
-    expect(card).toBeLessThanOrEqual(14);
+    // Drift's radii (18.4): controls 8 px, cards 12 px, the input 20 px
+    expect(token(root, "--radius-button")).toBe("var(--r-sm)");
+    expect(token(root, "--radius-input")).toBe("var(--r-lg)");
+    expect(token(root, "--radius-card")).toBe("var(--r)");
     expect(rule(theme, "button")).toMatch(/border-radius:\s*var\(--radius-button\)/);
     expect(rule(theme, ".wa-composer")).toMatch(/border-radius:\s*var\(--radius-input\)/);
     expect(rule(kit, ".wa-tool")).toMatch(/border-radius:\s*var\(--radius-card\)/);
@@ -60,10 +58,11 @@ describe("layout", () => {
 
   it("ac5_fonts_named_first_and_nothing_outside", () => {
     const root = rule(theme, ":root");
-    expect(token(root, "--font-sans")).toMatch(/^"Inter",/);
-    expect(token(root, "--font-mono")).toMatch(/^"JetBrains Mono",/);
+    // S261: Geist and Space Mono, Drift's, served from ui/fonts/ by drift.css; the page sheets load no font themselves
+    expect(token(root, "--font-sans")).toBe("var(--f-text)");
+    expect(token(root, "--font-mono")).toBe("var(--f-mono)");
     expect(all).not.toMatch(/(?:https?:)?\/\/[a-z]/i);
-    for (const m of theme.matchAll(/url\("([^"]+)"\)/g)) expect(m[1]).toMatch(/^\.\.\/node_modules\/@fontsource\//);
+    expect(all).not.toMatch(/url\(/);
   });
 
   it("ac5_motion_hover_and_pressed_rules_sit_under_their_media_queries", () => {

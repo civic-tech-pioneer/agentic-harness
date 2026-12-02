@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   root: "../manager",
+  publicDir: false,
   base: "./",
   build: {
     outDir: "../ui/manager",

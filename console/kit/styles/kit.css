@@ -1,24 +1,25 @@
 /* TECHNICAL 18.2, 18.4: the kit's own styles for transcript rows and the status line; tokens come from the page. */
-.wa-transcript { --wa-ok: #1B7346; --wa-ok-bg: #E7F4EC; --wa-bad-bg: #FDECEA; --wa-off-bg: #ECECE9; --wa-code: #F1F1EE; --wa-add: rgba(27, 115, 70, .10); --wa-del: rgba(180, 35, 24, .08);
+/* The kit's tokens alias Drift's (TECHNICAL 18.4: one palette): tints are Drift tokens mixed, never colours of their own. */
+.wa-transcript { --wa-ok: var(--ok); --wa-ok-bg: color-mix(in srgb, var(--ok) 14%, var(--surface)); --wa-bad-bg: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  --wa-off-bg: var(--surface-2); --wa-code: var(--surface-2);
+  --wa-add: color-mix(in srgb, var(--ok) 10%, var(--surface)); --wa-del: color-mix(in srgb, var(--danger) 10%, var(--surface));
   display: flex; flex-direction: column; gap: 8px; }
-@media (prefers-color-scheme: dark) {
-  .wa-transcript { --wa-ok: #6FD39E; --wa-ok-bg: #132A1E; --wa-bad-bg: #2E1615; --wa-off-bg: #26262A; --wa-code: #202024; --wa-add: rgba(127, 209, 160, .12); --wa-del: rgba(242, 146, 140, .12); }
-}
 .wa-gap { flex: none; } /* stands for the rows outside the window (P14) */
 .wa-row { min-height: 44px; display: flex; flex-direction: column; justify-content: center; min-width: 0; overflow-wrap: anywhere; }
 .wa-user { align-self: flex-end; max-width: 85%; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--panel); }
 .wa-agent { white-space: pre-wrap; }
 .wa-thought, .wa-explored { color: var(--muted); }
-.wa-fold { min-height: 36px; border-color: transparent; background: transparent; color: var(--muted); text-align: left; padding: 0 8px 0 4px; }
+.wa-fold { min-height: 36px; border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); text-align: left; padding: 0 8px 0 4px; }
 .foldbtn { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; border-radius: 8px; }
 .foldbtn .chev { flex: none; }
 .foldbtn.open .chev { transform: rotate(90deg); }
 .wa-fold-label { margin: 0; font-weight: 600; }
 .wa-fold-body { white-space: pre-wrap; padding: 4px 8px; }
-.wa-tool { border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--panel); overflow: hidden; }
+/* the card is the kit's flat one: Drift's `.card` glass, padding and glow do not apply (a long transcript holds many) */
+.wa-tool { border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--panel); overflow: hidden; padding: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .wa-tool[data-status="failed"] { border-color: var(--danger); }
 .wa-tool[data-asking="true"] { border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-bg); }
-.wa-tool-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; text-align: left; font-size: 13.5px; }
+.wa-tool-head { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; box-shadow: none; text-align: left; font-size: 13.5px; }
 .wa-tool-name { font-weight: 600; }
 .wa-tool-arg { font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
 .badge { margin-left: auto; height: 22px; border-radius: 11px; padding: 0 9px; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; flex: none; }
@@ -52,14 +53,13 @@
 .wa-answered { margin: 0; padding: 12px 14px; background: var(--amber-bg); color: var(--ink); font-weight: 500; outline: none; }
 .wa-refused { margin: 0; padding: 8px 14px 0; background: var(--amber-bg); color: var(--ink); }
 .askq { font-weight: 500; margin-right: auto; color: var(--ink); }
-.btn { height: 36px; min-height: 36px; padding: 0 14px; border-radius: var(--radius-button); border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-weight: 500; font-size: 14px; display: inline-flex; align-items: center; gap: 8px; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-@media (prefers-color-scheme: dark) { .btn.primary { color: #151517; } }
+.btn { height: 36px; min-height: 36px; padding: 0 14px; border-radius: var(--radius-button); border: 1px solid transparent; background: var(--panel); color: var(--ink); font-weight: 500; font-size: 14px; display: inline-flex; align-items: center; gap: 8px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.danger { color: var(--danger); }
-.btn.quiet { background: transparent; border-color: transparent; }
+.btn.quiet { background: transparent; border-color: transparent; box-shadow: none; }
 .wa-deny { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px 12px; background: var(--amber-bg); }
 .wa-deny .tag { flex: 1 0 100%; font-size: 12px; color: var(--muted); }
-.wa-deny input { flex: 1 1 240px; height: 36px; border-radius: var(--radius-button); border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 0 12px; font-size: 14px; }
+.wa-deny input:not([type=checkbox]):not([type=radio]):not([type=range]) { flex: 1 1 240px; height: 36px; font: inherit; font-size: 14px; border-radius: var(--radius-button); border: 1px solid var(--line-strong); background: var(--panel); color: var(--ink); padding: 0 12px; font-size: 14px; }
 .wa-decision, .wa-footer { margin: 0; font-size: 13px; color: var(--muted); }
 /* Main-2 `.footer`: the turn's end is a centred divider line */
 .wa-footer { display: flex; align-items: center; gap: 10px; font-size: 12px; padding: 6px 4px 10px; text-align: center; }
@@ -92,6 +92,6 @@
 .wa-code code span[style] { color: var(--shiki-light); }
 @media (prefers-color-scheme: dark) { .wa-code code span[style] { color: var(--shiki-dark); } }
 .wa-child { margin: 4px 0 0; font-size: 13px; }
-.wa-child-link { font: inherit; color: var(--accent, inherit); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+.wa-child-link { font: inherit; color: var(--accent); background: none; border: 0; box-shadow: none; padding: 0; text-decoration: underline; cursor: pointer; }
 .wa-child-link code { font-size: 12px; }
-.wa-child-err { margin-left: 8px; color: var(--bad, inherit); }
+.wa-child-err { margin-left: 8px; color: var(--danger); }

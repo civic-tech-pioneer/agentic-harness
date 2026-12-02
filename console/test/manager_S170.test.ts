@@ -206,10 +206,11 @@ describe("the manager", () => {
     expect(src).not.toMatch(/w\.call\(`(?!manage\.)/);
   });
 
-  it("ac8_the_look_tokens_have_light_and_dark_sets", () => {
+  it("ac8_the_look_is_drift_light_and_dark", () => {
     const css = readFileSync(join(__dirname, "../../manager/src/style.css"), "utf8");
-    for (const v of ["--bg: #F6F6F4", "--panel: #FFFFFF", "--ink: #18181B", "--muted: #5D5E66", "--line: #E3E3DF", "--accent: #3355D6"]) expect(css).toContain(v);
-    expect(css).toMatch(/prefers-color-scheme: dark/);
-    expect(css).toContain("Inter"); expect(css).toContain("JetBrains Mono");
+    // S261 (18.4): the look is Drift's; light and dark come from ../drift.css, and the manager's tokens are aliases of it
+    for (const v of ["--panel: var(--surface)", "--font-sans: var(--f-text)", "--font-mono: var(--f-mono)"]) expect(css).toContain(v);
+    expect(css).not.toMatch(/#[0-9A-Fa-f]{6}|@font-face/);
+    expect(readFileSync(join(__dirname, "../../manager/index.html"), "utf8")).toContain('<link rel="stylesheet" href="../drift.css" />');
   });
 });
