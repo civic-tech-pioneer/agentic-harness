@@ -93,8 +93,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
   display: inline-flex; align-items: center; gap: 6px; min-height: 32px; height: 32px; padding: 0 10px; border: 1px solid var(--line);
   border-radius: 16px; background: var(--panel); font-size: 12.5px; color: var(--muted); max-width: 100%;
 }
-/* the long selector outranks Drift's field rule: the folder field keeps its size inside the 32 px chip, its edge Drift's --line-strong */
-.wa-folder-path input:not([type=checkbox]):not([type=radio]):not([type=range]) { min-width: 0; width: 15rem; min-height: 0; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 4px; padding: 3px 6px; }
+/* the long selector outranks Drift's field rule: the folder field is 32 px high (18.4) and fills the 32 px chip, its -1px margin laid
+   over the chip's own top and bottom edge, so the chip and the header keep their size; its edge Drift's --line-strong */
+.wa-folder-path input:not([type=checkbox]):not([type=radio]):not([type=range]) { min-width: 0; width: 15rem; min-height: 32px; height: 32px; margin: -1px 0; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 6px; }
 .wa-folder-default { color: var(--muted); font-size: 12px; }
 .wa-chip b { color: var(--ink); font-weight: 500; }
 .wa-workspace b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

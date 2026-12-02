@@ -247,7 +247,7 @@ describe("Drift's rules on every page", () => {
     for (const f of SHEETS) {
       for (const m of read(f).matchAll(/([^{}]+)\{([^}]*)\}/g)) {
         if (!/button|\.btn|input|select|textarea|wa-seg|wa-needs|wa-chip\b|wa-send|wa-stop|wa-newbtn|wa-iconbtn|wa-queue-action/.test(m[1])) continue;
-        for (const h of m[2].matchAll(/(?:^|;)\s*(?:min-)?height:\s*(\d+)px/g)) expect(Number(h[1]), `${f} ${m[1].trim()}`).toBeGreaterThanOrEqual(32);
+        for (const h of m[2].matchAll(/(?:^|;)\s*(?:min-)?height:\s*(\d+)(?:px)?\s*(?=;|$)/g)) expect(Number(h[1]), `${f} ${m[1].trim()}`).toBeGreaterThanOrEqual(32);
       }
     }
   });
