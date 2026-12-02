@@ -31,6 +31,14 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S292: upkeep, guard: the Stage C preview flake (#246) (builder Codex)
+
+Upkeep, guard; exempt from the size rule: it guards main's CI (the installed-agent job). One PR, `Fixes #246` in its body.
+- #246: `Test Stage C host consent journey` failed once on 0a2548ab ("preview, outcome 2 (stored): the refused session's record holds no folder and no provider stream, its turn failed consent-refused") and passed on rerun; the 'home' variant passed. Likely a race between the refusal and the stored record in the preview path.
+Outcomes: (1) the cause is named in the PR, with the line where the refusal and the stored record race (or the test's wrong wait); (2) the fix makes the check wait on the record's real state, not on time, or makes the store ordered, whichever the cause says; (3) the check passes 20 times in a row in CI's installed-agent job (a loop step or repeated runs, cited in the PR), and the 'home' variant too.
+Touches: agentic-harness only: the Stage C journey test and, if the cause is in it, the preview path that stores a refused session; `factory/tasks/`. Interfaces: none changed (C5 `sessions` stays as it is).
+Constraints: no sleep-based fix; no retry that hides a real ordering bug. If the cause is in watane's host, say so in the PR and open a watane issue instead of patching around it.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
