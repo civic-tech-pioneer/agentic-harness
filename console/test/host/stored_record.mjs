@@ -8,18 +8,26 @@ const lockError = /Database already open\. Cannot acquire lock\./;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function holders(db) {
-  const found = [];
-  for (const pid of readdirSync("/proc").filter((x) => /^\d+$/.test(x))) {
+  let pids;
+  try { pids = readdirSync("/proc").filter((x) => /^\d+$/.test(x)); }
+  catch { return []; } // by-hand runs on hosts without /proc still wait on the lock
+  const found = new Set();
+  for (const pid of pids) {
     try {
-      for (const fd of readdirSync(`/proc/${pid}/fd`)) {
-        if (readlinkSync(`/proc/${pid}/fd/${fd}`) !== db) continue;
-        const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-        found.push(`${pid} (${name})`);
-        break;
+      const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+      const tids = readdirSync(`/proc/${pid}/task`).filter((x) => /^\d+$/.test(x));
+      for (const tid of tids) {
+        try {
+          for (const fd of readdirSync(`/proc/${pid}/task/${tid}/fd`)) {
+            try {
+              if (readlinkSync(`/proc/${pid}/task/${tid}/fd/${fd}`) === db) found.add(`${pid} (${name})`);
+            } catch { /* a descriptor can close during the scan */ }
+          }
+        } catch { /* a thread can exit during the scan */ }
       }
     } catch { /* a process can exit while /proc is scanned, or be inaccessible */ }
   }
-  return found;
+  return [...found];
 }
 
 export async function storedRecordAfterUnlock(seedBin, homeDir, id, deadlineMs = 15_000) {
