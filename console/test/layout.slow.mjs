@@ -46,6 +46,27 @@ try {
     console.log(`ok needs you ${width} x ${height}`);
     await page.close();
   }
+  // S261 r1 F1.1: every control of the new-session view is at least 32 px high in the built styles (a radio counts by its card,
+  // the label it sits in), in light and dark; the folder path field was 26.75 px.
+  const fake = `window.watane = { on() { return () => {}; }, async call(fn) { return { ok: fn === "sessions.profiles" ? [{ name: "scratch", backend: "claude" }, { name: "chat", backend: "openai" }] : [] }; } };`;
+  const ns = await serveUi(fake);
+  try {
+    for (const colorScheme of ["light", "dark"]) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme });
+      await page.goto(ns.url);
+      await page.locator(".wa-folder-path input").waitFor();
+      await page.locator(".wa-pcard").first().waitFor();
+      const short = await page.evaluate(() => [...document.querySelectorAll("button, input, select, textarea, [role=button]")]
+        .filter((e) => e.getClientRects().length)
+        .map((e) => { const t = e.type === "radio" || e.type === "checkbox" ? e.closest("label") ?? e : e; return { c: `${e.tagName.toLowerCase()}.${e.className}[${e.type ?? ""}]`, h: t.getBoundingClientRect().height }; })
+        .filter((x) => x.h < 32));
+      const folder = await page.evaluate(() => document.querySelector(".wa-folder-path input").getBoundingClientRect().height);
+      assert.ok(folder >= 32, `folder path field at least 32 px high in ${colorScheme}, got ${folder}`);
+      assert.deepEqual(short, [], `controls under 32 px high in ${colorScheme}`);
+      console.log(`ok new session controls >= 32 px in ${colorScheme} (folder field ${folder})`);
+      await page.close();
+    }
+  } finally { await ns.close(); }
 } finally {
   await browser.close();
   await close();
