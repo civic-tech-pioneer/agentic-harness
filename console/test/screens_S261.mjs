@@ -1,6 +1,6 @@
 // S261: light and dark screenshots of each view of the mod (console: session, new session, needs-you; the manager; the checked
 // provider's page), for the PR's compare with Drift (TECHNICAL 18.4). Not a test: `node test/screens_S261.mjs [out dir]`
-// (default factory/runs/S261/screens). It fails if a page requests anything from another origin.
+// (default factory/screenshots/S261). It fails if a page requests anything from another origin.
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildOnce, launch, serveUi } from "./slow-kit.mjs";
 
-const out = process.argv[2] ?? fileURLToPath(new URL("../../factory/runs/S261/screens", import.meta.url));
+const out = process.argv[2] ?? fileURLToPath(new URL("../../factory/screenshots/S261", import.meta.url));
 mkdirSync(out, { recursive: true });
 
 /** A page-side fake `window.watane` for the console: `sessions` lists `list`; an attach replays `events`. */
