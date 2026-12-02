@@ -94,16 +94,17 @@ try {
   if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
   run("npm", ["run", "build"], consoleDir);
   run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
-  run("cargo", ["build", "--release", "--target", "wasm32-wasip2"], join(root, "mock", "logic"));
+  // #237: the mock leg uses mock/logic.wasm as `watane-dev test` in mock/ (mock-ci's step before this
+  // suite, and the gate) left it; the suite builds it that same way only when it is missing.
+  const mockBuilt = join(root, "mock", "logic.wasm");
+  if (!existsSync(mockBuilt)) dev(join(root, "mock"), "test");
   const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
-  const mockTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "mock", "logic"))).target_directory;
   for (const label of ["mock", "kernel"]) {
     const folder = join(temp, label); const agent = join(folder, "agent");
     const client = join(folder, "c5client");
     stage(join(root, label === "mock" ? "mock" : "kernel/wasm"), agent);
     stage(join(consoleDir, "test", "host", "c5client"), client);
-    const built = label === "mock" ? join(mockTarget, "wasm32-wasip2", "release", "agent_mock.wasm")
-      : join(kernelTarget, "wasm32-wasip2", "release", "agent_mod.wasm");
+    const built = label === "mock" ? mockBuilt : join(kernelTarget, "wasm32-wasip2", "release", "agent_mod.wasm");
     cpSync(built, join(agent, "logic.wasm"));
     if (label === "kernel") {
       rmSync(join(agent, "ui"), { recursive: true, force: true }); cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
