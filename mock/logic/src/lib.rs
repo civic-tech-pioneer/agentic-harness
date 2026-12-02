@@ -136,6 +136,22 @@ fn run(s: &mut Session, script: &Script) {
     s.turn = turn.to_string();
     entry(s, "turn", turn);
 }
+/// What the kernel's `start_turn` writes: the user message, then a running turn. Content that is
+/// not a JSON array becomes one text block of the raw input, as the kernel's `user_content` does.
+fn user_turn(s: &mut Session, input: &str) {
+    let content = match serde_json::from_str::<serde_json::Value>(input) {
+        Ok(blocks @ serde_json::Value::Array(_)) => blocks,
+        _ => serde_json::json!([{"type": "text", "text": input}]),
+    };
+    entry(
+        s,
+        "message",
+        serde_json::json!({"role":"user","content":content}),
+    );
+    let running = serde_json::json!({"state":"running","since":s.updated});
+    s.turn = running.to_string();
+    entry(s, "turn", running);
+}
 fn push(id: &str, value: serde_json::Value) -> Result<(), Error> {
     streams::push(id, value.to_string().as_bytes()).map_err(|e| Error::Backend(format!("{e:?}")))
 }
@@ -283,17 +299,7 @@ impl Guest for Mock {
             updated: 0,
             live: None,
         };
-        entry(
-            &mut s,
-            "message",
-            serde_json::json!({"role":"user","content":serde_json::from_str::<serde_json::Value>(&input).unwrap_or(serde_json::json!([]))}),
-        );
-        let since = s.updated;
-        entry(
-            &mut s,
-            "turn",
-            serde_json::json!({"state":"running","since":since}),
-        );
+        user_turn(&mut s, &input);
         run(&mut s, &script);
         d.sessions.push(s);
         d.keys.push(Kept {
@@ -374,12 +380,8 @@ impl Guest for Mock {
         let script = answer(&d, &profile, &input)?;
         let s = get_mut(&mut d, &session)?;
         let before = s.entries.len();
-        entry(
-            s,
-            "message",
-            serde_json::json!({"role":"user","content":serde_json::from_str::<serde_json::Value>(&input).unwrap_or(serde_json::json!([])),"key":key}),
-        );
-        let n = s.entries.len() as u64;
+        user_turn(s, &input);
+        let n = before as u64 + 1;
         run(s, &script);
         if let Some(id) = &s.live {
             for e in &s.entries[before..] {
@@ -829,6 +831,71 @@ mod review_tests {
         let err = <Mock as Guest>::start("k".into(), "unknown".into(), "{}".into(), IN1.into())
             .unwrap_err();
         assert!(matches!(err, Error::Refused(ref refusals) if refusals[0].field == "profile"));
+    }
+    fn entries(id: &str) -> Vec<serde_json::Value> {
+        <Mock as Guest>::read(id.into(), 0, None, 64)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap())
+            .collect()
+    }
+    #[test]
+    fn ac_s287_say_writes_user_message_and_running_turn_like_the_kernel() {
+        setup();
+        let a =
+            <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        assert_eq!(
+            <Mock as Guest>::say(a.clone(), "k".into(), IN2.into()).unwrap(),
+            5
+        );
+        let es = entries(&a);
+        let shape: Vec<String> = es
+            .iter()
+            .map(|e| match e["kind"].as_str().unwrap() {
+                "message" => e["body"]["role"].as_str().unwrap().to_string(),
+                _ => e["body"]["state"].as_str().unwrap().to_string(),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            ["user", "running", "agent", "idle", "user", "running", "agent", "idle"]
+        );
+        assert_eq!(
+            es[4]["body"],
+            serde_json::json!({"role":"user","content":[{"type":"text","text":"item-2"}]})
+        );
+    }
+    #[test]
+    fn ac_s287_non_array_input_is_one_text_block_like_the_kernel() {
+        // A JSON string is valid script subject but not content blocks: the kernel's
+        // user_content wraps the raw input as one text block.
+        fake::reset();
+        for subject in [r#""hello""#, r#""more""#] {
+            <Mock as ScriptGuest>::install("rater".into(), subject.into(), "[]".into(), false)
+                .unwrap();
+        }
+        fake::who("local/rating");
+        let a = <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "\"hello\"".into())
+            .unwrap();
+        <Mock as Guest>::say(a.clone(), "k".into(), "\"more\"".into()).unwrap();
+        let es = entries(&a);
+        assert_eq!(
+            es[0]["body"]["content"],
+            serde_json::json!([{"type":"text","text":"\"hello\""}])
+        );
+        assert_eq!(
+            es[4]["body"]["content"],
+            serde_json::json!([{"type":"text","text":"\"more\""}])
+        );
+    }
+    #[test]
+    fn ac_s287_start_refuses_input_over_262144_bytes() {
+        setup();
+        assert!(matches!(
+            <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "x".repeat(262145)),
+            Err(Error::TooLarge(262144))
+        ));
     }
     #[test]
     fn adv_s239_say_key_after_delete_is_kept() {

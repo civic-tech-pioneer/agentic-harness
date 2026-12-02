@@ -94,13 +94,13 @@
       "call": "sessions.read",
       "args": {
         "session": "mock-1",
-        "after": 7,
+        "after": 8,
         "max": 10
       },
       "returns": {
         "ok": {
           "entries": [],
-          "last": 7
+          "last": 8
         }
       }
     },
