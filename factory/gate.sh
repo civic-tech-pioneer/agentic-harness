@@ -3,7 +3,7 @@
 # Runs, in order: when kernel/wasm exists, its build to kernel/wasm/logic.wasm (cargo build --release --target wasm32-wasip2);
 # .claude/factory/check-mod.sh (Markdown links; watane-dev when wit/world.wit exists);
 # kernel/ `cargo fmt --check`, `cargo test`, then `cargo clippy --all-targets -- -D warnings` when kernel/Cargo.toml exists;
-# mock/check-host-wit.sh (S287), mock/logic `cargo fmt --check`, `cargo test --lib`, `cargo clippy --all-targets -- -D warnings`,
+# mock/check-host-wit.sh and the page test (S287), mock/logic `cargo fmt --check`, `cargo test --lib`, `cargo clippy --all-targets -- -D warnings`,
 # component build, and `watane-dev test --json` when available;
 # provider/logic `cargo fmt --check`, `cargo test`, `cargo clippy -- -D warnings` when provider/logic/Cargo.toml exists;
 # provider-checked/logic the same (fmt, test, clippy) when provider-checked/logic/Cargo.toml exists;
@@ -45,6 +45,12 @@ fi
 if [ -f mock/logic/Cargo.toml ]; then
   echo "gate: mock host.wit is the consumers' copy"
   mock/check-host-wit.sh
+  if command -v node >/dev/null 2>&1; then
+    echo "gate: mock page feedback"
+    node --test mock/ui/page.test.mjs
+  else
+    echo "gate: mock page feedback skipped (node missing)"
+  fi
   echo "gate: mock cargo fmt --check"
   (cd mock/logic && cargo fmt --check)
   echo "gate: mock cargo test"
