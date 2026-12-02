@@ -35,14 +35,23 @@ impl Guest for Client {
             })
             .map_err(|e| format!("{e:?}"))
     }
+    // #230: each attach starts the item list afresh, and attach-items reads only the latest
+    // attach's stream, so an earlier stream's replay or `synced` never counts for this one.
     fn attach(session: String, after: u64, caps: String) -> Result<String, String> {
-        sessions::attach(&session, after, &caps).map_err(|e| format!("{e:?}"))
+        state::put("attach-items", b"");
+        let stream = sessions::attach(&session, after, &caps).map_err(|e| format!("{e:?}"))?;
+        state::put("attach-stream", stream.as_bytes());
+        Ok(stream)
     }
     fn attach_items() -> Vec<String> {
+        let current = state::get("attach-stream").unwrap_or_default();
+        let current = String::from_utf8_lossy(&current);
         let bytes = state::get("attach-items").unwrap_or_default();
         String::from_utf8_lossy(&bytes)
             .lines()
-            .map(str::to_string)
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(stream, _)| *stream == current)
+            .map(|(_, body)| body.to_string())
             .collect()
     }
     fn delete(session: String) -> Result<(), String> {
@@ -58,9 +67,11 @@ impl Guest for Client {
 // A sessions.attach stream belongs to this caller. The real host requires the
 // consumer to export stream-sink before it will let the provider open one.
 impl stream_sink::Guest for Client {
-    fn items(_stream: String, items: Vec<streams::Item>) -> streams::SinkOutcome {
+    fn items(stream: String, items: Vec<streams::Item>) -> streams::SinkOutcome {
         let mut bytes = state::get("attach-items").unwrap_or_default();
         for item in items {
+            bytes.extend_from_slice(stream.as_bytes());
+            bytes.push(b'\t');
             bytes.extend_from_slice(&item.body);
             bytes.push(b'\n');
         }
