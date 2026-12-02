@@ -10,7 +10,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 bad=0
 for mod in mock kernel/wasm provider provider-checked; do
   file=$root/$mod/wit/deps/watane-host/host.wit
-  [ -f "$file" ] || continue
+  if [ ! -f "$file" ]; then
+    echo "$mod/wit/deps/watane-host/host.wit is missing" >&2
+    bad=1
+    continue
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     got=$(sha256sum "$file" | cut -d' ' -f1)
   else
