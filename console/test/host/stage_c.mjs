@@ -16,6 +16,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { launch } from "../slow-kit.mjs";
 import { NotRun, outcomeOf } from "./outcome.mjs";
+import { storedRecordAfterUnlock } from "./stored_record.mjs";
 
 const consoleDir = fileURLToPath(new URL("../..", import.meta.url));
 const root = join(consoleDir, "..");
@@ -182,17 +183,6 @@ async function sessionOf(url, input) {
   }, 15_000, `the session of ${JSON.stringify(input)}`);
 }
 
-// The transcript's turn entry is appended before the session record is sealed (sessions.rs:
-// turn_to -> finish). Observe the saved turn through list before stopping the host.
-async function savedRefusal(url, id) {
-  return until(async () => {
-    const s = (await ok(url, "sessions.list", { after: null, max: 256 })).find((s) => s.id === id);
-    if (!s) return false;
-    const t = typeof s.turn === "string" ? JSON.parse(s.turn) : s.turn;
-    return t?.state === "idle" && t.stop?.kind === "failed" && /^consent-refused\(workspace:/.test(t.stop.cause ?? "");
-  }, 20_000, `the stored refused turn of ${id}`);
-}
-
 async function main() {
   for (const [p, a] of [["watane-dev", ["--version"]], ["cargo", ["--version"]], ["python3", ["--version"]]]) if (spawnSync(p, a).error) throw new NotRun(`${p} cannot run: not on PATH`);
   const realFake = process.env.WATANE_FAKE_CLAUDE ?? [onPath("watane-dev") && join(dirname(onPath("watane-dev")), "fake-claude"), onPath("fake-claude")].find((f) => f && existsSync(f));
@@ -245,7 +235,6 @@ async function main() {
         const s = await sessionOf(pv, "read my notes (preview)");
         const t = lastTurn(await transcript(pv, s.id));
         ensure(t?.state === "idle" && t.stop?.kind === "failed" && /^consent-refused\(workspace:/.test(t.stop.cause ?? ""), `the turn: ${JSON.stringify(t)}`);
-        await savedRefusal(pv, s.id);
         pvRefused = s.id; // its stored record is checked once the preview host stops, below
       } finally { await page.close(); }
     });
@@ -258,7 +247,7 @@ async function main() {
     await killHost(served.home);
     await check("preview, outcome 2 (stored): the refused session's record holds no folder and no provider stream, its turn failed consent-refused", async () => {
       ensure(pvRefused, "no refused session from the preview");
-      ensureRefusedRecord(storedRecord(served.home, pvRefused), /^consent-refused\(workspace:/);
+      ensureRefusedRecord(await storedRecordAfterUnlock(seedBin, served.home, pvRefused), /^consent-refused\(workspace:/);
     });
     spawnSync("watane-dev", ["serve", "--stop", "--json", "--dir", kernelDir], { env, encoding: "utf8", timeout: 60_000 });
 
