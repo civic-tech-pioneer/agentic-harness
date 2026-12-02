@@ -16,7 +16,7 @@ permissions:
 jobs:
   installed-agent:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.stage_c_repeats > 1 && 90 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,9 +70,10 @@ jobs:
           WATANE_SRC: ${{ github.workspace }}/work/watane
           WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane
           RUSTUP_TOOLCHAIN: 1.100.0
+          REPEATS: ${{ inputs.stage_c_repeats }}
         run: |
-          for run in $(seq 2 ${{ inputs.stage_c_repeats }}); do
-            echo "Stage C run $run/${{ inputs.stage_c_repeats }}"
+          for run in $(seq 2 "$REPEATS"); do
+            echo "Stage C run $run/$REPEATS"
             xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
           done
       - name: Test timer origin on the Harness and production scheduler
