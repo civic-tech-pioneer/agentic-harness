@@ -71,6 +71,15 @@ async function conformance(client, label) {
   });
   assert.deepEqual(attached.filter((item) => item?.type === "entry").map((item) => item.entry.i), entries.map((entry) => entry.i), `${label}: attach replays every entry`);
   assert.equal(attached.find((item) => item?.type === "synced")?.through, entries.at(-1).i, `${label}: attach synced through last entry`);
+  // regress_S287_attach_resets_items (#230): a second attach starts the client's item list afresh,
+  // so it cannot read the first attach's `synced`; before `synced` come entries only (TECHNICAL 9.4).
+  ok(await api(client, "attach", { session: id, after: entries.at(-1).i, caps: "{}" }), `${label}: second attach`);
+  const again = await until(`${label}: second attach synced`, async () => {
+    const items = (await api(client, "attach-items")).map((s) => JSON.parse(s)?._meta?.watane);
+    return items.some((item) => item?.type === "synced") ? items : null;
+  });
+  const replayed = again.slice(0, again.findIndex((item) => item?.type === "synced"));
+  assert.deepEqual(replayed.map((item) => item?.type === "entry" ? item.entry.i : item?.type), [], `${label}: a second attach after the last entry replays nothing`);
   assert.ok(ok(await api(client, "list"), `${label}: list`).includes(id), `${label}: listed`);
   ok(await api(client, "delete", { session: id }), `${label}: delete`);
   assert.ok(!ok(await api(client, "list"), `${label}: list after delete`).includes(id), `${label}: deleted`);
