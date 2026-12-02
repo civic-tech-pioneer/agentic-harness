@@ -31,31 +31,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
-### S287: the mock harness keeps its consumers' CI green (upkeep: #242, #241, #230 to #237)
-
-Sketched 2026-12-02 by Deputy Paper. Upkeep lane, exempt from size: a guard first. The mock's
-`host.wit` differs from its consumers' copy, and `watane-dev add ../agentic-harness/mock` rewrites a
-consumer's own copy, so its CI fails `provider dependency differs` (three hits on 2026-12-02: rating
-S283 r0 and r1, ranking S284). Builder claude by rule 3 (last two: S285 claude, S286 codex; next
-Claude per the count), reviewer codex (GPT-6 Sol). Beside S261 (PR #240), which touches `console/`
-only. spec-check not run: a fix and tests in `mock/`; #235 corrects one parenthetical in TECHNICAL 19,
-which the reviewer checks against the code.
-
-Outcomes, one per issue (guards first):
-1. #242, #241: `mock/wit/deps/watane-host/host.wit` is byte-identical to the copy attitudes and rating
-   carry, and a check fails the gate when the two differ; after `watane-dev add` of the mock, a
-   consumer's own `host.wit` is unchanged.
-2. #236, #237: mock-ci checks a clean checkout after the C5 step too, and builds `logic.wasm` once.
-3. #230, #233, #234: the C5 test checks replay order and reset of attach items; mock `say`/`start`
-   match the kernel or each difference is named in TECHNICAL 19; the 262144-byte input check is pinned.
-4. #231, #232, #235: the mock page's install/clear feedback is pinned by a test with readable errors;
-   the README says how and when to make the vendor folder; TECHNICAL 19's seq-drop parenthetical says
-   what the code does.
-The PR lists `Fixes #<n>` for each; an issue already fixed on main is closed with its commit.
-
-Touches: `mock/` (wit deps, src, tests, page, README), `.github/workflows/` (mock-ci), `design/TECHNICAL.md` 19.
-No interface change: C5 `mods:agent@0.1.0` `sessions` stays as it is. Protects: guard (#241, #242), core, polish.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,

@@ -1136,3 +1136,30 @@ civic-tech-pioneer/watane#322 (on `main` once merged; until then branch `spec/ho
 Leaves out: layout and words (the frames keep them), any new behaviour. Polish slice, no boundary.
 
 - **S261 done** (PR #240, merged 450090c4 2026-12-02 13:11 UTC): a participant sees the console, the profile manager and the checked provider's page in Drift, light and dark, from watane cb28f194. Builder claude, reviewer codex; r1 1/0 (folder field 26.75 px), r2 0/0 approve. Gate 5m16s, test:slow ~58s. In flight ~6.5 h (06:38-13:11), mostly waiting on the Codex sign-in.
+
+### S287: the mock harness keeps its consumers' CI green (upkeep: #242, #241, #230 to #237)
+
+Sketched 2026-12-02 by Deputy Paper. Upkeep lane, exempt from size: a guard first. The mock's
+`host.wit` differs from its consumers' copy, and `watane-dev add ../agentic-harness/mock` rewrites a
+consumer's own copy, so its CI fails `provider dependency differs` (three hits on 2026-12-02: rating
+S283 r0 and r1, ranking S284). Builder claude by rule 3 (last two: S285 claude, S286 codex; next
+Claude per the count), reviewer codex (GPT-6 Sol). Beside S261 (PR #240), which touches `console/`
+only. spec-check not run: a fix and tests in `mock/`; #235 corrects one parenthetical in TECHNICAL 19,
+which the reviewer checks against the code.
+
+Outcomes, one per issue (guards first):
+1. #242, #241: `mock/wit/deps/watane-host/host.wit` is byte-identical to the copy attitudes and rating
+   carry, and a check fails the gate when the two differ; after `watane-dev add` of the mock, a
+   consumer's own `host.wit` is unchanged.
+2. #236, #237: mock-ci checks a clean checkout after the C5 step too, and builds `logic.wasm` once.
+3. #230, #233, #234: the C5 test checks replay order and reset of attach items; mock `say`/`start`
+   match the kernel or each difference is named in TECHNICAL 19; the 262144-byte input check is pinned.
+4. #231, #232, #235: the mock page's install/clear feedback is pinned by a test with readable errors;
+   the README says how and when to make the vendor folder; TECHNICAL 19's seq-drop parenthetical says
+   what the code does.
+The PR lists `Fixes #<n>` for each; an issue already fixed on main is closed with its commit.
+
+Touches: `mock/` (wit deps, src, tests, page, README), `.github/workflows/` (mock-ci), `design/TECHNICAL.md` 19.
+No interface change: C5 `mods:agent@0.1.0` `sessions` stays as it is. Protects: guard (#241, #242), core, polish.
+
+Done 2026-12-02 (PR #244, rebase 7413485f): the mock harness keeps its consumers' CI green: a raw script.install text becomes one text block, a second attach replays only its own stream (#230), the host WIT guard fails on a missing copy (#242), the mock is built once by watane-dev test (#237). Builder claude, reviewer codex (+ Claude user-sims). Rounds: r0 F0.ci; r1 2/2 + user-sim 2; r2 1/0 (F2.ci a Stage C test race, regraded to flaky #246 by the deputy) + user-sim ACCEPTED. In flight ~13:00-19:58 UTC.
