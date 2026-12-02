@@ -18,23 +18,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # v0.1.2: its watane-dev writes the host WIT the consumers carry (S287); v0.1.1 rewrites
+      # mock/wit/deps/watane-host/host.wit back to its older copy and fails the clean check.
       - name: Install watane-dev
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.1.1 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
+          gh release download v0.1.2 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
       - name: Build Watane's fake Claude
         run: |
-          git clone --depth 1 --branch v0.1.1 https://github.com/civic-tech-pioneer/watane.git "$RUNNER_TEMP/watane-source"
+          git clone --depth 1 --branch v0.1.2 https://github.com/civic-tech-pioneer/watane.git "$RUNNER_TEMP/watane-source"
           cargo build --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin fake-claude
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
       - name: Run mock contract
         run: |
           cd mock
           watane-dev test --json
+          git status --porcelain
           test -z "$(git status --porcelain)"
+      - name: Consumers keep their host WIT after adding the mock
+        run: |
+          # #241, #242: attitudes and rating carry this host.wit; `watane-dev add` of the mock
+          # must neither fail nor rewrite it. Same steps as rating's CI connects the mock.
+          for repo in attitudes rating; do
+            git clone --depth 1 "https://github.com/civic-tech-pioneer/$repo.git" "$RUNNER_TEMP/$repo"
+            cmp mock/wit/deps/watane-host/host.wit "$RUNNER_TEMP/$repo/wit/deps/watane-host/host.wit"
+          done
+          cd "$RUNNER_TEMP/attitudes"
+          cp "$GITHUB_WORKSPACE/mock/wit/world.wit" wit/deps/agent/world.wit
+          watane-dev add "$GITHUB_WORKSPACE/mock" --json
+          git status --porcelain -- wit/deps/watane-host
+          git diff --exit-code -- wit/deps/watane-host
+          test -z "$(git status --porcelain -- wit/deps/watane-host)"
       - name: Run shared C5 suite on served host
         run: |
           cd console
@@ -42,3 +59,8 @@ jobs:
           npm install --no-save playwright@1.62.1
           npx playwright install chromium
           npm run test:host:c5
+      - name: Clean checkout after the C5 suite
+        run: |
+          # #236: the suite builds the console and both components; none of it may change tracked files.
+          git status --porcelain
+          test -z "$(git status --porcelain)"
