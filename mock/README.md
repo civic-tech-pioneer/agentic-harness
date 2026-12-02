@@ -44,5 +44,5 @@ by `watane-dev add` is fixture control and should not be imported by clients.
 
 `wit/deps/watane-host/host.wit` must stay byte for byte the copy the consumers (attitudes, rating)
 carry; otherwise their `watane-dev add` of the mock fails with "provider dependency differs".
-`check-host-wit.sh` (in the gate) and mock-ci check it. `ui/page.test.mjs` pins the page's
+`factory/check-host-wit.sh` (in the gate) and mock-ci check it. `ui/page.test.mjs` pins the page's
 feedback (`node --test mock/ui/page.test.mjs`, in the gate).
