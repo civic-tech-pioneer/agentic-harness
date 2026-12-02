@@ -4343,8 +4343,9 @@ never a participant backend or a release artifact.
 
 Its own page installs fixture answers through `mods:agent@0.1.0/script`:
 `install(profile, subject, answer, failed)` and `clear()`. Only the mod's page
-may call them. `profile` is a role name; `subject` is the exact JSON ACP
-content-block input passed to `sessions.start` or `say`; `answer` is a JSON ACP
+may call them. `profile` is a role name; `subject` is the exact
+`input` text passed to `sessions.start` or `say` (ACP content blocks, or any
+other text, which the session writes as one text block); `answer` is a JSON ACP
 content-block array. A matching input writes an agent `message` entry and an
 `idle` `turn` entry, with `stop.kind` `completed` or `failed`. Unknown role and
 subject pairs are refused. A start, and each later `say`, first writes the user's `message` and a running `turn`, as the kernel's turn start does (input that is not a JSON array becomes one text block of the raw input); then it writes the scripted response and idle turn. The mock lists installed roles through `profiles`;

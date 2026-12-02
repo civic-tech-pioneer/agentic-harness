@@ -201,9 +201,6 @@ impl ScriptGuest for Mock {
         if profile.len() > 64 || subject.len() > 65536 || answer.len() > 262144 {
             return Err("invalid script size".into());
         }
-        if serde_json::from_str::<serde_json::Value>(&subject).is_err() {
-            return Err("subject must be JSON".into());
-        }
         if !matches!(
             serde_json::from_str::<serde_json::Value>(&answer),
             Ok(serde_json::Value::Array(_))
