@@ -116,7 +116,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .wa-scroll.wa-room { padding-bottom: 64px; } /* while the pill shows, the end of the transcript is not under it */
 .wa-row:focus { outline: none; }
 .wa-pill { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 8px; cursor: pointer; color: var(--ink); box-shadow: 0 2px 8px var(--drop); z-index: 2; }
-.wa-needs { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 32px; min-height: 32px; padding: 0 12px; border-radius: 16px; background: var(--amber-bg); border-color: var(--amber); color: var(--amber); font-size: 12.5px; font-weight: 600; }
+.wa-needs { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 32px; min-height: 32px; padding: 0 12px; border-radius: 16px; background: var(--amber-bg); border-color: var(--amber); box-shadow: none; color: var(--amber); font-size: 12.5px; font-weight: 600; }
 .wa-plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--panel); font-size: 14px; }
 .wa-plan ul { margin: 4px 0 0; padding-left: 20px; }
 .wa-queue, .wa-queue ul { display: flex; flex-direction: column; gap: 6px; }
