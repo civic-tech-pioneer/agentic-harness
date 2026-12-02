@@ -4347,7 +4347,7 @@ may call them. `profile` is a role name; `subject` is the exact JSON ACP
 content-block input passed to `sessions.start` or `say`; `answer` is a JSON ACP
 content-block array. A matching input writes an agent `message` entry and an
 `idle` `turn` entry, with `stop.kind` `completed` or `failed`. Unknown role and
-subject pairs are refused. A start first writes the user's `message` and a running `turn`, matching the kernel's first entry; then it writes the scripted response and idle turn. The mock lists installed roles through `profiles`;
+subject pairs are refused. A start, and each later `say`, first writes the user's `message` and a running `turn`, as the kernel's turn start does (input that is not a JSON array becomes one text block of the raw input); then it writes the scripted response and idle turn. The mock lists installed roles through `profiles`;
 `check` reports a missing role. Each client's session ids, keys, transcript,
 read and attach stream are scoped by `caller.identity()` as in 2.3. Repeated
 keys return the earlier result, even after `delete`; a key used for another
@@ -4371,6 +4371,7 @@ offered to participants as a backend: sequential `mock-N` ids can reveal a
 session count through `unknown-session` versus `not-owner`; `clear` can reuse
 ids from before the clear; a failed live-stream push in `say` or `attach` can
 leave `live` naming a closed stream or deliver entries before their save, so
-a retry can send the same entry index to the owner's own stream again (the
-client drops an item at or below its last `seq`, 2.1); and the mock's own
+a retry can send the same entry index to the owner's own stream again (pushed
+with new, higher `seq` values, so the client's drop of an item at or below its
+last `seq`, 2.1, does not catch the repeat); and the mock's own
 page is a session owner whose `clear` ends every client's sessions.
