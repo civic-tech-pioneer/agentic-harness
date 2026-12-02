@@ -890,8 +890,7 @@ mod review_tests {
     fn regress_s287_raw_text_subject_installs_and_is_one_text_block() {
         // F1.1 (S287 r1): S287-2 acceptance 2 is raw `hello`, not the JSON string "hello".
         fake::reset();
-        <Mock as ScriptGuest>::install("rater".into(), "hello".into(), "[]".into(), false)
-            .unwrap();
+        <Mock as ScriptGuest>::install("rater".into(), "hello".into(), "[]".into(), false).unwrap();
         fake::who("local/rating");
         let a = <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "hello".into())
             .unwrap();
