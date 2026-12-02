@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Claude Code, checked</title>
+<link rel="stylesheet" href="drift.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -16,7 +17,7 @@
   <form id="form">
     <label>Unsafe at <input id="unsafe-at" type="number" min="0" max="1" step="0.05" required></label>
     <label>Safe at <input id="safe-at" type="number" min="0" max="1" step="0.05" required></label>
-    <button type="submit">Save</button>
+    <button type="submit" class="pri">Save</button>
   </form>
   <p id="status" role="status"></p>
 </main>

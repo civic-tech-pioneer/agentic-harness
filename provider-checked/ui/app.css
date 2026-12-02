@@ -1,8 +1,10 @@
-:root { color-scheme: light dark; }
-body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 0 16px; }
+/* The checked provider's page over Drift, watane's house style (drift.css, linked before this sheet, with its fonts in fonts/;
+   TECHNICAL 18.4). No colour of its own: the page uses Drift's tokens. */
+body { margin: 0; padding: 0 16px; }
+/* The form and its status sit on the bare ground, where danger text over the aurora would miss 4.5:1: the ground is Drift's solid --bg. */
+body::before { display: none; }
 main { max-width: 36rem; margin: 0 auto; padding: 24px 0; }
 form { display: grid; gap: 12px; margin: 16px 0; }
 label { display: grid; gap: 4px; }
-input { font: inherit; padding: 6px 8px; }
-button { font: inherit; padding: 8px 12px; justify-self: start; }
-#status.error { color: #b00020; }
+button { justify-self: start; }
+#status.error { color: var(--danger); }

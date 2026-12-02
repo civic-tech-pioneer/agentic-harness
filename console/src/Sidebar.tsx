@@ -8,7 +8,8 @@ export interface SidebarSession { id: string; title: string; place: string; meta
 
 const WORD: Record<SessionShape, string> = { needs: "Needs you", running: "Running", paused: "Paused", idle: "Idle", unknown: "Unknown" };
 const GLYPH: Record<SessionShape, string> = { needs: "g-ask", running: "g-run", paused: "g-pause", idle: "g-idle", unknown: "g-unknown" };
-const COLORS = ["#1B7346", "#3F4452", "#7B5CD6", "#3355D6", "#B4541F", "#0F6E7A"];
+/** Drift tokens only (TECHNICAL 18.4): each keeps 4.5:1 with the letter's `--surface` in both themes (test/drift_S261.test.ts). */
+const COLORS = ["var(--ok)", "var(--muted)", "var(--accent)", "var(--warn)", "var(--ink)"];
 const colorOf = (place: string) => {
   let h = 0;
   for (const c of place) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -68,7 +69,7 @@ export function Sidebar({ info, turn, needs, sessions = [], onNew, onOpen }: { i
     <nav ref={navRef} className="wa-sidebar" aria-label="Sessions" onMouseEnter={() => setOver(true)} onMouseLeave={() => { setOver(false); setHeld(null); }}>
       <div className="wa-brand">
         <span className="wa-markshape" aria-hidden="true">
-          <i style={{ background: "#3355D6" }} /><i style={{ background: "#D9534F", borderRadius: "50%" }} /><i style={{ background: "#7B5CD6", transform: "rotate(45deg)" }} />
+          <i style={{ background: "var(--grad-1)" }} /><i style={{ background: "var(--grad-2)", borderRadius: "50%" }} /><i style={{ background: "var(--grad-3)", transform: "rotate(45deg)" }} />
         </span>
         <h2 className="wa-sidebar-title">Agents</h2>
       </div>
