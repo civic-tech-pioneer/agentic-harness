@@ -2,7 +2,7 @@
 
 Test-only Watane mod exporting `mods:agent@0.1.0` `sessions`. It is installed in test homes and cloud previews, never published or offered as a participant backend. It has no provider, HTTP, or subscription grants.
 
-The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact JSON `input` argument to `sessions.start` or `say` (ACP content blocks). `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted start or `say` writes the user `message` and a running `turn` before the scripted agent `message` and `idle` `turn`, as the kernel does; input that is not a JSON array is written as one text block. `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
+The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact `input` argument to `sessions.start` or `say`: ACP content blocks, or any other text, which is written as one text block. `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted start or `say` writes the user `message` and a running `turn` before the scripted agent `message` and `idle` `turn`, as the kernel does; input that is not a JSON array is written as one text block. `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
 
 To build and run its Watane contract test, use watane-dev v0.1.2 or later (mock-ci uses v0.1.2;
 v0.1.1 rewrites `wit/deps/watane-host/host.wit` to an older copy). `watane-dev` builds the mock
@@ -37,7 +37,7 @@ To script a capability preview, build the mock as above, run
 `watane-dev serve --json`. In `result.pages`, open the page with slug `agent`.
 The page form installs an answer, or a browser test on that page calls
 `window.watane.call("script.install", {profile, subject, answer, failed})`.
-The `subject` and `answer` arguments are JSON strings as described above.
+The `subject` argument is the exact input text and `answer` a JSON string, as described above.
 A capability's `watane-dev test` contract cannot call this other mod's page;
 use the served browser for script setup. The extra `script` import suggested
 by `watane-dev add` is fixture control and should not be imported by clients.
