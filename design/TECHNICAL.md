@@ -4098,7 +4098,13 @@ The frames give layout, spacing and words; these values are fixed:
   origin. There is one palette: a page's own token names, where it keeps any,
   are aliases of Drift's (`--panel` is `--surface`, `--font-sans` is
   `--f-text`, `--font-mono` is `--f-mono`, and so on), never values of their
-  own. Light and dark follow the system setting.
+  own. Light and dark follow the system setting. The console and the
+  manager share the one copy the console's build writes to `ui/` (from
+  `console/public/`); the checked provider, a mod of its own, keeps its
+  copy in `provider-checked/ui/`. Where a page's text sits on the bare
+  ground (the console's transcript and dock, the checked provider's form),
+  that ground is Drift's solid `--bg`, without the aurora: accent and danger
+  text over the aurora's colours would miss 4.5:1.
 - Drift's rules hold on each page: text 4.5:1 and control edges and focus
   rings 3:1 in both themes (WCAG 2.2 AA), checked by a contrast test over the
   token pairs a page uses; no state by colour alone; controls at least 32 px
