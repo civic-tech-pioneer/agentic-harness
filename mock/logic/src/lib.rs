@@ -890,6 +890,21 @@ mod review_tests {
         );
     }
     #[test]
+    fn regress_s287_raw_text_subject_installs_and_is_one_text_block() {
+        // F1.1 (S287 r1): S287-2 acceptance 2 is raw `hello`, not the JSON string "hello".
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "hello".into(), "[]".into(), false)
+            .unwrap();
+        fake::who("local/rating");
+        let a = <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "hello".into())
+            .unwrap();
+        <Mock as Guest>::say(a.clone(), "k".into(), "hello".into()).unwrap();
+        let es = entries(&a);
+        let text = serde_json::json!([{"type":"text","text":"hello"}]);
+        assert_eq!(es[0]["body"]["content"], text);
+        assert_eq!(es[4]["body"]["content"], text);
+    }
+    #[test]
     fn ac_s287_start_refuses_input_over_262144_bytes() {
         setup();
         assert!(matches!(
