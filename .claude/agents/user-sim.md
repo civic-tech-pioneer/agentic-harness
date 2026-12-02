@@ -11,6 +11,10 @@ outcomes (from `factory/PLAN.md` or the foreman's prompt).
    says: a CLI as a coding agent would call it, a page in a browser, a mod through `watane-dev
    serve`. Do not read the code first; read it only to explain a failure. First
    `export WATANE_HOME=$(mktemp -d)`, so nothing touches the person's real `~/.watane`.
+   Agent roles in the story (raters, comparers, a judge) need an agent provider, and a cloud
+   container has no signed-in Claude or ChatGPT: serve with agentic-harness's scripted mock
+   (`watane-dev add ../agentic-harness/mock`), the way CI does, and say in your reply which roles
+   ran on it. Real agents are the deputy's probe on the Mac.
 2. Run no test suite: the foreman and validators did. You prove the story on the real programs.
 3. Check each outcome, plus what a person would expect without being told: clear error text, no
    hang, data still there after a restart.
