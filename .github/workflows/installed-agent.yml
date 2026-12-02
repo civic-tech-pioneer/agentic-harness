@@ -4,6 +4,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      stage_c_repeats:
+        description: Stage C journey runs (1 normally; 20 for S292 verification)
+        type: number
+        default: 1
 
 permissions:
   contents: read
@@ -11,7 +16,7 @@ permissions:
 jobs:
   installed-agent:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,8 +63,16 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           rustup target add wasm32-wasip2
-          for run in $(seq 1 20); do
-            echo "Stage C run $run/20"
+          xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
+      - name: Repeat Stage C for a requested diagnostic run
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_c_repeats > 1
+        env:
+          WATANE_SRC: ${{ github.workspace }}/work/watane
+          WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          for run in $(seq 2 ${{ inputs.stage_c_repeats }}); do
+            echo "Stage C run $run/${{ inputs.stage_c_repeats }}"
             xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
           done
       - name: Test timer origin on the Harness and production scheduler
