@@ -1109,3 +1109,30 @@ Issues, core first: #224 (mock: per-owner keys and kernel parity of say/start, w
 Touches: `mock/`, `console/test/host/c5client/`, `factory/gate.sh`, `.github/workflows/mock-ci.yml`, `AGENTS.md`, TECHNICAL 19. No interface change: the sessions interface (C5) stays as it is.
 
 Digest: the mock harness behaves as the C5 suite says on a fresh build, its gate names every skipped part, and its CI checks the checkout stays clean. Builder codex, reviewer claude; 2 rounds (r1 2/7, r2 0/2); R2.1 (CI builds the mock twice) accepted (#237). Polish #230-#236. Merged #229 2026-12-01 ~16:50 UTC (~2.3 h in flight).
+
+### S261: every page of the mod in Drift, the house style (the human, 2026-12-01)
+
+Story: a participant opens the console, the profile manager and the checked provider's page and
+sees watane's house style, Drift, in light and dark as their system asks: the same look as the app
+and every other mod. Contract: `design/TECHNICAL.md` 18.4 (rewritten for this slice). Builder
+claude, reviewer codex. `deputy compares` (design page https://claude.ai/artifact/KfVzrKiC8cWELAt39CW1zD,
+design system https://claude.ai/artifact/RYuTQRvgF9VC58Z6zjaZ5w).
+
+Outcomes:
+1. Each page (console, manager, `provider-checked/ui`) loads one copy of watane's `drift.css` and its
+   fonts (Geist, Space Mono, OFL texts) from the mod's own `ui/`; no request leaves the origin.
+2. One palette: each page's own token names alias Drift's; no colour value is defined twice.
+3. A contrast test like watane's `dev/tests/it/drift.rs` passes: text 4.5:1, control edges and focus
+   rings 3:1 over the token pairs the pages use, light and dark; controls at least 32 px; reduced
+   motion and reduced transparency fall back (no animation, solid surfaces).
+4. The PR holds light and dark screenshots of each view (console: session, new session, needs-you;
+   manager; checked provider's page). Never the app's consent treatment (watane F-LOOK-4).
+5. Every existing test stays green (`factory/gate.sh`, `npm run test:slow`).
+
+Touches: `console/` (`src/theme.css`, `kit/styles/kit.css`, fonts), `manager/` (`src/style.css`),
+`provider-checked/ui/`, the built `ui/` (rebuilt, never hand-edited), a contrast test.
+Source of Drift: watane `dev/template/ui/drift.css` and `dev/template/ui/fonts/` from
+civic-tech-pioneer/watane#322 (on `main` once merged; until then branch `spec/house-style-drift`).
+Leaves out: layout and words (the frames keep them), any new behaviour. Polish slice, no boundary.
+
+- **S261 done** (PR #240, merged 450090c4 2026-12-02 13:11 UTC): a participant sees the console, the profile manager and the checked provider's page in Drift, light and dark, from watane cb28f194. Builder claude, reviewer codex; r1 1/0 (folder field 26.75 px), r2 0/0 approve. Gate 5m16s, test:slow ~58s. In flight ~6.5 h (06:38-13:11), mostly waiting on the Codex sign-in.
