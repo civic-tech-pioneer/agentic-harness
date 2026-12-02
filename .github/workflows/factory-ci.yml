@@ -3,6 +3,11 @@
 # main. The ruleset requires its `gate` check. Written by the factory's sync.sh: edit it there.
 # A change to planning files only (factory/PLAN.md, DONE.md, decisions/) runs no gate: `gate` then
 # reports from a Linux runner with no steps, never macOS (the human, 2026-12-01).
+# Gates run on Linux, releases on macOS: a mod's gate runs on ubuntu-latest with watane-dev from
+# watane's Linux archive (CLI only, made for mod CI), whose version and SHA-256 are pinned below;
+# watane's own releases stay tested on macOS (the human, 2026-12-01; watane-mods#20).
+# Bumping WATANE_VERSION means bumping WATANE_SHA256 with it: the install checks the archive against
+# that digest, never the release's own SHA256SUMS, so a replaced release asset fails the gate (S281 F1.1).
 name: factory
 
 on:
@@ -49,8 +54,7 @@ jobs:
   gate:
     needs: scope
     if: ${{ !cancelled() }}  # a failed scope job means "code": the gate runs, never skips
-    # arm64 macOS: watane's release ships only aarch64-apple-darwin. Planning only: Linux, no steps.
-    runs-on: ${{ needs.scope.outputs.code != 'false' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest  # planning only: the same runner, no steps
     timeout-minutes: 30
     steps:
       - name: Planning files only
@@ -60,16 +64,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: watane-dev from watane's release (a mod's gate needs it)
+      - name: watane-dev from watane's Linux release (a mod's gate needs it)
         if: needs.scope.outputs.code != 'false' && hashFiles('wit/world.wit') != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          WATANE_VERSION: 0.1.3
+          # The archive's digest, pinned here: release assets can be replaced, a commit here cannot (S281 F1.1).
+          # A new version: take its line from that release's SHA256SUMS, after checking the archive yourself.
+          WATANE_SHA256: 02b3d2647b6d43249bf8b7dcacc582e0592d4cdced969038e8545c76d2bf7e62
         run: |
-          gh release download v0.1.1 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          a=watane-$WATANE_VERSION-x86_64-unknown-linux-gnu
+          u=https://github.com/civic-tech-pioneer/watane/releases/download/v$WATANE_VERSION
+          curl -fsSL --retry 3 -O "$u/$a.tar.gz"
+          echo "$WATANE_SHA256  $a.tar.gz" | sha256sum --check -
+          tar xzf "$a.tar.gz"
+          echo "$RUNNER_TEMP/$a/bin" >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
-          # check.sh runs `cargo +nightly fmt`; a fresh nightly may come without rustfmt (ranking S249).
           rustup target add wasm32-wasip2 --toolchain stable  # doctor checks stable (ranking S249)
+          # check.sh runs `cargo +nightly fmt`; a fresh nightly may come without rustfmt (ranking S249).
           rustup component add rustfmt --toolchain nightly
       - name: gate
         if: needs.scope.outputs.code != 'false'

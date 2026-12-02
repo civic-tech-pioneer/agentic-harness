@@ -120,8 +120,10 @@ deputy: review brief r ──> reviewer posts review r ──┬─ VERDICT: app
 The Mac runs only the deputy: no team, build or check. One exception: the deputy may call Codex
 locally, read-only (`codex exec -s read-only`), to deliberate a question, since that call reads
 documents and writes text only (the deputy skill, `deliberation.md`). A check that needs macOS or
-hardware the clouds lack (a device, timing, a GUI) runs in CI: `factory-ci.yml` runs the gate on
-`macos-15`, and a project adds its own workflow for more. The slice that first needs such a check
+hardware the clouds lack (a device, timing, a GUI) runs in CI, in a workflow the project adds.
+Gates run on Linux, releases on macOS: `factory-ci.yml` runs the gate on `ubuntu-latest` with
+watane-dev from watane's Linux archive (CLI only, for mod CI; its version and SHA-256 pinned in the
+template), and watane's own releases stay tested on macOS (the human, 2026-12-01; #20). The slice that first needs such a check
 adds its CI job as one of its tasks, so the check runs on every PR from then on. Until a job can
 exist (hardware no runner has), the check is a line under `Upkeep` in `PLAN.md` with what it
 protects, and the outcome it covers waits under `Waiting on the human`.
