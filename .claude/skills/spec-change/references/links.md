@@ -141,3 +141,14 @@ that only realises a parent (a library, an algorithm) is not a new concept.
 It does not judge meaning: whether a parent motivates its child, a contradiction, a weakened level,
 drift. Those are `spec-check`'s judgment checks. A section citation broken over two lines is read
 without its subsystem name.
+
+## What spec-trace reports
+
+`scripts/spec-trace.sh`, copied beside spec-lint. Where spec-lint checks that each requirement has
+a design (`Realises:`), the trace says what carries it into code: `built` (a test names its id),
+`planned` (a numbered outcome of a sketch in `PLAN.md`, a ledger part, or an open `requirement` or
+`upkeep` issue cites it), `claimed` (only a done record cites it), `changed` (its definition changed
+since a given commit and nothing plans it again), `untraced`, or `later`. The deputy runs it on
+every wake, so a requirement merged without a slice still reaches the plan (deputy `sketch.md`,
+"Trace"). It works only because ids are cited as written here: a test that checks a requirement
+names its id, and a sketch's outcomes name the ids they deliver.

@@ -103,8 +103,10 @@ the human's own "should be compatible with either" meant must.
 - You may weaken certainty on evidence: add an `## Open` entry that cites the evidence and keep the
   rule in force until it is decided. Never weaken an obligation unless the human says so or a
   higher document forces it; then report the change in one line.
-- Ask before you change any must or must not, any security check, or any vision statement, whatever
-  the human's phrasing: each of these is the human's to set.
+- Ask before you change any must or must not, or any vision statement, whatever the human's
+  phrasing: each of these is the human's to set. Ask before you relax a security check (a must
+  that states one included) only when
+  the deputy's security test (deputy skill, `questions.md`) sends it to the human.
 - When the human's words clash with a higher document, record nothing yet: ask, quoting both.
 
 | The human said | Recorded as |

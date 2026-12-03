@@ -55,7 +55,8 @@ Effort: <low|medium|high|xhigh>
 Depends on: <task ids>|none
 Slice: <id> — <story>
 ## Goal            one paragraph: what exists after this task, in user terms where possible
-## Acceptance      numbered, observable criteria (AC1, AC2, ...): input -> expected result
+## Acceptance      numbered, observable criteria (AC1, AC2, ...): input -> expected result,
+                   each with the requirement ids it checks (F-RAT-3)
 ## Spec            the sections to follow (file and section numbers), not copies of them
 ## Interface       what this task provides to / takes from a sibling: exact names and types (fixed)
 ## Files           the files this task may touch
@@ -142,7 +143,11 @@ Send no progress updates. While a background run works, end your turn with no me
 ## 5. Deliver
 
 1. Rebase `slice/<id>` on `origin/main` (`git fetch` first). Run the project's whole test set once,
-   the slow tests too (`AGENTS.md` says how), and the gate; they must pass.
+   the slow tests too (`AGENTS.md` says how), and the gate; they must pass. Then run
+   `.claude/factory/spec-trace.sh`: each requirement id the sketch's outcomes cite shows `built`,
+   that is, a test names it in its name or a comment beside its assertion. One that does not is a
+   missing test or missing behaviour: add it, or list it in the report under "left out", never as
+   delivered. The deputy's trace counts a requirement built only by such a test.
    Before this, implementers and validators run only each task's touched tests (its `Changed tests`
    and the tests it adds) and the gate; the whole set runs here, once. Never serialise a suite to
    make it pass (`--test-threads=1` or the like): a test that fails in parallel is a finding or a
@@ -154,6 +159,8 @@ Send no progress updates. While a background run works, end your turn with no me
 3. The report:
    - `DELIVERED <id>`, the project, the branch, the builder (`claude` or `codex`);
    - what a person can now do (one line);
+   - requirements: the ids built (a test names each), and each id the sketch cites that is left
+     out, with why;
    - the boundaries your briefs or diff touch, for the review team's adversary rule (section 3);
    - each check that needs a Mac or hardware, and the CI job that runs it;
    - decisions you made, one line each;

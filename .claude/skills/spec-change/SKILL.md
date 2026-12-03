@@ -124,8 +124,10 @@ One coherent change across every file in the impact set.
   pages"), beyond the human's words: a literal reader builds exactly what the level says.
 - Do not merge two statements into one rule unless the human said both: a merged rule ties each
   case to the other's conditions.
-- Ask before you change any must or must not, any security check, or any vision statement, even
-  when the human's words seem to carry it (`language.md`): these are the human's to set.
+- Ask before you change any must or must not, or any vision statement, even when the human's
+  words seem to carry it (`language.md`): these are the human's to set. A security check you would
+  relax, a must that states one included, goes through the deputy's security test (deputy skill, `questions.md`): ask only when it
+  sends the change to the human; else list it with its three answers.
 - When the statement clashes with a higher document, write nothing yet: ask, quoting both.
 - When it clashes with a document on another axis (a subsystem vision against the project
   technical), do not resolve it here: it goes to the decision ladder (the deputy skill).
@@ -146,7 +148,8 @@ One coherent change across every file in the impact set.
 With the human at the keyboard, show, in this order:
 1. A statement table: id, document, old to new, level, said or inferred, the human's words.
 2. The questions, one decision each, with your recommendation and the cost to undo each option:
-   proposed vision sentences, any must, security check or vision statement you would change, the
+   proposed vision sentences, any must or vision statement you would change, a security check the
+   security test sends to the human (one it passes: listed with its answers, no question), the
    levels you recorded as `(assumed)` because two fit, and C4 placements.
 3. The diff by path (`git -C "$P" diff -- <paths>`): it is the record of what changes.
 
@@ -154,9 +157,11 @@ Commit nothing before the human has seen it and answered the questions: the docu
 
 As the deputy, with the human away: commit only statements you may decide alone (the deputy's
 decision rules). Add one line per change under `Deputy decisions` in `PLAN.md` so the human can
-veto it. A proposed vision sentence, a changed must, a security check, a vision statement or an
-open placement is not committed: put it under `Waiting on the human` with the drafted text, and
-have the build team build the option that keeps the others open meanwhile.
+veto it. A relaxed security check that passes the security test is such a statement, on a
+`security:` line with its answers. A proposed vision sentence, a changed must, a security check the
+test sends to the human, a vision statement or an open placement is not committed: put it under
+`Waiting on the human` with the drafted text, and have the build team build the option that keeps
+the others open meanwhile.
 
 ## 7. Commit and log
 
