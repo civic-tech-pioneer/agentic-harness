@@ -1163,3 +1163,13 @@ Touches: `mock/` (wit deps, src, tests, page, README), `.github/workflows/` (moc
 No interface change: C5 `mods:agent@0.1.0` `sessions` stays as it is. Protects: guard (#241, #242), core, polish.
 
 Done 2026-12-02 (PR #244, rebase 7413485f): the mock harness keeps its consumers' CI green: a raw script.install text becomes one text block, a second attach replays only its own stream (#230), the host WIT guard fails on a missing copy (#242), the mock is built once by watane-dev test (#237). Builder claude, reviewer codex (+ Claude user-sims). Rounds: r0 F0.ci; r1 2/2 + user-sim 2; r2 1/0 (F2.ci a Stage C test race, regraded to flaky #246 by the deputy) + user-sim ACCEPTED. In flight ~13:00-19:58 UTC.
+
+### S292: upkeep, guard: the Stage C preview flake (#246) (builder Codex)
+
+Upkeep, guard; exempt from the size rule: it guards main's CI (the installed-agent job). One PR, `Fixes #246` in its body.
+- #246: `Test Stage C host consent journey` failed once on 0a2548ab ("preview, outcome 2 (stored): the refused session's record holds no folder and no provider stream, its turn failed consent-refused") and passed on rerun; the 'home' variant passed. Likely a race between the refusal and the stored record in the preview path.
+Outcomes: (1) the cause is named in the PR, with the line where the refusal and the stored record race (or the test's wrong wait); (2) the fix makes the check wait on the record's real state, not on time, or makes the store ordered, whichever the cause says; (3) the check passes 20 times in a row in CI's installed-agent job (a loop step or repeated runs, cited in the PR), and the 'home' variant too.
+Touches: agentic-harness only: the Stage C journey test and, if the cause is in it, the preview path that stores a refused session; `factory/tasks/`. Interfaces: none changed (C5 `sessions` stays as it is).
+Constraints: no sleep-based fix; no retry that hides a real ordering bug. If the cause is in watane's host, say so in the PR and open a watane issue instead of patching around it.
+
+Done 2026-12-03 (PR #249, rebase 03683605): Stage C's preview check no longer flakes: the cause was `killHost` treating a zombie leader as stopped while the redb lock was still held; the check now waits on the exact lock error, and 20 Stage C runs in a row passed in the installed-agent job (run 46988625038). Builder codex, reviewer claude. Rounds: r1 2/2, r2 1/3, r3 0/1 (approve). Gate: 120 console test files, 807 tests. In flight ~3 h (PR 21:30 to merge 00:28). Polish P3.1 -> #250.
