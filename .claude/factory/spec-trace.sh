@@ -66,7 +66,7 @@ for s in $SUBS; do [ -f "$s/FUNCTIONAL.md" ] && echo "$s/FUNCTIONAL.md" >> "$T/f
 
 # The evidence, as "<kind>\t<where>\t<text>" lines: kind T (test), P (plan), D (done record).
 : > "$T/ev"
-git grep -n -I -E 'F-[A-Z]' -- . ':(exclude)*.md' 2>/dev/null |
+git grep -n -I -E 'F-[A-Z]|-F-[0-9]' -- . ':(exclude)*.md' 2>/dev/null |
   awk '{ p = index($0, ":"); q = index(substr($0, p + 1), ":"); print "T\t" substr($0, 1, p + q - 1) "\t" substr($0, p + q + 1) }' >> "$T/ev"
 for kd in P:factory/PLAN.md D:factory/DONE.md; do
   k=${kd%%:*}; f=${kd#*:}
