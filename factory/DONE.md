@@ -1193,3 +1193,11 @@ Outcomes are each item's check:
 - PR body: `Fixes #256`.
 
 Done 2026-12-04 13:00 UTC (agentic-harness#258, rebase, e29bc287). Digest: the S325 pins say what their assertions prove, and a tracked partial-pins record names what is still unchecked (client-visible provider reasons, workspace confinement). Builder Codex, reviewer Claude, 1 round (r1 0/3, adversary HELD, user-sim ACCEPTED). Fixes #256; polish #259. About 1 h in flight.
+
+### S361 agentic-harness upkeep: PARTIAL-PINS.md says what spec-trace does and is findable (#259) (upkeep lane)
+Sketched 2026-12-04 15:10 UTC by Deputy Scissors. Builder Codex (rule 3: S359 Codex, S360 Claude), reviewer Claude. Upkeep lane; exempt from the size rule. No spec-check: no spec rule changes.
+1. #259 P1.1 (polish): the opening of `factory/PARTIAL-PINS.md` describes what `spec-trace.sh` really reports for AGT-F ids (its evidence grep is `F-[A-Z]`, `.claude/factory/spec-trace.sh:69`), with no claim the script does not make.
+2. #259 P1.2 (polish): a reader finds `factory/PARTIAL-PINS.md` from `AGENTS.md` ("Find the right document") or from the partial-pin comments that depend on it. Fixes #259.
+- Touches: `factory/PARTIAL-PINS.md`, `AGENTS.md` (one row) or the two partial-pin comments. No behaviour, interface or page change: no deputy compare.
+
+Done 2026-12-04 (PR #261, b1503712): PARTIAL-PINS.md says what spec-trace reports for AGT-F ids, and AGENTS.md points to it. Fixes #259. Builder Codex, reviewer Claude; 1 round (0/1). Polish filed. About 30 min in flight.

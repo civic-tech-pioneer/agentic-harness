@@ -31,12 +31,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
-### S361 agentic-harness upkeep: PARTIAL-PINS.md says what spec-trace does and is findable (#259) (upkeep lane)
-Sketched 2026-12-04 15:10 UTC by Deputy Scissors. Builder Codex (rule 3: S359 Codex, S360 Claude), reviewer Claude. Upkeep lane; exempt from the size rule. No spec-check: no spec rule changes.
-1. #259 P1.1 (polish): the opening of `factory/PARTIAL-PINS.md` describes what `spec-trace.sh` really reports for AGT-F ids (its evidence grep is `F-[A-Z]`, `.claude/factory/spec-trace.sh:69`), with no claim the script does not make.
-2. #259 P1.2 (polish): a reader finds `factory/PARTIAL-PINS.md` from `AGENTS.md` ("Find the right document") or from the partial-pin comments that depend on it. Fixes #259.
-- Touches: `factory/PARTIAL-PINS.md`, `AGENTS.md` (one row) or the two partial-pin comments. No behaviour, interface or page change: no deputy compare.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
