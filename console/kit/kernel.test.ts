@@ -18,6 +18,7 @@ describe("AC5 reattach and reload", () => {
     const k = fakeKernel(story);
     const a = open(k);
     await flush();
+    // AGT-F-47
     expect(k.calls[0]).toEqual({ name: "attach", args: ["s1", 0] });
     k.play(0); k.play(1);
     await flush();
@@ -56,6 +57,7 @@ describe("AC5 reattach and reload", () => {
     k.play(0); k.play(1); k.play(2);
     const b = open(k);
     await flush();
+    // AGT-F-47
     expect(b.last().rows).toEqual(a.last().rows);
     expect(b.last().lastIndex).toBe(a.last().lastIndex);
   });

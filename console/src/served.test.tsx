@@ -15,6 +15,7 @@ describe("S32-3 AC4 / S35-4 AC2: what opens", () => {
   it("ac2_opens_the_newest_session_by_updated_whatever_its_backend", async () => {
     const f = fakeWatane({ "sessions.list": () => ({ ok: LIST }) });
     const x = await served(f.w);
+    // AGT-F-45
     expect(f.calls[0]).toEqual({ fn: "sessions.list", args: { after: null, max: 256 } });
     expect(x.info).toMatchObject({ id: "b", title: "Other", profile: "scratch", provider: "Claude Code (unchecked)", workspace: "Scratch folder" });
     expect(x.sessions.map((s) => s.title)).toEqual(["Old probe", "Other", "New probe"]);

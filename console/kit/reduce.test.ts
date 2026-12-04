@@ -17,10 +17,12 @@ const call = (id: string, kind: string, extra: object = {}) => upd({ sessionUpda
 describe("AC2 rows", () => {
   it("ac2_user_message_entry_is_a_user_row", () => {
     const v = feed([entry(1, "message", { role: "user", content: [txt("hi")] })]);
+    // AGT-F-47
     expect(v.rows).toEqual([{ kind: "user", key: "e1", i: 1, text: "hi" }]);
   });
   it("ac2_thought_chunks_stream_then_fold_with_seconds", () => {
     let v = feed([upd({ sessionUpdate: "agent_thought_chunk", content: txt("a") }, { at: 1000 }), upd({ sessionUpdate: "agent_thought_chunk", content: txt("b") }, { at: 2000 })]);
+    // AGT-F-47
     expect(v.rows).toHaveLength(1);
     expect(v.rows[0]).toMatchObject({ kind: "thought", text: "ab", streaming: true });
     v = feed([upd({ sessionUpdate: "agent_message_chunk", content: txt("x") }, { at: 4000 })], v);
@@ -37,6 +39,7 @@ describe("AC2 rows", () => {
   });
   it("ac2_reads_and_searches_fold_into_one_explored_row_and_a_break_starts_a_new_one", () => {
     let v = feed([call("a", "read"), call("b", "search"), call("c", "read")]);
+    // AGT-F-47
     expect(v.rows).toHaveLength(1);
     expect(v.rows[0]).toMatchObject({ kind: "explored", reads: 2, searches: 1 });
     v = feed([call("d", "edit"), call("e", "read")], v);
@@ -46,6 +49,7 @@ describe("AC2 rows", () => {
     let v = feed([call("e", "edit")]);
     const diff = { type: "diff", path: "a.ts", oldText: "x", newText: "y" };
     v = feed([upd({ sessionUpdate: "tool_call_update", toolCallId: "e", status: "completed", content: [diff] }, { i: 4 })], v);
+    // AGT-F-47
     expect(v.rows).toHaveLength(1);
     expect(v.rows[0]).toMatchObject({ kind: "tool", i: 4, call: { status: "completed", content: [diff] } });
   });
@@ -98,6 +102,7 @@ describe("AC2 rows", () => {
   });
   it("ac2_allow_and_verdict_are_decision_rows_and_allow_updates_allows", () => {
     let v = feed([entry(1, "allow", { id: "a1", reach: "edit src/**", given: true, by: "alice" })]);
+    // AGT-F-47
     expect(v.allows).toEqual([{ id: "a1", reach: "edit src/**" }]);
     expect(v.rows[0]).toMatchObject({ kind: "decision", who: "alice" });
     v = feed([entry(2, "allow", { id: "a1", reach: "edit src/**", takenBack: true, by: "alice" }),

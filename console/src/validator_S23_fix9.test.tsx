@@ -22,6 +22,7 @@ describe("validator_S23_fix9", () => {
   });
   it("ac3_first_frame_says_loading", () => {
     render(<App kernel={longKernel(1200)} info={longInfo(1200)} />);
+    // AGT-F-48
     expect(document.querySelector(".wa-status-word")!.textContent).toBe("Loading");
   });
 });

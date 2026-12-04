@@ -176,6 +176,7 @@ describe("S9-1", () => {
   it("ac4_ask_bar_order_and_labels", () => {
     show(askOf("e", "edit", diff("a.ts", "x", "y"), { file_path: "a.ts" }, "edits in src"));
     const bar = screen.getByRole("group", { name: "Your answer" });
+    // AGT-F-49
     expect(bar.firstElementChild).toHaveTextContent("Allow this edit?");
     const names = within(bar).getAllByRole("button").map((b) => b.textContent);
     expect(names).toEqual(["Deny…", "Allow edits in src this session", "Allow once"]);

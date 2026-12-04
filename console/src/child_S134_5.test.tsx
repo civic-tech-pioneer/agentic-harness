@@ -33,6 +33,7 @@ describe("S134-5 AC3 replay and live, no doubled link", () => {
       { preload: [tool(1, "c1", "delegate one"), tool(2, "c2", "delegate two"), child(3, "s9", "c1")] });
     render(<App kernel={k} info={INFO} />);
     await screen.findByLabelText("delegate one");
+    // AGT-F-47
     expect(screen.getAllByRole("button", { name: link })).toHaveLength(1);
     await act(async () => { k.play(0); });
     await waitFor(() => expect(screen.getAllByRole("button", { name: link })).toHaveLength(2));
@@ -69,6 +70,7 @@ describe("S134-5 AC2 activating the link", () => {
     const { base, served: s } = served();
     render(<Console served={s} />);
     fireEvent.click(await screen.findByRole("button", { name: /Open child session s9/ }));
+    // AGT-F-45
     await waitFor(() => expect(base.calls.some((c) => c.name === "attach" && c.args[0] === "s9")).toBe(true));
     expect(await screen.findByRole("heading", { level: 1, name: "The child" })).toBeInTheDocument();
   });

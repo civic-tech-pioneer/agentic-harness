@@ -67,6 +67,7 @@ describe("layout", () => {
 
   it("ac5_motion_hover_and_pressed_rules_sit_under_their_media_queries", () => {
     const motion = block(theme, "@media (prefers-reduced-motion: no-preference)");
+    // AGT-F-52
     expect(motion).toMatch(/transition:[^;]*150ms/);
     expect(motion).toMatch(/:active\s*\{\s*transform:\s*scale\(0\.96\)/);
     expect(block(theme, "@media (hover: hover)")).toMatch(/:hover/);

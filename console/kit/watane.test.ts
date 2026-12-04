@@ -36,6 +36,7 @@ describe("S32-3 AC1", () => {
       "sessions.interrupt": () => ({ ok: null }), "sessions.take-back": () => ({ ok: null }),
     });
     const k = wataneKernel(f.w);
+    // AGT-F-45
     expect(await k.read("s", 0, 10)).toEqual([entry(1, "a")]);
     expect(await k.say("s", "k", "hi")).toBe(7);
     await k.answer("s", "k", "a1", '{"allow":true}');

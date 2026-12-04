@@ -30,6 +30,7 @@ describe("S40-6 AC1 the profiles", () => {
     const f = setup();
     render(<Console served={await served(f.w)} />);
     await tick();
+    // AGT-F-46
     expect(f.calls.filter((c) => c.fn === "sessions.profiles")).toHaveLength(1);
     const rows = screen.getAllByRole("radio");
     expect(rows.map((r) => r.closest("label")!.textContent)).toEqual(["scratchClaude Code", "SortChatGPT · gpt-5", "TidyChatGPT · gpt-5"]);
@@ -40,6 +41,7 @@ describe("S40-6 AC1 the profiles", () => {
     render(<Console served={await served(f.w)} />);
     await tick();
     const g = within(screen.getByRole("group", { name: "Runs on" }));
+    // AGT-F-46
     expect(g.getByRole("button", { name: "Claude Code" })).toHaveAttribute("aria-pressed", "true");
     const other = g.getByRole("button", { name: "ChatGPT" });
     expect(other).toHaveAttribute("aria-pressed", "false");
@@ -75,6 +77,7 @@ describe("S40-6 AC2 the kernel's refusals", () => {
     render(<Console served={await served(f.w)} />);
     await tick();
     fireEvent.change(box(), { target: { value: "tidy up" } });
+    // AGT-F-46
     expect(start()).toBeEnabled();
     fireEvent.click(screen.getByRole("radio", { name: /Tidy/ }));
     await tick();

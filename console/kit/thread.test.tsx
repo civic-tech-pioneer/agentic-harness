@@ -102,6 +102,7 @@ describe("rows", () => {
       finish("f1", 1).replace("completed", "failed"),
       call("g1", "Edit g.ts", "edit", { content: diff("g.ts", "c", "d") }), finish("g1", 2)));
     const f = screen.getByRole("region", { name: "Edit f.ts" });
+    // AGT-F-47
     expect(f.textContent).not.toContain("Edit Edit");
     expect(within(f).getByRole("button")).toHaveAttribute("aria-expanded", "true");
     expect(within(f).getByText("Failed")).toBeInTheDocument();
@@ -118,6 +119,7 @@ describe("ask", () => {
   it("ac5_open_ask_shows_input_diff_and_bar_and_answers", async () => {
     const actions = mk();
     show(asking(), actions);
+    // AGT-F-49
     expect(screen.getByRole("region").textContent).toContain("file_path");
     expect(screen.getByRole("region").textContent).toContain("note");
     expect(screen.getByText("b").parentElement).toHaveAttribute("data-diff", "add");
@@ -157,6 +159,7 @@ describe("ask", () => {
     const u = userEvent.setup();
     await u.click(screen.getByRole("button", { name: "Deny…" }));
     await u.keyboard("{Escape}");
+    // AGT-F-49
     expect(screen.queryByRole("textbox")).toBeNull();
     await u.click(screen.getByRole("button", { name: "Deny…" }));
     await u.click(screen.getByRole("button", { name: "Cancel" }));
@@ -169,6 +172,7 @@ describe("other rows", () => {
   it("ac6_decision_line_names_who_what_and_reason", () => {
     show(feed(entry(3, "ask", { id: "a-t", kind: "ask", toolCallId: "t", input: {}, "expires-at": 1, decision: { outcome: "deny", reason: "too broad", by: "alice" } })));
     const el = document.querySelector(".wa-decision")!;
+    // AGT-F-47
     expect(el.textContent).toContain("alice");
     expect(el.textContent).toContain("Denied");
     expect(el.textContent).toContain("too broad");
@@ -209,6 +213,7 @@ describe("other rows", () => {
   it("ac7_footer_line", () => {
     show(feed(w({ type: "turn", state: { state: "running", since: 1 } }),
       w({ type: "turn", state: { state: "idle", stop: { kind: "completed" }, seconds: 9, tools: 2, tokens: 18000 } })));
+    // AGT-F-47
     expect(screen.getByText("Completed in 9 s · 2 tools · 18k tokens")).toBeInTheDocument();
   });
 
@@ -276,6 +281,7 @@ describe("StatusLine", () => {
 
   it("ac9_running_working_with_clock_and_stop", async () => {
     const s = status({ state: "running", since: T });
+    // AGT-F-48
     expect(word()).toBe("Working"); // S35-4: no activity named
     expect(shape()).toBe("dot");
     expect(screen.getByRole("img", { name: "Running" })).toBeInTheDocument();
@@ -336,6 +342,7 @@ describe("StatusLine", () => {
   it("ac9_waiting_diamond_time_left_needs_you", async () => {
     const rows = [call("a", "Edit file", "edit"), askE(1, "a", "Edit file", "edit", "src/sync.ts", T + 72_000).replace('"input":{}', '"input":{"file_path":"src/sync.ts"}'), call("b", "Edit other", "edit"), askE(2, "b", "Edit other", "edit", "x.ts")];
     status({ state: "waiting", asks: ["a-a", "a-b"], expiresAt: T + 72_000 }, { rows, asks: ["a-a", "a-b"] });
+    // AGT-F-48
     expect(word()).toBe("Waiting for you · Edit src/sync.ts");
     expect(shape()).toBe("diamond");
     expect(screen.getByText("· denied in 1:00 if unanswered")).toHaveAttribute("aria-hidden", "true");
@@ -376,6 +383,7 @@ describe("StatusLine", () => {
 
   it("ac9_idle_failed_triangle_try_again", () => {
     const s = status({ state: "idle", stop: { kind: "failed", error: "rate limit" } });
+    // AGT-F-48
     expect(word()).toBe("Failed: rate limit");
     expect(shape()).toBe("triangle");
     noKernel(s, "Try again");
@@ -402,6 +410,7 @@ describe("StatusLine", () => {
 
   it("ac9_stopping_shows_until_idle", () => {
     const a = status({ state: "running", since: T }, { stopping: true });
+    // AGT-F-48
     expect(word()).toBe("Stopping…");
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     a.unmount();

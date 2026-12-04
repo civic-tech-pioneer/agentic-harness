@@ -76,6 +76,7 @@ describe("sidebar", () => {
   it("ac5_groups_rows_avatar_subtitle_shape", () => {
     render(<Sidebar info={storyInfo} turn="running" sessions={rows} />);
     const labels = [...document.querySelectorAll(".wa-glabel")].map((e) => e.textContent);
+    // AGT-F-51
     expect(labels).toEqual(["Needs you", "Running", "Recent"]);
     const cur = screen.getByRole("button", { current: true });
     expect(cur).toHaveTextContent("Fix the retry bug in sync.ts");
@@ -95,6 +96,7 @@ describe("sidebar", () => {
   it("ac5_shapes_per_state", () => {
     const all: SidebarSession[] = (["idle", "unknown"] as const).map((s) => ({ id: s, title: s, place: "X", meta: "X · " + s, state: s }));
     render(<Sidebar info={storyInfo} turn="running" sessions={all} />);
+    // AGT-F-52
     expect(within(screen.getByRole("button", { name: /unknown/ })).getByRole("img", { name: "Unknown" })).toHaveClass("g-unknown");
     expect(within(screen.getByRole("button", { name: /idle/ })).getByRole("img", { name: "Idle" })).toHaveClass("g-idle");
     expect(screen.getByRole("button", { name: /idle/ }).closest(".wa-group")!.querySelector(".wa-glabel")!.textContent).toBe("Recent");
@@ -105,6 +107,7 @@ describe("sidebar", () => {
     fireEvent.mouseEnter(nav);
     rerender(<Sidebar info={storyInfo} turn="waiting" sessions={rows} />);
     const cur = screen.getByRole("button", { current: true });
+    // AGT-F-51
     expect(cur.closest(".wa-group")!.querySelector(".wa-glabel")!.textContent).toBe("Running");
     expect(within(cur).getByRole("img", { name: "Needs you" })).toBeInTheDocument();
     fireEvent.mouseLeave(nav);
