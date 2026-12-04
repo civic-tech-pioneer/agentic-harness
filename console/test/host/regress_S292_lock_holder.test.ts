@@ -24,6 +24,12 @@ test("regress_S292_lock_holder: the diagnostic names the exited host whose own t
   const bin = join(dir, "seed-state");
   writeFileSync(bin, "#!/bin/sh\necho 'seed-state: open: Database already open. Cannot acquire lock.' >&2; exit 1\n");
   chmodSync(bin, 0o755);
-  await expect(storedRecordAfterUnlock(bin, dir, "s1", 100)).rejects.toThrow(new RegExp(`first holders: ${child.pid} `));
-  await new Promise((resolve) => child.once("exit", resolve));
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  try {
+    await expect(storedRecordAfterUnlock(bin, dir, "s1", 100)).rejects.toThrow(new RegExp(`first holders: ${child.pid} `));
+  } finally {
+    // The holder's thread would hold on for 2 s; end it once the diagnostic is read (#250).
+    child.kill("SIGKILL");
+    await exited;
+  }
 });
