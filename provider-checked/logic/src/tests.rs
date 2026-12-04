@@ -567,14 +567,14 @@ fn ac5_a_check_is_judged_with_its_tool_and_input() {
 }
 
 #[test]
-fn agt_f_34_the_verdict_item_names_each_question_and_its_score() {
+fn agt_f_34_provider_verdict_names_each_question_and_its_score() {
     let mut f = Fake::default();
     let (own, claude) = ready_session(&mut f);
     judge_says(&mut f, "j1", 200, &answers(0.5, 0.1));
     from_claude(&mut f, &claude, check("c1"));
     judge_says(&mut f, "j2", 200, &answers(0.5, 0.1));
     let v = f.verdicts(&own).pop().unwrap();
-    // AGT-F-34
+    // AGT-F-34 partial: this proves the provider emits reasons, not that a client sees them.
     assert_eq!(v["reasons"], json!(["unsafe: 0.50", "off_task: 0.10"]));
 }
 
