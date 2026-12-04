@@ -309,7 +309,7 @@ fn ac2_cancel_of_a_root_cancels_each_child_and_keeps_their_records() {
         .iter()
         .filter(|c| matches!(c, HostCall::Request { .. }) && format!("{c:?}").contains("Cancel"))
         .count();
-    assert_eq!(cancels, 3, "one cancel each for the root and its children");
+    assert_eq!(cancels, 3, "one cancel each for the root and its children"); // AGT-F-12 cancel reaches the child sessions
     for id in [&a, &b, &root] {
         assert_eq!(stop_of(&mut k, id), Stop::Interrupted);
     }
@@ -456,7 +456,7 @@ fn check_restarted(k: &mut K, root: &str, a: &str, b: &str) {
 fn ac4_a_restart_with_a_paused_child_leaves_no_half_delegation_in_either_order() {
     for first_root in [true, false] {
         let (mut k, root, a, b) = restarted_with_paused(first_root);
-        check_restarted(&mut k, &root, &a, &b);
+        check_restarted(&mut k, &root, &a, &b); // AGT-F-38 delegation ends at restart, child links kept
     }
 }
 

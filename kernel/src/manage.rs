@@ -1132,7 +1132,7 @@ mod tests {
         k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
         let profile = r#"{"backend":"claude","tools":[]}"#;
         let digest = k.manage_put_profile("page", "p", profile).unwrap();
-        assert!(k.state.get("profile/p").is_none());
+        assert!(k.state.get("profile/p").is_none()); // AGT-F-1 nothing is stored before the participant confirms in the app
         k.manage_on_item("t2", &serde_json::json!({"type":"refused"}));
         assert!(k.state.get("profile/p").is_none());
         k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
@@ -1140,7 +1140,7 @@ mod tests {
         assert_eq!(access::index(&mut k.state)[0].digest, digest);
         k.state.put("clients", br#"["local/c"]"#.to_vec()).unwrap();
         k.manage_allow("page", "local/c", "p").unwrap();
-        assert!(k.state.get("access/local/c").is_none());
+        assert!(k.state.get("access/local/c").is_none()); // AGT-F-56 a client is allowed only after the app's answer
         k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
         assert_eq!(
             access::entries(&mut k.state, "local/c").unwrap()[0].digest,

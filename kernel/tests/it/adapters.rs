@@ -188,14 +188,14 @@ fn ac10_unknown_then_normal() {
     let mut a = ClaudeAdapter::new();
     let outs = a.line(b"\xff\xfe not json", 1);
     assert_eq!(outs.len(), 1);
-    assert_eq!(outs[0].entry.as_ref().unwrap().kind, Kind::Unknown);
+    assert_eq!(outs[0].entry.as_ref().unwrap().kind, Kind::Unknown); // AGT-F-9 unknown output is kept as an unknown entry
     assert_eq!(unknown(json!(1)).entry.unwrap().body, json!({"raw": 1}));
     assert!(a.line(b"  \n", 1).is_empty(), "a blank line is no item");
     let ok = line(
         &mut a,
         json!({"type":"assistant","message":{"id":"m","role":"assistant","model":"x","content":[{"type":"text","text":"hi"}]},"session_id":"s","uuid":"u"}),
     );
-    assert_eq!(ok[0].entry.as_ref().unwrap().kind, Kind::Message);
+    assert_eq!(ok[0].entry.as_ref().unwrap().kind, Kind::Message); // AGT-F-9 and the session goes on
 }
 
 struct Rng(u64);

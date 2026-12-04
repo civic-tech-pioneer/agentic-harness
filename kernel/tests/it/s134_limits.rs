@@ -217,13 +217,13 @@ fn ac1_max_turns_aborts_the_calls_and_sends_one_tool_free_summary() {
     assert!(jobs(&mut k, &id).is_empty());
     let reqs = starts(&k);
     assert_eq!(reqs.len(), 3, "one more request");
-    assert!(reqs[2].get("tools").is_none(), "tool-free: {}", reqs[2]);
+    assert!(reqs[2].get("tools").is_none(), "tool-free: {}", reqs[2]); // AGT-F-36 at most one tool-free summing-up step
     assert!(outputs(&reqs[2]).contains(&("c2".into(), "aborted".into())));
     assert_eq!(lp(&mut k, &id)["summary"], true);
     assert!(rec(&mut k, &id).turn.is_active());
     // Its text completes the turn at the limit.
     reply(&mut k, &id, &[text("summary")]);
-    assert_eq!(stop_of(&mut k, &id), stopped("max-turns"));
+    assert_eq!(stop_of(&mut k, &id), stopped("max-turns")); // AGT-F-36 the stop names the limit
     assert_eq!(starts(&k).len(), 3);
     assert!(lp(&mut k, &id).get("summary").is_none());
 }
@@ -287,7 +287,7 @@ fn ac3_two_failures_in_a_row_stop_and_abort_the_rest_without_counting() {
     err(&mut k, &id, "c1");
     assert_eq!(lp(&mut k, &id)["tool-errors-in-a-row"], 1);
     err(&mut k, &id, "c2");
-    assert_eq!(stop_of(&mut k, &id), stopped("max-tool-errors"));
+    assert_eq!(stop_of(&mut k, &id), stopped("max-tool-errors")); // AGT-F-36 consecutive failed tool calls
     assert_eq!(starts(&k).len(), 1, "no further request");
     assert!(lp(&mut k, &id).get("tool-errors-in-a-row").is_none());
     assert!(jobs(&mut k, &id).is_empty());
@@ -360,7 +360,7 @@ fn ac4_tokens_add_up_over_the_steps_of_the_turn() {
     let id = start(&mut k);
     reply_with(&mut k, &id, &[call("c1", "notes_a")], Some((30, 20)));
     ok(&mut k, &id, "c1");
-    assert_eq!(lp(&mut k, &id)["turn-tokens"], 50);
+    assert_eq!(lp(&mut k, &id)["turn-tokens"], 50); // AGT-F-36 input plus output tokens within the turn
     reply_with(&mut k, &id, &[text("end")], Some((30, 30)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
 }
@@ -374,7 +374,7 @@ fn ac5_a_token_cap_and_a_response_without_usage_fails_the_turn() {
     assert_eq!(
         stop_of(&mut k, &id),
         Stop::Failed {
-            error: "usage-unavailable".into(),
+            error: "usage-unavailable".into(), // AGT-F-36 missing usage under a token cap fails the turn
             cause: None
         }
     );
@@ -506,7 +506,7 @@ fn feed(k: &mut K, t: &str, from: u64, raw: &[&str]) {
 fn ac7_error_max_turns_then_idle_ends_the_turn_stopped_max_turns() {
     let (mut k, id, t, o) = claude();
     feed(&mut k, &t, 1, &[&result("error_max_turns", ""), IDLE]);
-    assert_eq!(stop_of(&mut k, &id), stopped("max-turns"));
+    assert_eq!(stop_of(&mut k, &id), stopped("max-turns")); // AGT-F-36 Claude's native step limit is reported
     let live: Vec<Value> = k
         .host
         .calls
@@ -561,7 +561,7 @@ fn ac8_one_step_of_one_model_pushes_the_context_sample() {
     feed(&mut k, &t, 1, &[&result("success", ONE_MODEL), IDLE]);
     assert_eq!(
         pushes(&k, &o),
-        [json!({"type":"usage","context-used":14123,"context-window":200000})]
+        [json!({"type":"usage","context-used":14123,"context-window":200000})] // AGT-F-44 Claude context use and window
     );
     // A later attach replays the current sample after the queue item.
     let Attached::Live { stream: o2 } = k.attach("alice", &id, 0).unwrap().value else {

@@ -314,11 +314,11 @@ fn ac2_two_calls_start_two_children_with_entries_and_open_calls() {
     assert_eq!(kids.len(), 2);
     for (kid, profile, call) in [(&kids[0], "foreman", "c1"), (&kids[1], "validator", "c2")] {
         let r = rec(&mut k, kid);
-        assert_eq!(r.owner, "alice");
+        assert_eq!(r.owner, "alice"); // AGT-F-37 children have the root's owner
         assert_eq!(r.parent.as_deref(), Some(root.as_str()));
         assert_eq!(r.backend, "openai");
         assert_eq!(r.profile, profile);
-        assert!(r.workspace.is_none() && r.handle.is_none() && r.folder.is_none());
+        assert!(r.workspace.is_none() && r.handle.is_none() && r.folder.is_none()); // AGT-F-37 no workspace
         assert!(r.requested_folder.is_none());
         assert_eq!(r.task_call.as_deref(), Some(call));
         assert!(matches!(r.turn, Turn::Running { .. }));
@@ -404,7 +404,7 @@ fn ac3_a_completed_child_resolves_its_call_and_the_root_goes_on() {
         [
             (
                 "c1".to_string(),
-                json!({"ok":{"session": a, "message": "A done"}}).to_string()
+                json!({"ok":{"session": a, "message": "A done"}}).to_string() // AGT-F-37 one outcome per delegation, the final answer on success
             ),
             (
                 "c2".to_string(),
@@ -650,7 +650,7 @@ fn ac5_a_third_call_at_the_live_cap_is_refused() {
     let last = bodies(&k).last().unwrap().clone();
     assert_eq!(
         first_refusals(&output_of(&last, "c3")),
-        ["subagent-limits.live"]
+        ["subagent-limits.live"] // AGT-F-37 the cap on live children
     );
     assert_eq!(output_of(&last, "c1")["ok"]["message"], "1");
 }
@@ -665,7 +665,7 @@ fn ac5_a_widening_candidate_is_refused_on_its_field() {
         )
         .unwrap();
     let (root, b) = refused_for(&mut k, &[task("c1", "foreman", "x")]);
-    assert_eq!(first_refusals(&output_of(&b, "c1")), ["allow"]);
+    assert_eq!(first_refusals(&output_of(&b, "c1")), ["allow"]); // AGT-F-37 a widening is refused by field
     assert!(children(&mut k, &root).is_empty());
 }
 
@@ -688,7 +688,7 @@ fn ac5_a_task_call_of_a_child_is_refused_on_depth() {
     assert_eq!(last["prompt_cache_key"], kid.as_str());
     assert_eq!(
         first_refusals(&output_of(&last, "g1")),
-        ["subagent-limits.depth"]
+        ["subagent-limits.depth"] // AGT-F-37 children cannot delegate
     );
     assert!(children(&mut k, &kid).is_empty());
 }

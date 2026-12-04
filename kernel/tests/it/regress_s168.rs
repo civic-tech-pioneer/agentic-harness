@@ -79,7 +79,7 @@ fn stale_profile_disappears_and_requires_readoption_and_reallow() {
     k.manage_offers("page", 0, 16).unwrap();
     assert_eq!(
         k.check_named("local/c", "mine", "{}")[0].reason,
-        "its offer changed"
+        "its offer changed" // AGT-F-2 a changed offer is not used until adopted again
     );
     assert!(k.profiles("local/c").iter().all(|p| p.name != "mine"));
     k.manage_adopt("page", "suggested", &access::digest(P2.as_bytes()), "mine")
@@ -89,7 +89,7 @@ fn stale_profile_disappears_and_requires_readoption_and_reallow() {
         Err(KernelError::Refused(rs)) => rs[0].reason.clone(),
         other => panic!("{other:?}"),
     };
-    assert_eq!(reason, "changed since the participant allowed it");
+    assert_eq!(reason, "changed since the participant allowed it"); // AGT-F-56 a changed profile gives no work until allowed again
     k.manage_allow("page", "local/c", "mine").unwrap();
     grant(&mut k, "t5");
     assert!(k.check_named("local/c", "mine", "{}").is_empty());

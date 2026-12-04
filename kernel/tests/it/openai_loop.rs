@@ -273,7 +273,7 @@ fn ac2_the_reply_streams_is_stored_and_ends_the_turn() {
     assert_eq!(chunks[2]["content"]["text"], "hello");
     assert!(chunks[2]["_meta"]["watane"]["i"].is_u64());
     assert!(pushed.iter().any(|v| v["_meta"]["watane"]
-        == json!({"type":"usage","context-used":123,"context-window":272000,"compact-at":200000})));
+        == json!({"type":"usage","context-used":123,"context-window":272000,"compact-at":200000}))); // AGT-F-44 context use and the summarising threshold after each step
     assert_eq!(
         turn(&mut k, &id),
         idle(Stop::Completed, Some(130)),
@@ -349,7 +349,7 @@ fn ac2b_consent_pending_shows_until_the_head_and_a_refusal_fails_the_turn() {
         turn(&mut k, &id2),
         idle(
             Stop::Failed {
-                error: "consent-refused(openai)".into(),
+                error: "consent-refused(openai)".into(), // F-AGENT-5 the participant's consent gates use of the plan
                 cause: None
             },
             None
@@ -524,7 +524,7 @@ fn ac5_a_usage_limit_pauses_until_the_reset_and_resumes_by_itself() {
     );
     let until = k.host.now + 60_000;
     assert_eq!(turn_changes(&c).len(), 1);
-    assert_eq!(turn(&mut k, &id), Turn::Paused { until: Some(until) });
+    assert_eq!(turn(&mut k, &id), Turn::Paused { until: Some(until) }); // AGT-F-24 a usage limit pauses until the reset; AGT-F-10 paused until a time
     assert_eq!(
         rec(&mut k, &id).deadlines,
         [Deadline {
@@ -611,7 +611,7 @@ fn ac6_retries_back_off_then_pause_with_the_error_kept() {
                 at: at + ms
             }]
         );
-        assert_eq!(*timer_after(&k, &timer).last().unwrap(), ms);
+        assert_eq!(*timer_after(&k, &timer).last().unwrap(), ms); // AGT-F-24 retry later with backoff, by timer
         k.host.now = at + ms;
         k.host.firing_origin = Some("alice".into());
         k.timer(&timer);

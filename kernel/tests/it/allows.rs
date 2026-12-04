@@ -146,7 +146,7 @@ fn ac1_a_matching_ask_is_answered_allow_by_session_allow() {
     assert_eq!(requests(&k).len(), n + 1);
     assert_eq!(
         requests(&k)[n],
-        json!({"ask": "a2", "decision": {"allow": true}})
+        json!({"ask": "a2", "decision": {"allow": true}}) // AGT-F-14 the kernel decides without the owner
     );
     assert_eq!(r.pending_answers["a2"].by, "session-allow");
     assert_eq!(r.pending_answers["a2"].outcome, "allow");
@@ -242,7 +242,7 @@ fn ac3_after_take_back_the_same_call_asks_again() {
     let n = requests(&k).len();
     bash(&mut k, &mut a, &s, "a2", "npm test");
     assert_eq!(requests(&k).len(), n);
-    assert_eq!(open_ids(&mut k, &s), ["a2"]);
+    assert_eq!(open_ids(&mut k, &s), ["a2"]); // AGT-F-43 after take-back the same call asks again
     assert!(waiting(&mut k, &s));
 }
 
@@ -287,7 +287,7 @@ fn ac5_no_owner_stream_is_a_no_owner_deny() {
     bash(&mut k, &mut a, &s, "a1", "ls");
     let r = rec(&mut k, &s);
     let p = &r.pending_answers["a1"];
-    assert_eq!((p.outcome.as_str(), p.by.as_str()), ("deny", "kernel"));
+    assert_eq!((p.outcome.as_str(), p.by.as_str()), ("deny", "kernel")); // AGT-F-14 nobody can answer, so deny
     assert_eq!(p.reason.as_deref(), Some("no-owner"));
     assert!(r.open.is_empty());
     assert!(!matches!(r.turn, Turn::Waiting { .. }));

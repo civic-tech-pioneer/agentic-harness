@@ -507,7 +507,7 @@ fn ac8_no_key_no_session_allow() {
             matches!(&e, Err(KernelError::Refused(v)) if v[0].field == "decision"),
             "{tool}: {e:?}"
         );
-        assert!(rec(&mut k, &s).allows.is_empty());
+        assert!(rec(&mut k, &s).allows.is_empty()); // AGT-F-43 a call with no safe scope gets no session allow
         k.answer("alice", &s, "k2", "q1", r#"{"allow":true}"#)
             .unwrap();
     }

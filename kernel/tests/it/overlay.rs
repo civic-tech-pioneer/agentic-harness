@@ -13,7 +13,7 @@ fn ac1_accepts_exactly_the_narrowing_keys() {
         "deny+": ["Bash"], "max-turns": 3, "max-tool-errors": 2, "max-tokens": 9,
         "max-budget-usd": 1.5, "subagent-depth": 0}),
     );
-    assert!(ps.is_empty(), "{ps:?}");
+    assert!(ps.is_empty(), "{ps:?}"); // AGT-F-3 narrowing keys are accepted
     assert_eq!(o.max_turns, Some(3));
     assert_eq!(o.skills_plus.len(), 1);
 }
@@ -37,8 +37,8 @@ fn ac1_widening_keys_have_their_reasons() {
     for (k, why) in keys {
         let (_, ps) = ov(json!({ k: 1 }));
         assert_eq!(ps.len(), 1, "{k}");
-        assert_eq!(ps[0].field, format!("overlay.{k}"));
-        assert_eq!(ps[0].reason, why);
+        assert_eq!(ps[0].field, format!("overlay.{k}")); // F-AGENT-8 a client can only narrow a profile
+        assert_eq!(ps[0].reason, why); // AGT-F-3 an overlay never widens
     }
 }
 

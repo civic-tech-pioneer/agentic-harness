@@ -284,10 +284,10 @@ fn ac1_the_first_request_opens_and_describes_the_toolsets_and_lists_the_tools() 
             )
         })
         .collect();
-    assert!(matches!(order[0], HostCall::ToolsOpen { toolsets } if toolsets == &["notes"]));
+    assert!(matches!(order[0], HostCall::ToolsOpen { toolsets } if toolsets == &["notes"])); // AGT-F-26 only the session's approved toolsets are opened
     assert!(matches!(order[1], HostCall::ToolsDescribe { handle } if handle == "h1"));
     assert!(matches!(order[2], HostCall::HttpsStart { .. }));
-    assert_eq!(order.len(), 3);
+    assert_eq!(order.len(), 3); // F-AGENT-7 the toolsets of the profile are all an agent reaches
     assert_eq!(rec(&mut k, &id).handle.as_deref(), Some("h1"));
     let b = body_of(&starts(&k)[0]);
     assert_eq!(
@@ -909,7 +909,7 @@ fn ac4_a_job_s_item_becomes_the_output_and_the_next_request_goes() {
         serde_json::from_slice(&k.state.get(&format!("stream/{}", j[0].1)).unwrap()).unwrap();
     assert_eq!(key["kind"], "job");
     // Calls are one `tools_call` each, under the session's key.
-    assert_eq!(calls_of(&k)[0].1, format!("{id}/c1"));
+    assert_eq!(calls_of(&k)[0].1, format!("{id}/c1")); // AGT-F-26 each tool call is its own call
     job_item(&mut k, &j[0].1, json!({"ok": {"n": 1}}));
     assert_eq!(starts(&k).len(), 1);
     job_item(
@@ -1014,12 +1014,12 @@ fn ac5_thirty_three_parallel_calls_run_in_waves_of_eight() {
         .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
         .collect();
     let id = session_with_calls(&mut k, "alice", "k", &calls);
-    assert_eq!(calls_of(&k).len(), 8);
+    assert_eq!(calls_of(&k).len(), 8); // AGT-F-55 calls run in turns
     assert_eq!(slots(&mut k).job, 8);
     // Another session's model request still starts.
     let before = starts(&k).len();
     k.start("bob", "k", "o", "{}", IN).unwrap();
-    assert_eq!(starts(&k).len(), before + 1);
+    assert_eq!(starts(&k).len(), before + 1); // AGT-F-55 room is kept for other sessions' requests
     let mut open = jobs(&mut k, &id);
     let mut done = 0;
     let mut order = Vec::new();
@@ -1039,7 +1039,7 @@ fn ac5_thirty_three_parallel_calls_run_in_waves_of_eight() {
     // Started in call order.
     let started: Vec<String> = calls_of(&k).iter().map(|c| c.1.clone()).collect();
     let want: Vec<String> = (1..=33).map(|n| format!("{id}/c{n}")).collect();
-    assert_eq!(started, want);
+    assert_eq!(started, want); // AGT-F-55 each exactly once
     let reqs: Vec<Value> = starts(&k)
         .into_iter()
         .filter(|r| body_of(r)["prompt_cache_key"] == id.as_str())
@@ -1154,7 +1154,7 @@ fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
     assert_eq!(lp(&mut k, &id)["state"], "idle");
     let kept = lp(&mut k, &id)["calls"].clone();
     assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
-    assert_eq!(kept[0]["st"], "reissue");
+    assert_eq!(kept[0]["st"], "reissue"); // AGT-F-27 only a call marked safe to repeat runs again
     assert_eq!(kept[0]["item"]["call_id"], "c1");
     k.say("alice", &id, "s1", r#"[{"type":"text","text":"go on"}]"#)
         .unwrap();
