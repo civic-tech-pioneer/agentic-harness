@@ -1201,3 +1201,10 @@ Sketched 2026-12-04 15:10 UTC by Deputy Scissors. Builder Codex (rule 3: S359 Co
 - Touches: `factory/PARTIAL-PINS.md`, `AGENTS.md` (one row) or the two partial-pin comments. No behaviour, interface or page change: no deputy compare.
 
 Done 2026-12-04 (PR #261, b1503712): PARTIAL-PINS.md says what spec-trace reports for AGT-F ids, and AGENTS.md points to it. Fixes #259. Builder Codex, reviewer Claude; 1 round (0/1). Polish filed. About 30 min in flight.
+
+### S366 agentic-harness upkeep: PARTIAL-PINS.md says exactly what spec-trace counts (#262) (upkeep lane)
+Sketched 2026-12-04 16:55 UTC by Deputy Rock. Builder Claude (rule 3: S364 Codex, S365 Codex), reviewer Codex. Upkeep lane. Small on purpose: it is the project's only open upkeep issue, and it is a single document. No spec-check, because no spec changes.
+1. #262 (polish): `factory/PARTIAL-PINS.md:4-5` says that the evidence grep `F-[A-Z]` only chooses which test lines spec-trace.sh reads, and that its IDRE recognises `AGT-F-<n>` anywhere on a line it reads. So an AGT-F id cited on the same line as an `F-<UPPER>` id is counted. Use the wording the S361 review suggests, and check it against the script.
+- Touches: factory/PARTIAL-PINS.md only. No behaviour change, no interface change, no deputy compare.
+
+Done 2026-12-04 (PR #265, f79b2a8c): PARTIAL-PINS.md says exactly which AGT-F ids have no behaviour here and why spec-trace counts them. Fixes #262. Builder Claude, reviewer Codex; 1 round (0/0). The 8 ids with behaviour in watane are held by #267. ~4 h in flight.
