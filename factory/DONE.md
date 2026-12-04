@@ -1182,3 +1182,14 @@ Sketched 2026-12-04 00:10 UTC by Deputy Scissors. Upkeep slice (exempt from the 
 - Leaves out: the Stage B carry list above.
 
 Done 2026-12-04 (PR #255, 56a2d909): tests name 54 of the 62 design/FUNCTIONAL ids beside the check for each; the S292 lock-holder test no longer waits 2 s. Builder Claude, reviewer Codex, 1 round (1/2); F1.1 (factory spec-trace.sh:69 misses AGT-F-<n>) ruled outside the slice by the deputy, proposed as a factory fix. ~4.4 h in flight (delivered at 0.2 h; no DELIVERED commit, review waited). Polish -> #256.
+
+### S349 agentic-harness upkeep: the S325 pins (#256) (upkeep lane)
+Sketched 2026-12-04 12:00 UTC by Deputy Scissors. Builder Codex (rule 3: S347 Codex, S348 Claude), reviewer Claude. Upkeep lane; exempt from the size rule. No spec change.
+Outcomes are each item's check:
+1. #256 P1.1: the AGT-F-34 test either asserts what the client sees (the reasons reach the client), or no longer claims it and lists that half as unchecked.
+2. #256 P1.2: the AGT-F-22 pin lists workspace confinement among the partial checks, or a test asserts it.
+- Left out: AGT-F-17, 18, 20, 21, 23, 30, 35, 53 (no behaviour in this repo; watane host/app holds them).
+- Touches: provider-checked/logic/src/tests.rs, console/test/host/shell_s221.mjs, and the place the repo lists partial pins. No interface change.
+- PR body: `Fixes #256`.
+
+Done 2026-12-04 13:00 UTC (agentic-harness#258, rebase, e29bc287). Digest: the S325 pins say what their assertions prove, and a tracked partial-pins record names what is still unchecked (client-visible provider reasons, workspace confinement). Builder Codex, reviewer Claude, 1 round (r1 0/3, adversary HELD, user-sim ACCEPTED). Fixes #256; polish #259. About 1 h in flight.
