@@ -34,6 +34,8 @@ describe("Dock", () => {
 
   it("ac4_ac6_full_queue_turns_send_off_and_says_why", () => {
     dock(V({ turn: running, queue: Array.from({ length: 32 }, (_, n) => ({ n, input: `q${n}` })) }));
+    // AGT-F-50
+    // AGT-F-52
     expect(box()).toHaveAttribute("placeholder", "The queue is full: 32 messages wait. Remove one, or stop the turn.");
     const b = screen.getByRole("button", { name: "Queue message" });
     expect(b).toBeDisabled();
@@ -62,6 +64,7 @@ describe("Dock", () => {
 
   it("ac5_stopping_label", () => {
     dock(V({ turn: running }), { stopping: true });
+    // AGT-F-50
     expect(screen.getByRole("button", { name: "Stopping…" })).toBeInTheDocument();
   });
 

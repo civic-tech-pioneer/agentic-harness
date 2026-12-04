@@ -25,6 +25,7 @@ describe("S170-3: the console and the manager", () => {
       for (const fn of FNS) if (text.includes(prefix + fn)) hits.push(`${f}: ${prefix}${fn}`);
       if (quoted.test(text)) hits.push(`${f}: a quoted ${prefix} call name`);
     }
+    // AGT-F-45
     expect(hits).toEqual([]);
   });
 });

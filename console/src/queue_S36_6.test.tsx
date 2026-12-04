@@ -48,6 +48,7 @@ describe("S36-6", () => {
 
   it("ac1_edit_takes_the_item_back_first_and_puts_its_text_in_the_composer", async () => {
     const { f, calls } = await open();
+    // AGT-F-50
     expect(items()).toEqual(["first one", "second one"]);
     expect(screen.getByText("Queued · 2 of 32 · sent when this turn ends")).toBeVisible();
     const u = userEvent.setup();
@@ -77,6 +78,7 @@ describe("S36-6", () => {
     const { calls } = await open();
     const u = userEvent.setup();
     const remove = screen.getByRole("button", { name: "Remove from queue", description: "second one" });
+    // AGT-F-50
     expect(screen.getByRole("button", { name: "Remove from queue", description: "first one" })).toBeEnabled();
     await u.click(remove);
     await settle();
@@ -112,6 +114,7 @@ describe("S36-6", () => {
     const { calls, f } = await open();
     await userEvent.setup().click(screen.getByRole("button", { name: "Stop and send queued message 2" }));
     await settle();
+    // AGT-F-50
     expect(f.calls.filter((c) => c.name === "unqueue" || c.name === "interrupt").map((c) => [c.name, ...c.args])).toEqual([["unqueue", "s1", 8], ["interrupt", "s1", "second one"]]);
     expect(calls("interrupt")).toHaveLength(1);
     expect(document.body.textContent).toContain("Stopping…");
@@ -133,6 +136,7 @@ describe("S36-6", () => {
     await open();
     for (const n of [1, 2]) for (const w of ["Edit", "Stop and send"]) {
       const b = screen.getByRole("button", { name: `${w} queued message ${n}` });
+      // AGT-F-52
       expect(b.tabIndex).toBeGreaterThanOrEqual(0);
     }
     const remove = screen.getAllByRole("button", { name: "Remove from queue" });

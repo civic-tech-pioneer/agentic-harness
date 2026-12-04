@@ -134,6 +134,7 @@ describe("dock", () => {
 
   it("ac2_needs_you_shows_only_while_an_ask_is_open", () => {
     const a = dock(viewWith({}));
+    // AGT-F-49
     expect(screen.queryByText(/Needs you/)).toBeNull();
     a.unmount();
     dock(viewWith({ openAsks: ["a", "b"] }));
@@ -175,6 +176,7 @@ describe("header", () => {
     render(<Header info={INFO} view={viewWith({ allows: [{ id: "al1", reach: "edits in src" }] })} actions={actions} />);
     const chip = screen.getByRole("button", { name: "edits in src this session ×" });
     await userEvent.setup().click(chip);
+    // AGT-F-49
     expect(actions.takeBack).toHaveBeenCalledWith("al1");
   });
 
@@ -184,12 +186,14 @@ describe("header", () => {
   };
   it("ac3_meter_shows_used_over_window_with_a_text_equivalent", () => {
     const m = meter({ used: 42000, window: 200000, compactAt: 160000 });
+    // AGT-F-51
     expect(m).toHaveAttribute("aria-valuenow", "42000");
     expect(screen.getByText("21%")).toBeInTheDocument();
     expect(m).toHaveAttribute("aria-valuetext", "42k / 200k tokens");
   });
   it("ac3_meter_turns_amber_with_a_word_at_80_percent_of_compact_at", () => {
     meter({ used: 128000, window: 200000, compactAt: 160000 });
+    // AGT-F-51
     expect(screen.getByRole("meter")).toHaveAttribute("aria-valuetext", "128k / 200k tokens, filling up");
     expect(document.querySelector(".wa-meter")).toHaveAttribute("data-warn", "true");
     expect(document.querySelector(".wa-bar")).toHaveClass("hi");
@@ -206,6 +210,7 @@ describe("reload", () => {
     const a = render(<App kernel={fake} info={INFO} />);
     await ready();
     const before = rowsOf(a.container);
+    // AGT-F-47
     expect(before.length).toBeGreaterThan(4);
     a.unmount();
     const b = render(<App kernel={fake} info={INFO} />);
@@ -299,6 +304,7 @@ describe("follow at end (18.6 Place)", () => {
     const b = box();
     try {
       const { f, s } = await open([[more(20, "one")], [more(21, "two")]]);
+      // AGT-F-52
       expect(b.top).toBe(600);
       b.top = 100; fireEvent.scroll(s);
       b.h = 1200;

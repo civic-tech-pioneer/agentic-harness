@@ -236,6 +236,7 @@ describe("Drift's rules on every page", () => {
     for (const f of SHEETS) {
       const css = read(f);
       const motion = /@media \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+      // AGT-F-52
       expect(css.replace(motion, ""), f).not.toMatch(/animation:/);
     }
     expect(CSS).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{ body::before \{ animation:/);

@@ -25,6 +25,7 @@ describe("S7-4", () => {
   it("ac1_status_names_the_ask_call_once", () => {
     const v = feed([call("t", "edit"), ask(1, "a1", "t", { input: {}, toolCall: { toolCallId: "t", title: "Edit s.ts", kind: "edit" } }), waiting("a1")]);
     status(v);
+    // AGT-F-48
     expect(screen.getByRole("status").textContent).toBe("Waiting for you · Edit s.ts");
   });
   it("ac1_an_other_ask_without_argument_shows_its_title_alone", () => {
