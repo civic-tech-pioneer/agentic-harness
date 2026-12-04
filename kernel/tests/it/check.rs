@@ -16,7 +16,8 @@ fn ac2_every_widening_field_is_refused_at_once() {
         "subagents+": [], "mode": "dont-ask"});
     let mut f = fields(P, o, Backend::Claude);
     f.sort();
-    assert_eq!( // AGT-F-5 check names every refusal and starts nothing
+    // AGT-F-5 check names every refusal and starts nothing
+    assert_eq!(
         f,
         [
             "overlay.allow+",
