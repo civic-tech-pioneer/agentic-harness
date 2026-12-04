@@ -372,7 +372,8 @@ fn ac3_queue_limits() {
     for i in 1..=8 {
         k.unqueue("alice", &id, i).unwrap();
     }
-    for i in 0..32 { // AGT-F-11 32 inputs
+    // AGT-F-11 32 inputs
+    for i in 0..32 {
         k.say("alice", &id, &format!("c{i}"), "x").unwrap();
     }
     assert_eq!(
@@ -1117,7 +1118,8 @@ fn ac1_interrupt_with_a_replacement_starts_it_and_the_session_stays_active() {
     assert_eq!(kinds.len(), 3);
     assert_eq!(kinds[0].1, "\"idle\"");
     assert_eq!(kinds[1].0, "\"message\"");
-    assert_eq!(kinds[2].1, "\"running\""); // AGT-F-11 interrupt with a replacement input ends the turn and starts the next
+    // AGT-F-11 interrupt with a replacement input ends the turn and starts the next
+    assert_eq!(kinds[2].1, "\"running\"");
     // two turn entries and the two turn items (S35-fix1)
     assert_eq!(c.pushes.len(), 5);
     assert_eq!(

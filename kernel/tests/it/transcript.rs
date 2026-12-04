@@ -414,7 +414,8 @@ fn ac2_check(max: u32) {
     assert_eq!(seen, (1..=last).collect::<Vec<_>>(), "max {max}");
     let b: Vec<&Value> = joined.iter().filter(|v| v["i"] == bi).collect();
     assert_eq!(b.len(), 1);
-    assert_eq!(serde_json::to_string(&b[0]["body"]).unwrap(), want); // AGT-F-54 a 1 MiB entry returns whole
+    // AGT-F-54 a 1 MiB entry returns whole
+    assert_eq!(serde_json::to_string(&b[0]["body"]).unwrap(), want);
     // backwards
     let (mut before, mut seen, mut lines) = (last + 1, Vec::new(), Vec::new());
     while before > 1 {
