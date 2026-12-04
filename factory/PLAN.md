@@ -53,6 +53,11 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
+### S366 agentic-harness upkeep: PARTIAL-PINS.md says exactly what spec-trace counts (#262) (upkeep lane)
+Sketched 2026-12-04 16:55 UTC by Deputy Rock. Builder Claude (rule 3: S364 Codex, S365 Codex), reviewer Codex. Upkeep lane. Small on purpose: it is the project's only open upkeep issue, and it is a single document. No spec-check, because no spec changes.
+1. #262 (polish): `factory/PARTIAL-PINS.md:4-5` says that the evidence grep `F-[A-Z]` only chooses which test lines spec-trace.sh reads, and that its IDRE recognises `AGT-F-<n>` anywhere on a line it reads. So an AGT-F id cited on the same line as an `F-<UPPER>` id is counted. Use the wording the S361 review suggests, and check it against the script.
+- Touches: factory/PARTIAL-PINS.md only. No behaviour change, no interface change, no deputy compare.
+
 ## Deputy decisions
 - 2026-12-01 (Deputy Rock, S228): accepted: an Enter deferred while the profiles load can reach `sessions.start` before an asynchronous profile check updates the page. The kernel still refuses; no authority boundary is crossed. To record in design/TECHNICAL.md 18's new-session paragraph.
 - 2026-12-01 (Deputy Rock, S227): accepted as stage C test limits, which weaken no product boundary: the 500 ms no-question wait, the loose cause regex, `sessions.list max: 256`, and that sessions are counted only when the refusal shows.
