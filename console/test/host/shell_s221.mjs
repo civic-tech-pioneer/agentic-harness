@@ -149,6 +149,7 @@ try {
   const log = readFileSync(join(claudeDir, "fake-claude.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const args = log.filter((l) => l.args).at(-1)?.args ?? [];
   const settings = JSON.parse(args.find((a) => a.startsWith("--settings="))?.slice("--settings=".length) ?? "{}");
+  // AGT-F-22
   assert.ok(args.includes("--tools=Read,Bash,WebFetch,WebSearch"), `tools: ${args.join(" ")}`);
   assert.equal(settings.sandbox?.enabled, true, JSON.stringify(settings));
   assert.deepEqual(settings.sandbox?.network?.allowedDomains, ["docs.rs", "example.com"], JSON.stringify(settings.sandbox));

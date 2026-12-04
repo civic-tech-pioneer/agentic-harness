@@ -234,7 +234,7 @@ async function main() {
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Failed: Workspace access was refused for ${f}`, folder, { timeout: 20_000 });
         const s = await sessionOf(pv, "read my notes (preview)");
         const t = lastTurn(await transcript(pv, s.id));
-        ensure(t?.state === "idle" && t.stop?.kind === "failed" && /^consent-refused\(workspace:/.test(t.stop.cause ?? ""), `the turn: ${JSON.stringify(t)}`);
+        ensure(t?.state === "idle" && t.stop?.kind === "failed" && /^consent-refused\(workspace:/.test(t.stop.cause ?? ""), `the turn: ${JSON.stringify(t)}`); // AGT-F-31
         pvRefused = s.id; // its stored record is checked once the preview host stops, below
       } finally { await page.close(); }
     });
@@ -290,6 +290,7 @@ async function main() {
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === pendingFolder && q.origin === "agent" && q.via === "claude-code", `the question: ${JSON.stringify(q)}`);
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), folder, { timeout: 15_000 });
+        // AGT-F-28
         first = await sessionOf(url, "read my notes");
         await sleep(400);
         ensure(fake.cwds().length === 0, () => `the fake started before the answer: ${JSON.stringify(fake.starts())}`);
@@ -321,7 +322,7 @@ async function main() {
         const t = lastTurn(es);
         ensure(t?.state === "idle" && t.stop?.kind === "failed" && t.stop.cause === "gone", `the turn: ${JSON.stringify(t)}`);
         ensure(es.some((e) => e.kind === "message" && textOf(e) === "Working through them."), "the last finished message is gone");
-        ensure(!es.some((e) => textOf(e) === "never sent"), "a message after the withdrawal");
+        ensure(!es.some((e) => textOf(e) === "never sent"), "a message after the withdrawal"); // AGT-F-29
         // the withdrawal ended the stream at the host: the fake claude of that session exits (host 19.7 "Withdrawal")
         const live = (pid) => { try { return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
         await until(() => fake.starts().every(({ pid }) => !live(pid)), 5_000, "the session's fake claude to exit");
