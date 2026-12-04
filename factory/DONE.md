@@ -1173,3 +1173,12 @@ Touches: agentic-harness only: the Stage C journey test and, if the cause is in 
 Constraints: no sleep-based fix; no retry that hides a real ordering bug. If the cause is in watane's host, say so in the PR and open a watane issue instead of patching around it.
 
 Done 2026-12-03 (PR #249, rebase 03683605): Stage C's preview check no longer flakes: the cause was `killHost` treating a zombie leader as stopped while the redb lock was still held; the check now waits on the exact lock error, and 20 Stage C runs in a row passed in the installed-agent job (run 46988625038). Builder codex, reviewer claude. Rounds: r1 2/2, r2 1/3, r3 0/1 (approve). Gate: 120 console test files, 807 tests. In flight ~3 h (PR 21:30 to merge 00:28). Polish P3.1 -> #250.
+
+### S325 agentic-harness upkeep: requirement pins, a lock test that does not wait 2 s (upkeep lane)
+Sketched 2026-12-04 00:10 UTC by Deputy Scissors. Upkeep slice (exempt from the size rule). Builder Claude, reviewer Codex. Issues: #252 (core), #250.
+1. #252: a test names each id of design/FUNCTIONAL that it checks, beside the assertion that checks it; each id with no behaviour behind it is listed in the PR body, not built (the deputy then sketches it at its rank). Fixes #252.
+2. #250: `console/test/host/regress_S292_lock_holder.test.ts` kills its holder after the assertion and awaits the exit; the test takes under 0.5 s. Fixes #250.
+- Touches: tests only (console/test/, crate tests). Interfaces: none change.
+- Leaves out: the Stage B carry list above.
+
+Done 2026-12-04 (PR #255, 56a2d909): tests name 54 of the 62 design/FUNCTIONAL ids beside the check for each; the S292 lock-holder test no longer waits 2 s. Builder Claude, reviewer Codex, 1 round (1/2); F1.1 (factory spec-trace.sh:69 misses AGT-F-<n>) ruled outside the slice by the deputy, proposed as a factory fix. ~4.4 h in flight (delivered at 0.2 h; no DELIVERED commit, review waited). Polish -> #256.

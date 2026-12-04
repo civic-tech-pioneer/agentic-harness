@@ -32,12 +32,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 ## Sketched
 
 
-### S325 agentic-harness upkeep: requirement pins, a lock test that does not wait 2 s (upkeep lane)
-Sketched 2026-12-04 00:10 UTC by Deputy Scissors. Upkeep slice (exempt from the size rule). Builder Claude, reviewer Codex. Issues: #252 (core), #250.
-1. #252: a test names each id of design/FUNCTIONAL that it checks, beside the assertion that checks it; each id with no behaviour behind it is listed in the PR body, not built (the deputy then sketches it at its rank). Fixes #252.
-2. #250: `console/test/host/regress_S292_lock_holder.test.ts` kills its holder after the assertion and awaits the exit; the test takes under 0.5 s. Fixes #250.
-- Touches: tests only (console/test/, crate tests). Interfaces: none change.
-- Leaves out: the Stage B carry list above.
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
