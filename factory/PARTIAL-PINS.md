@@ -1,7 +1,11 @@
 # Partial requirement pins
 
-These tests check part of a requirement. The untested part remains open even when
-`spec-trace.sh` reports the requirement as `built` from the test citation.
+These tests check part of an AGT-F requirement; the unchecked part remains open.
+Currently, `.claude/factory/spec-trace.sh` does not count their AGT-F test citations
+as `built`: its evidence search matches `F-` followed immediately by a letter,
+while `AGT-F-` is followed by a digit. For example, it reports AGT-F-22 and
+AGT-F-34 as `claimed` from `factory/DONE.md`. A trace status does not establish
+that the whole requirement is tested; use the checked and unchecked parts below.
 
 | Requirement | Checked here | Unchecked here |
 |---|---|---|

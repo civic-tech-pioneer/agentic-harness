@@ -13,6 +13,7 @@ page. Its small host part lands in watane (`../../watane`), never here.
 | How: interfaces, state, rules, tests, build stages | `design/TECHNICAL.md` |
 | What the console looks like | the canvas row "Revision 2" of [watane agent frontend](https://claude.ai/artifact/8jz2aHuaPo2REtKQyMt89e), with `TECHNICAL.md` section 18 |
 | What is built, what is next | `factory/PLAN.md`; one task's brief: `factory/tasks/<id>.md` |
+| Which requirement pins are partial | `factory/PARTIAL-PINS.md` |
 | How the build process works | `.claude/factory/README.md` |
 | watane's own rules (host, pkg, app, dev) | `spec/` and `<sub>/TECHNICAL.md` in the watane checkout |
 
