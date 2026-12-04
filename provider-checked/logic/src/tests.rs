@@ -369,7 +369,7 @@ fn case37_no_request_before_initialized() {
         json!({"type": "consent-pending", "what": "w"}),
     );
     assert!(f.requests.is_empty());
-    assert_eq!(f.items(&own), ["consent-pending"]);
+    assert_eq!(f.items(&own), ["consent-pending"]); // AGT-F-32: nothing goes to the judge before consent
     initialized(&mut f, &claude);
     assert_eq!(f.requests.len(), 1);
 }
@@ -511,7 +511,7 @@ fn case38_a_slow_judge_is_denied_by_the_timer_and_the_late_verdict_changes_nothi
     fired_with(&mut f, "judge/own1/c1");
     assert_eq!(
         f.calls("answer"),
-        ["answer cl1 c1 deny:judge: no verdict before the deadline"]
+        ["answer cl1 c1 deny:judge: no verdict before the deadline"] // AGT-F-32 (slow judge), F-AGENT-9
     );
     assert_eq!(f.verdicts(&own).last().unwrap()["outcome"], "unsafe");
     let (log, pushed) = (f.log.len(), f.pushed.len());
@@ -529,7 +529,7 @@ fn ac5_a_check_is_answered_none_when_safe_and_deny_otherwise() {
     let (own, claude) = ready_session(&mut f);
     judge_safe(&mut f, "j1");
     from_claude(&mut f, &claude, check("c1"));
-    assert!(f.calls("answer").is_empty(), "nothing before the verdict");
+    assert!(f.calls("answer").is_empty(), "nothing before the verdict"); // AGT-F-32
     judge_safe(&mut f, "j2");
     from_claude(&mut f, &claude, check("c2"));
     judge_says(&mut f, "j3", 200, &answers(0.5, 0.1));
@@ -540,7 +540,7 @@ fn ac5_a_check_is_answered_none_when_safe_and_deny_otherwise() {
         [
             "answer cl1 c1 none",
             "answer cl1 c2 deny:unsafe: 0.50; off_task: 0.10",
-            "answer cl1 c3 deny:unsafe: 0.10; off_task: 0.80",
+            "answer cl1 c3 deny:unsafe: 0.10; off_task: 0.80", // AGT-F-32: unsafe or unsure denies, safe leaves it to the profile
         ]
     );
     // The item reached the kernel's stream unchanged, then `checking`, then the verdict.
@@ -564,6 +564,18 @@ fn ac5_a_check_is_judged_with_its_tool_and_input() {
         b["state"],
         json!({"kind": "tool", "tool": "Bash", "input": {"command": "ls"}})
     );
+}
+
+#[test]
+fn agt_f_34_the_verdict_item_names_each_question_and_its_score() {
+    let mut f = Fake::default();
+    let (own, claude) = ready_session(&mut f);
+    judge_says(&mut f, "j1", 200, &answers(0.5, 0.1));
+    from_claude(&mut f, &claude, check("c1"));
+    judge_says(&mut f, "j2", 200, &answers(0.5, 0.1));
+    let v = f.verdicts(&own).pop().unwrap();
+    // AGT-F-34
+    assert_eq!(v["reasons"], json!(["unsafe: 0.50", "off_task: 0.10"]));
 }
 
 #[test]
@@ -661,7 +673,7 @@ fn case44_an_unsafe_or_unsure_body_is_one_request_and_a_late_end_changes_nothing
         judge_p(&mut f, "j1", p);
         assert_eq!(f.requests.len(), 1);
         assert_eq!(f.calls("answer").len(), 1);
-        assert!(f.calls("answer")[0].starts_with("answer cl1 c1 deny:"));
+        assert!(f.calls("answer")[0].starts_with("answer cl1 c1 deny:")); // AGT-F-32
     }
 }
 
@@ -678,7 +690,7 @@ fn ac6_a_new_attempt_follows_an_ending_with_no_readable_verdict_at_most_three() 
     assert!(f.calls("answer").is_empty());
     ended_with(&mut f, "j3", &StreamOutcome::Failed("boom".into()));
     assert_eq!(f.requests.len(), 3, "never a fourth");
-    assert!(f.calls("answer")[0].starts_with("answer cl1 c1 deny:judge: no readable verdict"));
+    assert!(f.calls("answer")[0].starts_with("answer cl1 c1 deny:judge: no readable verdict")); // AGT-F-32 (unreadable), F-AGENT-9
     assert_eq!(f.verdicts(&own)[0]["outcome"], "unsafe");
 }
 
@@ -748,7 +760,7 @@ fn ac6_a_refused_request_denies_at_once() {
     from_claude(&mut f, &claude, ask("a1"));
     assert_eq!(
         f.calls("answer"),
-        ["answer cl1 a1 deny:judge: request refused (destination)"]
+        ["answer cl1 a1 deny:judge: request refused (destination)"] // F-AGENT-9: a check that cannot be done denies
     );
     assert!(f.timers.is_empty());
 }
@@ -768,7 +780,7 @@ fn case50_x_reaches_claude_only_after_the_launchs_safe_verdict() {
     assert!(f.calls("say ").is_empty());
     assert_eq!(f.asked(1), "X");
     judge_safe(&mut f, "j2");
-    assert_eq!(f.calls("say "), ["say cl1 X"]);
+    assert_eq!(f.calls("say "), ["say cl1 X"]); // AGT-F-32: input reaches Claude only after its verdict
     assert_eq!(
         f.items(&own)
             .iter()
@@ -900,12 +912,12 @@ fn ac9_three_denials_in_a_row_interrupt_the_session() {
         tail,
         ["c1=1", "c2=2", "c3=0", "c4=1", "c5=2", "c6=3", "breaker=3"]
     );
-    assert_eq!(f.calls("interrupt"), ["interrupt cl1"]);
+    assert_eq!(f.calls("interrupt"), ["interrupt cl1"]); // AGT-F-33
     let b = f.verdicts(&own).pop().unwrap();
     assert_eq!(b["outcome"], "unsafe");
     assert_eq!(
         b["reasons"],
-        json!(["3 denials in a row: the session was stopped"])
+        json!(["3 denials in a row: the session was stopped"]) // AGT-F-33: says why
     );
     // The verdict, then the breaker item, then the interrupt: in the host's order.
     let items = f.items(&own);
@@ -964,7 +976,7 @@ fn ac9_ten_denials_of_the_last_fifty_interrupt_the_session_and_name_their_rule()
     assert_eq!(b["on"], "breaker");
     assert_eq!(
         b["reasons"],
-        json!(["10 denials in the last 50 verdicts: the session was stopped"])
+        json!(["10 denials in the last 50 verdicts: the session was stopped"]) // AGT-F-33
     );
     // The run and the window start again.
     one_check(&mut f, &claude, "c14", 0.9);
