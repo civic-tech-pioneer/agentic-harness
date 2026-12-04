@@ -31,6 +31,15 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## Sketched
 
+### S349 agentic-harness upkeep: the S325 pins (#256) (upkeep lane)
+Sketched 2026-12-04 12:00 UTC by Deputy Scissors. Builder Codex (rule 3: S347 Codex, S348 Claude), reviewer Claude. Upkeep lane; exempt from the size rule. No spec change.
+Outcomes are each item's check:
+1. #256 P1.1: the AGT-F-34 test either asserts what the client sees (the reasons reach the client), or no longer claims it and lists that half as unchecked.
+2. #256 P1.2: the AGT-F-22 pin lists workspace confinement among the partial checks, or a test asserts it.
+- Left out: AGT-F-17, 18, 20, 21, 23, 30, 35, 53 (no behaviour in this repo; watane host/app holds them).
+- Touches: provider-checked/logic/src/tests.rs, console/test/host/shell_s221.mjs, and the place the repo lists partial pins. No interface change.
+- PR body: `Fixes #256`.
+
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
