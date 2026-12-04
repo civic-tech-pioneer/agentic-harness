@@ -35,7 +35,7 @@ fn ac7_openai_refuses_every_field_at_once() {
         "skills[0].files",
     ];
     want.sort();
-    assert_eq!(f, want);
+    assert_eq!(f, want); // AGT-F-4 every unhonoured field named at once
     assert!(rs
         .iter()
         .all(|r| r.backend == "openai" && r.model == "gpt-x" && !r.reason.is_empty()));

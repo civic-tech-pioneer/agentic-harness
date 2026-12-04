@@ -364,7 +364,7 @@ mod tests {
             assert!(!Record::load(&mut k.state, &format!("s{n}"))
                 .unwrap()
                 .turn
-                .is_active());
+                .is_active()); // AGT-F-57 running turns end, child sessions included
         }
     }
     #[test]
@@ -402,7 +402,7 @@ mod tests {
         k.manage_withdraw("page", "local/c", "p").unwrap();
         assert_eq!(
             k.say("local/c", &id, "later", "hi").unwrap_err().code(),
-            "refused"
+            "refused" // AGT-F-57 a withdrawn permission refuses new work
         );
     }
 

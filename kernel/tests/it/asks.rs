@@ -232,7 +232,7 @@ fn case73_b_checked_mode_owner_allow_then_answered_deny() {
         resolved_line("a1", "answered", Some("deny")),
     );
     let d = decisions(&mut k, &id);
-    assert_eq!(d["a1"], json!({"outcome": "deny", "by": "checked"}));
+    assert_eq!(d["a1"], json!({"outcome": "deny", "by": "checked"})); // AGT-F-15 the owner is told who decided
     // a direct stream's differing answered is the host's
     let id2 = k.start("alice", "k2", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id2, 0).unwrap();
@@ -246,7 +246,7 @@ fn case73_b_checked_mode_owner_allow_then_answered_deny() {
     );
     assert_eq!(
         decisions(&mut k, &id2)["a1"],
-        json!({"outcome": "deny", "by": "host"})
+        json!({"outcome": "deny", "by": "host"}) // AGT-F-15 decided by another is shown as such
     );
 }
 

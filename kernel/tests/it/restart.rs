@@ -325,7 +325,7 @@ fn ac3_the_step_settles_a_claude_turn_case_69() {
     assert_eq!(live, ["ask", "ask", "ask", "turn"], "{:?}", c.pushes);
     assert_eq!(c.pushes[0].session, id);
     let r = rec(&mut k, &id);
-    assert_eq!((r.boot, r.turn.clone()), (2, Turn::Unknown));
+    assert_eq!((r.boot, r.turn.clone()), (2, Turn::Unknown)); // AGT-F-10 after a restart no turn shows as running
     assert!(r.open.is_empty() && r.streams.is_empty() && r.deadlines.is_empty());
     assert_eq!(r.active_page, None);
     assert!(k.state.get("stream/x1").is_none());
@@ -430,7 +430,7 @@ fn ac5_say_on_unknown_resumes() {
     k.say("alice", &id, "s", "go on").unwrap();
     // S35: the new provider stream's `start` carries the input and the resume (4.1, R5).
     let (launch, input) = start_of(&k);
-    assert_eq!(input, "go on");
+    assert_eq!(input, "go on"); // AGT-F-38 after a restart the owner continues by sending input
     assert_eq!(
         launch["session"],
         json!({"resume": "11111111-2222-3333-4444-555555555555"})
@@ -443,7 +443,7 @@ fn ac5_say_on_unknown_resumes() {
     assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
     k.provider(&id, ProviderEvent::Turn(Turn::ResumeLost))
         .unwrap();
-    assert_eq!(rec(&mut k, &id).turn, Turn::ResumeLost);
+    assert_eq!(rec(&mut k, &id).turn, Turn::ResumeLost); // AGT-F-38 a session claude no longer has is marked lost
 }
 
 #[test]

@@ -244,7 +244,7 @@ fn ac2_a_say_that_queues_or_uses_a_live_stream_is_never_refused() {
     k.limits.provider = 100;
     k.limits.owner_provider = 4;
     let e = k.start("alice", "x", "p", "{}", IN).unwrap_err();
-    assert_eq!(busy_text(e), "4 provider streams per owner");
+    assert_eq!(busy_text(e), "4 provider streams per owner"); // AGT-F-13 a taken cap is named, never waited on
     // a setting names its own value
     k.limits.owner_provider = 9;
     k.limits.provider = 8;

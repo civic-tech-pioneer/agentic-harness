@@ -301,7 +301,7 @@ mod tests {
         k.host.offered_profiles[0].profile =
             r#"{"backend":"claude","tools":[],"max-turns":2}"#.into();
         k.manage_offers("page", 0, 1).unwrap();
-        assert!(k.manage_profiles("page", None, 10).unwrap()[0].stale);
+        assert!(k.manage_profiles("page", None, 10).unwrap()[0].stale); // AGT-F-2 changed offered content is not used until adopted again
         assert_eq!(
             k.manage_allow("page", "page", "mine").unwrap_err().code(),
             "refused"

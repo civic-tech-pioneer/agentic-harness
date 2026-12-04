@@ -204,7 +204,7 @@ fn ac2_same_key_replays_and_changes_nothing() {
     let before = snapshot(&mut k, &keys);
     let n = requests(&k).len();
     let again = k.start("alice", "k1", "p", "{}", "other").unwrap();
-    assert_eq!(again.value, id);
+    assert_eq!(again.value, id); // AGT-F-6 the first result, nothing changed
     assert!(again.pushes.is_empty());
     assert_eq!(snapshot(&mut k, &keys), before);
     assert_eq!(requests(&k).len(), n);
@@ -301,7 +301,7 @@ fn ac3_say_starts_on_idle_unknown_resume_lost_and_queues_while_active() {
     // S35: the start sent no turn request, and queueing sends none.
     assert_eq!(requests(&k).len(), 0);
     assert_eq!(
-        k.queued("alice", &id).unwrap(),
+        k.queued("alice", &id).unwrap(), // AGT-F-41 the owner sees the queued inputs
         [
             Queued {
                 n: 1,
@@ -320,7 +320,7 @@ fn ac3_say_starts_on_idle_unknown_resume_lost_and_queues_while_active() {
     );
     assert_eq!(
         k.unqueue("alice", &id, 1).unwrap_err(),
-        KernelError::UnknownInput(1)
+        KernelError::UnknownInput(1) // AGT-F-41 an input taken out is gone
     );
     k.unqueue("alice", &id, 2).unwrap();
     for t in [completed(), Turn::Unknown, Turn::ResumeLost] {
@@ -355,7 +355,7 @@ fn ac3_queue_limits() {
     let big = "x".repeat(262_144);
     assert_eq!(
         k.say("alice", &id, "k8", &"x".repeat(262_145)).unwrap_err(),
-        KernelError::TooLarge(262_144)
+        KernelError::TooLarge(262_144) // AGT-F-11 an input over the limit names it
     );
     assert_eq!(
         k.start("alice", "k9", "p", "{}", &"x".repeat(262_145))
@@ -372,7 +372,7 @@ fn ac3_queue_limits() {
     for i in 1..=8 {
         k.unqueue("alice", &id, i).unwrap();
     }
-    for i in 0..32 {
+    for i in 0..32 { // AGT-F-11 32 inputs
         k.say("alice", &id, &format!("c{i}"), "x").unwrap();
     }
     assert_eq!(
@@ -393,7 +393,7 @@ fn ac4_ask_waits_and_turn_end_starts_the_next_queued_input() {
             .filter(|v| v["type"] != "entry")
             .collect::<Vec<_>>(),
         [
-            json!({"type": "turn", "state": {"state": "waiting", "asks": ["a1"], "expires-at": 9000}})
+            json!({"type": "turn", "state": {"state": "waiting", "asks": ["a1"], "expires-at": 9000}}) // AGT-F-10 the turn shows waiting for an answer
         ]
     );
     let c2 = k.provider(&id, ask("a2", "ask", 7000)).unwrap();
@@ -652,7 +652,7 @@ fn ac6_answer_shapes_and_effects() {
             .find(|p| p.value["type"] == "turn")
             .unwrap()
             .value["state"],
-        json!({"state": "waiting", "asks": ["a2"], "expires-at": 6000})
+        json!({"state": "waiting", "asks": ["a2"], "expires-at": 6000}) // AGT-F-42 the open ask says when it is denied unanswered
     );
     // the answer writes no decision entry: it is pending until the host resolves the ask
     let es = entries(&mut k, "alice", &id);
@@ -703,7 +703,7 @@ fn ac6_answer_shapes_and_effects() {
     // an answer to a decided ask
     assert!(matches!(
         k.answer("alice", &id, "k3", "a2", r#"{"allow":true}"#),
-        Err(KernelError::Refused(_))
+        Err(KernelError::Refused(_)) // AGT-F-15 a second answer is refused
     ));
 }
 
@@ -753,14 +753,14 @@ fn ac7_owner_checks_rename_read_delete_list() {
     k.say("alice", &a, "q", "queued").unwrap();
     let id = a.as_str();
     assert_eq!(
-        k.say("bob", id, "x", "y").unwrap_err(),
+        k.say("bob", id, "x", "y").unwrap_err(), // AGT-F-7 only the owner
         KernelError::NotOwner
     );
     assert_eq!(
         k.answer("bob", id, "x", "a", "{}").unwrap_err(),
         KernelError::NotOwner
     );
-    assert_eq!(k.queued("bob", id).unwrap_err(), KernelError::NotOwner);
+    assert_eq!(k.queued("bob", id).unwrap_err(), KernelError::NotOwner); // F-AGENT-6 a session is private to its client
     assert_eq!(k.unqueue("bob", id, 1).unwrap_err(), KernelError::NotOwner);
     assert_eq!(
         k.read("bob", id, 0, None, 5).unwrap_err(),
@@ -801,7 +801,7 @@ fn ac7_owner_checks_rename_read_delete_list() {
         serde_json::from_str::<Value>(&l[0].turn).unwrap()["state"],
         "running"
     );
-    assert_eq!(k.list("bob", None, 10).unwrap()[0].id, b);
+    assert_eq!(k.list("bob", None, 10).unwrap()[0].id, b); // AGT-F-7 list is the owner's own
     let c = started(&mut k, "alice", "k3");
     assert_eq!(k.list("alice", Some(id), 10).unwrap()[0].id, c);
     assert_eq!(k.list("alice", None, 1).unwrap().len(), 1);
@@ -829,7 +829,7 @@ fn ac7_owner_checks_rename_read_delete_list() {
     );
     assert_eq!(Slots::load(&mut k.state).active, [2, 0, 0, 0]);
     // the key still replays after the delete
-    assert_eq!(k.start("alice", "k", "p", "{}", IN).unwrap().value, "s1");
+    assert_eq!(k.start("alice", "k", "p", "{}", IN).unwrap().value, "s1"); // AGT-F-6 a deleted session's key stays used
 }
 
 #[test]
@@ -867,7 +867,7 @@ fn ac8_say_reads_no_more_on_a_long_transcript_than_on_a_fresh_one() {
     let (fresh, _) = gets(false);
     let (long, chunks_read) = gets(true);
     assert_eq!(chunks_read, 1, "only the last chunk is read");
-    assert!(long <= fresh + 1, "{long} vs {fresh}");
+    assert!(long <= fresh + 1, "{long} vs {fresh}"); // AGT-F-8 the work of a call is bounded
 }
 
 #[test]
@@ -1117,7 +1117,7 @@ fn ac1_interrupt_with_a_replacement_starts_it_and_the_session_stays_active() {
     assert_eq!(kinds.len(), 3);
     assert_eq!(kinds[0].1, "\"idle\"");
     assert_eq!(kinds[1].0, "\"message\"");
-    assert_eq!(kinds[2].1, "\"running\"");
+    assert_eq!(kinds[2].1, "\"running\""); // AGT-F-11 interrupt with a replacement input ends the turn and starts the next
     // two turn entries and the two turn items (S35-fix1)
     assert_eq!(c.pushes.len(), 5);
     assert_eq!(
@@ -1203,7 +1203,7 @@ fn ac2_cancel_closes_asks_ends_the_turn_and_keeps_the_queue() {
             .iter()
             .filter(|e| e["kind"] == "ask" && e["body"]["decision"].is_object())
             .collect();
-        assert_eq!(decided.len(), 2);
+        assert_eq!(decided.len(), 2); // AGT-F-12 every open ask denied
         assert_eq!(r.active_page, None);
         assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
         assert_eq!(
@@ -1413,5 +1413,5 @@ fn s35_fix1_a_large_ask_goes_out_live_as_its_parts() {
         .map(|p| p.value["entry"].clone())
         .collect();
     assert_eq!(live[0]["kind"], "part");
-    assert_eq!(live, stored);
+    assert_eq!(live, stored); // AGT-F-42 the full input reaches the owner
 }

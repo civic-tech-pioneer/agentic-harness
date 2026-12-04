@@ -171,7 +171,7 @@ fn ac4_append_cost() {
     }
     // 10 and 10 000 entries both leave 10 entries in the last chunk (15 fit per chunk).
     let ratio = cost[0] / cost[1];
-    assert!((0.9..=1.1).contains(&ratio), "ratio {ratio}");
+    assert!((0.9..=1.1).contains(&ratio), "ratio {ratio}"); // AGT-F-39 the work of a call does not grow with the transcript
     let ratio = avg[0] / avg[1];
     assert!((0.9..=1.1).contains(&ratio), "average ratio {ratio}");
 }
@@ -295,7 +295,7 @@ fn ac6_paging_both_ways() {
         if p.entries.is_empty() {
             break;
         }
-        assert!(p.entries.len() <= 256);
+        assert!(p.entries.len() <= 256); // AGT-F-8 pages read from either end
         after = idx(p.entries.last().unwrap());
         seen.extend(p.entries.iter().map(|l| idx(l)));
     }
@@ -404,7 +404,7 @@ fn ac2_check(max: u32) {
     loop {
         let p = t.read(after, None, max).unwrap();
         let Some(l) = p.entries.last() else { break };
-        assert!(idx(l) > after, "max {max}: stalled at after {after}");
+        assert!(idx(l) > after, "max {max}: stalled at after {after}"); // AGT-F-54 every read makes progress
         after = idx(l);
         for l in &p.entries {
             seen.push(idx(l));
@@ -414,7 +414,7 @@ fn ac2_check(max: u32) {
     assert_eq!(seen, (1..=last).collect::<Vec<_>>(), "max {max}");
     let b: Vec<&Value> = joined.iter().filter(|v| v["i"] == bi).collect();
     assert_eq!(b.len(), 1);
-    assert_eq!(serde_json::to_string(&b[0]["body"]).unwrap(), want);
+    assert_eq!(serde_json::to_string(&b[0]["body"]).unwrap(), want); // AGT-F-54 a 1 MiB entry returns whole
     // backwards
     let (mut before, mut seen, mut lines) = (last + 1, Vec::new(), Vec::new());
     while before > 1 {

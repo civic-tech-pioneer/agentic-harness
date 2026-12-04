@@ -370,7 +370,7 @@ fn ac5_an_owner_holds_at_most_64_sessions() {
     let snap = dump(&k);
     assert!(matches!(
         k.start("alice", "k64", "p", "{}", IN),
-        Err(KernelError::Quota(_))
+        Err(KernelError::Quota(_)) // AGT-F-13 past its quota new sessions are refused
     ));
     assert_eq!(dump(&k), snap);
     start(&mut k, "bob", "k0");

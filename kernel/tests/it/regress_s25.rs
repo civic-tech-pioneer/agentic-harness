@@ -45,7 +45,7 @@ fn regress_s25_quota_message_names_the_bytes_cap() {
     assert!(matches!(e, KernelError::Quota(_)));
     let text = e.to_string();
     assert!(
-        !text.contains("session quota") && (text.contains("bytes") || text.contains("MiB")),
+        !text.contains("session quota") && (text.contains("bytes") || text.contains("MiB")), // AGT-F-13 the refusal names the quota
         "an owner past its bytes cap is told: {text}"
     );
 }

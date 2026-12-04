@@ -307,7 +307,7 @@ fn ac3_answer_for_session_adds_an_allow_and_sends_no_for() {
     let i = es[0]["i"].as_u64().unwrap().to_string();
     assert_eq!(
         es[0]["body"],
-        json!({"id": i, "tool": "Bash", "key": "npm test", "reach": "Bash(npm test)", "given": true, "by": "owner"})
+        json!({"id": i, "tool": "Bash", "key": "npm test", "reach": "Bash(npm test)", "given": true, "by": "owner"}) // AGT-F-43 the session allow names its reach
     );
     assert_eq!(
         rec(&mut k, &id).allows,
@@ -321,7 +321,7 @@ fn ac3_answer_for_session_adds_an_allow_and_sends_no_for() {
     // the same reach again adds nothing and writes nothing
     k.answer("alice", &id, "k2", "a2", SESSION).unwrap();
     assert_eq!(allow_entries(&mut k, &id).len(), 1);
-    assert_eq!(rec(&mut k, &id).allows.len(), 1);
+    assert_eq!(rec(&mut k, &id).allows.len(), 1); // AGT-F-43 kept for the session only
     assert_eq!(
         answers(&k),
         [json!({"allow": true}), json!({"allow": true})]

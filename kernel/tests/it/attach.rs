@@ -142,7 +142,7 @@ fn ac1_attach_replays_then_synced_turn_and_queue() {
     assert_eq!(rec(&mut k, &id).streams, ["t1", "t2"]);
     let sent = pushed(&k, "t2");
     let n = last as usize;
-    assert_eq!(sent.len(), n + 3, "{sent:?}");
+    assert_eq!(sent.len(), n + 3, "{sent:?}"); // AGT-F-8 every entry after the index, then the replay-complete marker
     for (j, v) in sent[..n].iter().enumerate() {
         assert_eq!(watane(v)["type"], "entry");
         assert_eq!(watane(v)["entry"]["i"], j as u64 + 1);
@@ -172,7 +172,7 @@ fn ac1_owner_check_and_unknown_session() {
     let mut k = kernel();
     let id = started(&mut k);
     assert!(matches!(
-        k.attach("bob", &id, 0),
+        k.attach("bob", &id, 0), // AGT-F-7 only the owner attaches
         Err(KernelError::NotOwner)
     ));
     assert!(matches!(
@@ -201,7 +201,7 @@ fn ac1_more_than_128_entries_is_behind_and_writes_nothing() {
     let calls = k.host.calls.len() + 1; // the boot check of the call
     k.state.reset_counts();
     let c = k.attach("alice", &id, 0).unwrap();
-    assert_eq!(c.value, Attached::Behind { through: last });
+    assert_eq!(c.value, Attached::Behind { through: last }); // AGT-F-8 too many entries to replay is said
     assert_eq!(k.state.counts().puts + k.state.counts().deletes, 0);
     assert_eq!(dump(&k), before);
     assert_eq!(k.host.calls.len(), calls, "opens and pushes nothing");
@@ -219,7 +219,7 @@ fn ac2_a_new_attach_replaces_the_old_stream_in_that_call() {
     assert_ne!(p, q);
     assert!(k.host.calls.contains(&HostCall::Close {
         stream: p.clone(),
-        outcome: Outcome::Replaced
+        outcome: Outcome::Replaced // AGT-F-8 a second attach ends the first
     }));
     assert!(k.state.get(&format!("stream/{p}")).is_none());
     assert_eq!(live(&mut k, &id).as_deref(), Some(q.as_str()));

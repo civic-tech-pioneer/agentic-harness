@@ -71,7 +71,7 @@ fn ac1_repair_aborts_orphan_call_and_drops_orphan_output() {
             user_message("hi"),
             call("a"),
             call("b"),
-            out("b", "aborted"),
+            out("b", "aborted"), // AGT-F-25 each call has exactly one result, in order
             out("a", "ok"),
         ]
     );

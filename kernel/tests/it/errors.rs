@@ -40,8 +40,8 @@ fn ac2_twelve_codes_and_messages_name_the_cause() {
     ];
     assert_eq!(all.len(), 12);
     for (e, code, data) in all {
-        assert_eq!(e.code(), code);
-        assert!(e.to_string().contains(data), "{e}");
+        assert_eq!(e.code(), code); // AGT-F-40 a fixed code
+        assert!(e.to_string().contains(data), "{e}"); // AGT-F-40 a message that names the cause
         let _: &dyn std::error::Error = &e;
     }
 }

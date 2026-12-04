@@ -82,13 +82,13 @@ fn adv_s21_start_uses_a_profile_the_client_has_no_access_to() {
     let r = k.start("alice", "k", "shell", "{}", IN);
     assert!(
         matches!(&r, Err(KernelError::Refused(v)) if v.iter().any(|x| x.field == "profile")),
-        "alice started a session on a profile only bob may use: {r:?}"
+        "alice started a session on a profile only bob may use: {r:?}" // AGT-F-1 a client uses only the profiles the participant allowed it
     );
     // and a client with no access entry at all
     let r = k.start("mallory", "k", "shell", "{}", IN);
     assert!(
         matches!(&r, Err(KernelError::Refused(_))),
-        "a client with no access started a session: {r:?}"
+        "a client with no access started a session: {r:?}" // AGT-F-56 a client the participant never allowed is refused
     );
 }
 
