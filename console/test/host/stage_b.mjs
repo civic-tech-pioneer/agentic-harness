@@ -390,7 +390,7 @@ async function main() {
       await until(async () => /"idle"/.test(JSON.stringify((await transcript(s)).slice(-2))), 15_000, "the first turn's end");
       const n = await sessionCount(s);
       const r = await post("sessions.say", { session: s, key: `say-${Date.now()}`, input: "/x" });
-      ensure(r && "err" in r, `say("/x") gave ${JSON.stringify(r)}`);
+      ensure(r && "err" in r, `say("/x") gave ${JSON.stringify(r)}`); // AGT-F-19
       await sleep(800);
       ensure((await sessionCount(s)) === n, "the refused say wrote an entry");
       await ok("sessions.say", { session: s, key: `say2-${Date.now()}`, input: "next" });
@@ -769,6 +769,7 @@ async function main() {
         const es = await until(async () => { const es = await transcript(s); return decisionsOf(es, a.body.id).length && lastTurn(es)?.state === "idle" ? es : null; }, Math.max(0, due - Date.now()) + 60_000, "the host to close the ask at its deadline and the turn to end");
         const d = decisionsOf(es, a.body.id);
         // S131 r2 F2.1: the host's expiry, not any denial: a cancel or an interrupt also denies the ask and ends the turn
+          // AGT-F-16
         ensure(d.length === 1 && d[0].body.decision.outcome === "deny" && d[0].body.decision.by === "host" && d[0].body.decision.reason === "expired",
           `the expired ask's decisions: ${JSON.stringify(d.map((x) => x.body.decision))}, not a deny by the host for expired`);
         ensure(Number.isFinite(d[0].at) && d[0].at >= due, `the ask was decided at ${d[0].at}, ${due - d[0].at} ms before its deadline ${due}`);
