@@ -76,4 +76,3 @@ publish claude-code
 watane-dev add --release "$channel#claude-code" --json --home "$publisher_home" --dir "$stage/agent" >&2
 watane-dev check --json --dir "$stage/agent" >&2
 publish agent
-
