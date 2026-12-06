@@ -24,9 +24,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          # v0.1.2, as mock-ci: its watane-dev carries the host WIT our four copies carry (S287); with
-          # v0.1.1, `watane-dev add` of the released agent finds the provider's copy differing.
-          ref: 990bfa8779a41cd1a1f674c4412832c5b6f38168 # Watane v0.1.2
+          # v0.1.4, as mock-ci: its watane-dev carries the host WIT our four copies carry;
+          # older releases make `watane-dev add` find the provider's copy differing.
+          ref: 1d0ef5e83e3b019353dc292e51ee023aa21002d0 # Watane v0.1.4
           path: work/watane
           persist-credentials: false
       - name: Install desktop build dependencies
