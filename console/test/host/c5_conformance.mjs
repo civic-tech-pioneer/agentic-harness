@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+
+export const input = '[{"type":"text","text":"item-1"}]';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, f, ms = 20_000) {
+  const end = Date.now() + ms; let last;
+  while (Date.now() < end) {
+    try { last = await f(); if (last) return last; } catch (e) { last = e; }
+    await sleep(200);
+  }
+  throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
+}
+const call = (page, fn, args = {}) => page.evaluate(([fn, args]) => window.watane.call(fn, args), [fn, args]);
+const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
+
+export const ok = (r, what) => { assert.ok(r && Object.hasOwn(r, "ok"), `${what}: ${JSON.stringify(r)}`); return r.ok; };
+
+// The same assertions run on each provider. A changed mock that duplicates a key or
+// reverses message and turn fails here, as does a client WIT mismatch.
+export async function conformance(client, label) {
+  const profiles = await api(client, "profiles");
+  assert.ok(profiles.includes("rater"), `${label}: profile visible`);
+  assert.deepEqual(await api(client, "check", { profile: "rater", overlay: "{}" }), [], `${label}: profile checks`);
+  const start = () => api(client, "start", { key: "c5-key", profile: "rater", input });
+  const id = ok(await start(), `${label}: start`);
+  // AGT-F-6: the same key returns the same session.
+  assert.equal(ok(await start(), `${label}: repeated start`), id, `${label}: start key is idempotent`);
+  const entries = await until(`${label}: agent message and idle turn`, async () => {
+    const p = ok(await api(client, "read", { session: id, after: 0, before: null, max: 256 }), `${label}: read`);
+    const es = p.entries.map((s) => JSON.parse(s));
+    const message = es.findIndex((e) => e.kind === "message" && e.body?.role === "agent");
+    const turn = es.findIndex((e, i) => i > message && e.kind === "turn" && e.body?.state === "idle");
+    return message >= 0 && turn > message ? es : null;
+  });
+  assert.equal(entries[0].kind, "message", `${label}: first entry is a message`);
+  assert.equal(entries[0].body?.role, "user", `${label}: first entry is the user`);
+  assert.deepEqual(entries[0].body?.content, JSON.parse(input), `${label}: first entry has input`);
+  const message = entries.find((e) => e.kind === "message" && e.body?.role === "agent");
+  assert.ok(message.body.content.some((b) => b.text === "rated"), `${label}: scripted answer`);
+  assert.ok(entries.some((e) => e.kind === "turn" && e.body?.stop?.kind === "completed"), `${label}: completed turn`);
+  assert.ok(typeof ok(await api(client, "attach", { session: id, after: 0, caps: "{}" }), `${label}: attach`) === "string");
+  const attached = await until(`${label}: attach replay`, async () => {
+    const items = (await api(client, "attach-items")).map((s) => JSON.parse(s)?._meta?.watane);
+    return items.some((item) => item?.type === "synced") ? items : null;
+  });
+  // AGT-F-8: replay carries every stored entry exactly once.
+  assert.deepEqual(attached.filter((item) => item?.type === "entry").map((item) => item.entry.i), entries.map((entry) => entry.i), `${label}: attach replays every entry`);
+  assert.equal(attached.find((item) => item?.type === "synced")?.through, entries.at(-1).i, `${label}: attach synced through last entry`);
+  // regress_S287_attach_resets_items (#230): a second attach starts the client's item list afresh,
+  // so it cannot read the first attach's `synced`; before `synced` come entries only (TECHNICAL 9.4).
+  ok(await api(client, "attach", { session: id, after: entries.at(-1).i, caps: "{}" }), `${label}: second attach`);
+  const again = await until(`${label}: second attach synced`, async () => {
+    const items = (await api(client, "attach-items")).map((s) => JSON.parse(s)?._meta?.watane);
+    return items.some((item) => item?.type === "synced") ? items : null;
+  });
+  const replayed = again.slice(0, again.findIndex((item) => item?.type === "synced"));
+  assert.deepEqual(replayed.map((item) => item?.type === "entry" ? item.entry.i : item?.type), [], `${label}: a second attach after the last entry replays nothing`);
+  // AGT-F-7: the client sees its own session.
+  assert.ok(ok(await api(client, "list"), `${label}: list`).includes(id), `${label}: listed`);
+  ok(await api(client, "delete", { session: id }), `${label}: delete`);
+  assert.ok(!ok(await api(client, "list"), `${label}: list after delete`).includes(id), `${label}: deleted`);
+  console.log(`PASS C5 ${label}: tool-less client, repeated key, message then idle, attach, delete`);
+}
+
