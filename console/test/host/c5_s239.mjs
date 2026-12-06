@@ -50,6 +50,7 @@ async function conformance(client, label) {
   assert.deepEqual(await api(client, "check", { profile: "rater", overlay: "{}" }), [], `${label}: profile checks`);
   const start = () => api(client, "start", { key: "c5-key", profile: "rater", input });
   const id = ok(await start(), `${label}: start`);
+  // AGT-F-6: the same key returns the same session.
   assert.equal(ok(await start(), `${label}: repeated start`), id, `${label}: start key is idempotent`);
   const entries = await until(`${label}: agent message and idle turn`, async () => {
     const p = ok(await api(client, "read", { session: id, after: 0, before: null, max: 256 }), `${label}: read`);
@@ -69,6 +70,7 @@ async function conformance(client, label) {
     const items = (await api(client, "attach-items")).map((s) => JSON.parse(s)?._meta?.watane);
     return items.some((item) => item?.type === "synced") ? items : null;
   });
+  // AGT-F-8: replay carries every stored entry exactly once.
   assert.deepEqual(attached.filter((item) => item?.type === "entry").map((item) => item.entry.i), entries.map((entry) => entry.i), `${label}: attach replays every entry`);
   assert.equal(attached.find((item) => item?.type === "synced")?.through, entries.at(-1).i, `${label}: attach synced through last entry`);
   // regress_S287_attach_resets_items (#230): a second attach starts the client's item list afresh,
@@ -80,6 +82,7 @@ async function conformance(client, label) {
   });
   const replayed = again.slice(0, again.findIndex((item) => item?.type === "synced"));
   assert.deepEqual(replayed.map((item) => item?.type === "entry" ? item.entry.i : item?.type), [], `${label}: a second attach after the last entry replays nothing`);
+  // AGT-F-7: the client sees its own session.
   assert.ok(ok(await api(client, "list"), `${label}: list`).includes(id), `${label}: listed`);
   ok(await api(client, "delete", { session: id }), `${label}: delete`);
   assert.ok(!ok(await api(client, "list"), `${label}: list after delete`).includes(id), `${label}: deleted`);

@@ -81,3 +81,5 @@ Each behaviour is proven at the lowest level that shows it
 When the first slice adds the mod code, `watane-dev` writes its own guide to
 a mod folder. Merge that guide into a section of this file; never let it
 replace this file.
+
+| A2 installed channel C5 (slow) | `npm run test:installed` in `console/` now runs C5 with the signed loopback release before the fresh app install; CI's `installed-agent` job provides the app, fake Claude, Chromium and display. |
