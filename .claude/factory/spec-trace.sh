@@ -3,7 +3,9 @@
 #   [--open] [<project root>]:
 # the requirement trace of a project. For each requirement its FUNCTIONAL documents define
 # (skills/spec-change/references/links.md, "Ids"), it prints what carries it:
-#   built     a tracked file other than Markdown (a test) cites it
+#   built     a tracked file other than Markdown (a test) cites it: as F-ADD-1 or DIST-F-17, or
+#             in snake form in a test name (dist_f_17, dist_f_17_dist_f_19), read as DIST-F-17 when
+#             DIST is a prefix the FUNCTIONAL documents define
 #   planned   a numbered outcome in factory/PLAN.md cites it, a ledger row naming the project, or
 #             (--issues) an open issue of the project labelled `requirement` or `upkeep`;
 #             --issues-file reads "<n>\t<text>" lines instead
@@ -66,8 +68,22 @@ for s in $SUBS; do [ -f "$s/FUNCTIONAL.md" ] && echo "$s/FUNCTIONAL.md" >> "$T/f
 
 # The evidence, as "<kind>\t<where>\t<text>" lines: kind T (test), P (plan), D (done record).
 : > "$T/ev"
-git grep -n -I -E 'F-[A-Z]|-F-[0-9]' -- . ':(exclude)*.md' 2>/dev/null |
-  awk '{ p = index($0, ":"); q = index(substr($0, p + 1), ":"); print "T\t" substr($0, 1, p + q - 1) "\t" substr($0, p + q + 1) }' >> "$T/ev"
+# Snake-form ids (dist_f_17) count when their prefix is one a FUNCTIONAL document defines
+# (DIST-F-<n>): each is added to the line in its spec form.
+PFX=$(grep -ohE '[A-Z][A-Z0-9]*-F-[0-9]+' $(cat "$T/fdocs") | sed 's/-F-.*//' | sort -u | tr '\n' ' ')
+git grep -n -I -E 'F-[A-Z]|-F-[0-9]|_f_[0-9]' -- . ':(exclude)*.md' 2>/dev/null |
+  awk -v PFX="$PFX" '
+    BEGIN { n = split(PFX, a, " "); for (i = 1; i <= n; i++) K[a[i]] = 1 }
+    { p = index($0, ":"); q = index(substr($0, p + 1), ":"); t = substr($0, p + q + 1)
+      s = t; x = ""
+      while (match(s, /[a-z][a-z0-9]*_f_[0-9]+/)) {
+        m = substr(s, RSTART, RLENGTH); b = RSTART > 1 ? substr(s, RSTART - 1, 1) : ""
+        s = substr(s, RSTART + RLENGTH); c = substr(s, 1, 1)
+        if (b ~ /[A-Za-z0-9]/ || c ~ /[A-Za-z0-9]/) continue
+        k = index(m, "_f_"); u = toupper(substr(m, 1, k - 1))
+        if (u in K) x = x " " u "-F-" substr(m, k + 3)
+      }
+      print "T\t" substr($0, 1, p + q - 1) "\t" t x }' >> "$T/ev"
 for kd in P:factory/PLAN.md D:factory/DONE.md; do
   k=${kd%%:*}; f=${kd#*:}
   [ -f "$f" ] && awk -v k="$k" -v f="$f" '/^[[:space:]]*[0-9]+\.[[:space:]]/ { print k "\t" f ":" NR "\t" $0 }' "$f" >> "$T/ev"
