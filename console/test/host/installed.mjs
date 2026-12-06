@@ -222,6 +222,13 @@ try {
   assert(!status.error, JSON.stringify(status.error));
   assert(status.site?.link, JSON.stringify(status));
   const link = await publish(publisher, status.site.link);
+  // A2-AC5: C5 loads the signed agent release from this channel, with fake Claude.
+  const c5 = spawnSync(process.execPath, [join(root, "console", "test", "host", "c5_s239.mjs")], {
+    env: { ...process.env, PATH: resolve(bin) + ":" + process.env.PATH,
+      C5_RELEASE_LINK: link, C5_PUBLISHER_HOME: publisherHome },
+    stdio: "inherit", timeout: 900_000,
+  });
+  assert.equal(c5.status, 0, `installed C5 conformance: ${c5.error ?? c5.signal ?? c5.status}`);
   await publisher.quit();
 
   alice = startApp(aliceHome);

@@ -92,25 +92,35 @@ try {
   browser = await launch().catch((e) => { throw new NotRun(`Chromium cannot start: ${e.message.split("\n")[0]}`); });
   const vendor = join(process.env.HOME ?? "", ".cache", "watane-dev", "vendor");
   if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
-  run("npm", ["run", "build"], consoleDir);
-  run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
+  const installed = process.env.C5_RELEASE_LINK;
+  if (!installed) {
+    run("npm", ["run", "build"], consoleDir);
+    run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
+  }
   // #237: the mock leg uses mock/logic.wasm as `watane-dev test` in mock/ (mock-ci's step before this
   // suite, and the gate) left it; the suite builds it that same way only when it is missing.
   const mockBuilt = join(root, "mock", "logic.wasm");
   if (!existsSync(mockBuilt)) dev(join(root, "mock"), "test");
-  const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
+  const kernelTarget = installed ? null : JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
   for (const label of ["mock", "kernel"]) {
     const folder = join(temp, label); const agent = join(folder, "agent");
     const client = join(folder, "c5client");
-    stage(join(root, label === "mock" ? "mock" : "kernel/wasm"), agent);
+    if (label === "mock" || !installed) stage(join(root, label === "mock" ? "mock" : "kernel/wasm"), agent);
     stage(join(consoleDir, "test", "host", "c5client"), client);
-    const built = label === "mock" ? mockBuilt : join(kernelTarget, "wasm32-wasip2", "release", "agent_mod.wasm");
-    cpSync(built, join(agent, "logic.wasm"));
-    if (label === "kernel") {
-      rmSync(join(agent, "ui"), { recursive: true, force: true }); cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
-      dev(agent, "add", join(root, "provider"));
+    if (label === "mock" || !installed) {
+      const built = label === "mock" ? mockBuilt : join(kernelTarget, "wasm32-wasip2", "release", "agent_mod.wasm");
+      cpSync(built, join(agent, "logic.wasm"));
     }
-    dev(client, "add", agent);
+    if (label === "kernel") {
+      if (installed) {
+        assert.ok(process.env.C5_PUBLISHER_HOME, "C5_PUBLISHER_HOME is needed for the installed release");
+        dev(client, "add", "--release", installed, "--home", process.env.C5_PUBLISHER_HOME);
+      } else {
+        rmSync(join(agent, "ui"), { recursive: true, force: true }); cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
+        dev(agent, "add", join(root, "provider"));
+      }
+    }
+    if (label === "mock" || !installed) dev(client, "add", agent);
     if (label === "mock") {
       const contract = dev(client, "test").contract;
       assert.equal(contract.files, 1, "c5client: forward.json is its contract");
@@ -136,7 +146,7 @@ try {
       await until("rater allowed", async () => (await api(clientPage, "profiles")).includes("rater"));
       await manager.close();
     }
-    await conformance(clientPage, label);
+    await conformance(clientPage, installed && label === "kernel" ? "installed kernel" : label);
     await clientPage.close(); await agentPage.close();
     dev(client, "serve", "--stop");
     activeClient = null;
