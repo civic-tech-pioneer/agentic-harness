@@ -137,6 +137,26 @@ try {
         const publisher = installed.match(/^watane:([^@]+)@/)?.[1];
         assert.equal(added.publisher, publisher, "C5 serves the publisher's agent release");
         assert.equal(added.release, `${publisher}/agent@${added.version}`, "C5 uses the released kernel identity and package");
+        // A dev preview installs cached release packages as folders. Its runtime
+        // therefore calls the signed kernel as local/agent. Keep the kernel's
+        // signed bytes, but use a preview-only Claude provider pinned to that
+        // preview identity. The desktop leg below exercises the actual signed
+        // kernel/provider identities in the app host.
+        const config = JSON.parse(readFileSync(join(client, ".watane-dev.json"), "utf8"));
+        const packageId = config.release_providers?.agent?.package;
+        assert.ok(packageId, "released agent package is recorded in the dev cache");
+        const cachedAgent = join(env.WATANE_DEV_CACHE, "providers", packageId);
+        stage(cachedAgent, agent);
+        cpSync(join(cachedAgent, "logic.wasm"), join(agent, "logic.wasm"));
+        const localProvider = join(folder, "claude-code");
+        stage(join(root, "provider"), localProvider);
+        const providerTarget = JSON.parse(run("cargo", ["metadata", "--manifest-path", join(root, "provider/logic/Cargo.toml"), "--no-deps", "--format-version", "1"], root)).target_directory;
+        execFileSync("cargo", ["build", "--locked", "--manifest-path", join(root, "provider/logic/Cargo.toml"), "--release", "--target", "wasm32-wasip2"], {
+          cwd: root, env: { ...env, AGENT_KERNEL_IDENTITY: "local/agent" }, stdio: "inherit", timeout: 900_000,
+        });
+        cpSync(join(providerTarget, "wasm32-wasip2/release/claude_code.wasm"), join(localProvider, "logic.wasm"));
+        dev(agent, "add", localProvider);
+        dev(client, "add", agent);
       } else {
         rmSync(join(agent, "ui"), { recursive: true, force: true }); cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
         dev(agent, "add", join(root, "provider"));
