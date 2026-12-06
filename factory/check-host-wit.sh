@@ -5,7 +5,7 @@
 # The reference: watane v0.1.2 and later host/wit/host.wit, the copy attitudes and rating carry on
 # main. When watane changes it, copy theirs to every file below byte for byte and update the hash;
 # mock-ci compares the mock's copy with their main copies too.
-want=9f547106501ed1a6f1c03e8e717b69973a2c0e5c177fe23184e3f20bd1771d63
+want=129b227319dec563e79c4bb603166c8d874e3be04808e482ad99ead09e48b2c3
 root=$(cd "$(dirname "$0")/.." && pwd)
 bad=0
 for mod in mock kernel/wasm provider provider-checked; do
