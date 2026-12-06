@@ -3959,6 +3959,15 @@ The should-dos P07 and P08 (`research_notes/performance-review-2026-11-20.md`)
 are now rules: the active history (9.5) and the 64 KiB chunk (9.1). The bytes
 budgets of stages D and B measure them (cases 54 and 55).
 
+**A2 release procedure (17).** `factory/release.sh` packages the provider
+before the kernel and pins the provider's kernel caller identity to the
+publisher key from the channel link. A public HTTPS channel uses
+`watane-dev publish --push --no-source`; the Watane app signs both
+releases, and GitHub receives the site. `--loopback` uses the same package
+build and signing path with a disposable identity and a local site for tests.
+WIT package versions identify releases; raise them for the next release.
+The installed C5 check follows the agent release and uses fake Claude.
+
 ## 18. The console (C1)
 
 The kernel's own page. Its first target is the canvas row "Revision 2" of
@@ -4377,11 +4386,3 @@ with new, higher `seq` values, so the client's drop of an item at or below its
 last `seq`, 2.1, does not catch the repeat); and the mock's own
 page is a session owner whose `clear` ends every client's sessions.
 
-**A2 release procedure (17).** `factory/release.sh` packages the provider
-before the kernel and pins the provider's kernel caller identity to the
-publisher key from the channel link. A public HTTPS channel uses
-`watane-dev publish --push --no-source`; the Watane app signs both
-releases, and GitHub receives the site. `--loopback` uses the same package
-build and signing path with a disposable identity and a local site for tests.
-WIT package versions identify releases; raise them for the next release.
-The installed C5 check follows the agent release and uses fake Claude.
