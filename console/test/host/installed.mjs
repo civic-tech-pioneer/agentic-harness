@@ -2,6 +2,7 @@
 // launcher wiring, the selected Claude binary, and persistence across app exits.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { once } from "node:events";
 import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -21,6 +22,11 @@ for (const name of ["watane-app", "watane-dev", "fake-claude"]) await access(res
 if (missing.length) notRun(`${missing.join(", ")} not in WATANE_BIN_DIR (${bin})`);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const work = await mkdtemp(join(tmpdir(), "s39-installed-"));
+// watane-dev's own cache lives in `work`, so its default crate allowlist ($WATANE_DEV_CACHE/vendor) is empty there;
+// point it at the allowlist CI vendors into ~/.cache/watane-dev/vendor, as the other host legs do.
+const devEnv = { ...process.env, WATANE_DEV_CACHE: join(work, "dev-cache") };
+const vendor = join(process.env.HOME ?? "", ".cache", "watane-dev", "vendor");
+if (!devEnv.WATANE_DEV_VENDOR && existsSync(vendor)) devEnv.WATANE_DEV_VENDOR = vendor;
 const publisherHome = join(work, "publisher");
 const aliceHome = join(work, "alice");
 const site = join(publisherHome, "dist", "site");
@@ -153,11 +159,7 @@ async function openClaudeSettings(app) {
 
 async function publish(app, channel) {
   const child = spawn(join(root, "factory", "publish-test-mods.sh"), [publisherHome, channel], {
-    env: {
-      ...process.env,
-      PATH: resolve(bin) + ":" + process.env.PATH,
-      WATANE_DEV_CACHE: join(work, "dev-cache"),
-    },
+    env: { ...devEnv, PATH: resolve(bin) + ":" + process.env.PATH },
     stdio: ["ignore", "pipe", "inherit"],
   });
   let link = "";
@@ -229,9 +231,8 @@ try {
   await cp(join(root, "console/test/host/c5client"), c5client, {
     recursive: true, filter: (path) => !path.split("/").some((part) => ["target", "logic.wasm", "node_modules"].includes(part)),
   });
-  const devEnv = { ...process.env, PATH: resolve(bin) + ":" + process.env.PATH, WATANE_DEV_CACHE: join(work, "dev-cache") };
   const dev = (...args) => JSON.parse(execFileSync(resolve(bin, "watane-dev"), [...args, "--json", "--dir", c5client], {
-    env: devEnv, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 900_000,
+    env: { ...devEnv, PATH: resolve(bin) + ":" + process.env.PATH }, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 900_000,
   })).result;
   const added = dev("add", "--release", link, "--home", publisherHome);
   const key = link.match(/^watane:([^@]+)@/)?.[1];
@@ -365,8 +366,12 @@ try {
   await alice.eval(main, "window.__TAURI_INTERNALS__.invoke('mod_open', {local:'agent'}); null");
   await until("kernel manager page", () => alice.wait(consolePage));
   await alice.eval(consolePage, "location.assign(new URL('manager/index.html', location.href)); null");
-  await until("manager page loaded", () => alice.eval(consolePage, "!!document.querySelector('button') && !!window.watane"));
-  await alice.eval(consolePage, "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Open').click(); null");
+  // Wait for the manager's own Open button: until the navigation lands, the console page (which has buttons and
+  // window.watane too) still answers, and a click looked up there finds no Open and does nothing.
+  const managerOpen = "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Open')";
+  await until("manager page loaded", () => alice.eval(consolePage,
+    `location.pathname.endsWith('/manager/index.html') && !!window.watane && !!${managerOpen}`));
+  await alice.eval(consolePage, `${managerOpen}.click(); null`);
   await until("manager pairing consent", () => alice.wait(consent));
   await approve(alice);
   await until("manager lease", () => alice.eval(consolePage, "!!document.querySelector('.wm-code')?.textContent?.trim()"));
