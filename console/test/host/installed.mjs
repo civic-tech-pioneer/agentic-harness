@@ -259,7 +259,7 @@ try {
   ], JSON.stringify(sections));
   assert.deepEqual(section("Claude Code, unchecked").grants, [
     "Can start Claude Code with your Claude account, to read and change files in folders you choose. Not checked by watane.",
-    "Can start Claude Code with your Claude account and let it run programs and use the web, inside Claude's sandbox. Not checked by watane.",
+    "Can start Claude Code with your stored Claude login and let it run programs in the workspace folders, inside Claude's sandbox. Shell reads stay in those folders, needed system files and Claude's own folders in ~/.claude. Programs and WebFetch reach only domains you allow, and WebFetch also asks claude.ai whether a domain is safe; those domains may lead to local network addresses. WebSearch runs on Anthropic's servers. Not checked by watane.",
   ], JSON.stringify(sections));
   await approve(alice);
   await until("both installed launcher tiles", () => alice.eval(main, "!!document.querySelector('[data-tile=agent]') && !!document.querySelector('[data-tile=claude-code]')"));
