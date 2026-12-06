@@ -228,8 +228,11 @@ try {
       C5_RELEASE_LINK: link, C5_PUBLISHER_HOME: publisherHome },
     stdio: "inherit",
   });
-  const [c5Code] = await once(c5, "exit");
-  assert.equal(c5Code, 0, `installed C5 conformance exited ${c5Code}`);
+  const c5Timeout = setTimeout(() => c5.kill(), 900_000);
+  try {
+    const [c5Code] = await once(c5, "exit");
+    assert.equal(c5Code, 0, `installed C5 conformance exited ${c5Code}`);
+  } finally { clearTimeout(c5Timeout); }
   await publisher.quit();
 
   alice = startApp(aliceHome);
