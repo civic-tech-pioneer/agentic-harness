@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# A2-AC1, A2-AC2, A2-AC3: exercise the release command with stand-in tools.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+case_dir=$(mktemp -d "${TMPDIR:-/tmp}/a2-regress.XXXXXXXX")
+trap 'rm -rf "$case_dir"' EXIT
+mkdir -p "$case_dir/repo/factory" "$case_dir/repo/provider" "$case_dir/repo/kernel/wasm" "$case_dir/repo/console/scripts" "$case_dir/bin" "$case_dir/home/dist/site"
+cp "$root/factory/release.sh" "$case_dir/repo/factory/"
+for path in provider/mod.toml provider/wit provider/tests kernel/wasm/mod.toml kernel/wasm/wit kernel/wasm/tests; do
+  cp -R "$root/$path" "$case_dir/repo/$path"
+done
+printf '// noop\n' > "$case_dir/repo/console/scripts/hash.mjs"
+export TEST_CASE_DIR="$case_dir" TEST_TARGET="$case_dir/target"
+export PATH="$case_dir/bin:$PATH"
+export TEST_LOG="$case_dir/log"
+key=$(printf 'a%.0s' {1..52})
+public="watane:$key@https://raw.githubusercontent.com/tester/watane-channel/main/"
+loop="watane:$key@http://127.0.0.1:12345/"
+cat > "$case_dir/bin/cargo" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == metadata ]]; then printf '{"target_directory":"%s"}\n' "$TEST_TARGET"; exit; fi
+printf 'cargo %s identity=%s\n' "$*" "${AGENT_KERNEL_IDENTITY:-}" >> "$TEST_LOG"
+if [[ $1 == build ]]; then
+  mkdir -p "$TEST_TARGET/wasm32-wasip2/release"
+  : > "$TEST_TARGET/wasm32-wasip2/release/agent_mod.wasm"
+  : > "$TEST_TARGET/wasm32-wasip2/release/claude_code.wasm"
+fi
+SH
+cat > "$case_dir/bin/npm" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 == exec ]]; then
+  while [[ $# -gt 0 && $1 != --outDir ]]; do shift; done
+  mkdir -p "$2"
+  : > "$2/index.html"
+fi
+SH
+cat > "$case_dir/bin/gh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+printf 'gh %s\n' "$*" >> "$TEST_LOG"
+if [[ $1 == api ]]; then echo tester; fi
+SH
+cat > "$case_dir/bin/git" <<'SH'
+#!/usr/bin/env bash
+set -eu
+printf 'git %s\n' "$*" >> "$TEST_LOG"
+if [[ $* == *'remote get-url origin'* ]]; then echo https://github.com/tester/watane-channel.git; exit; fi
+if [[ $* == *'push -q'* && ${FAIL_PUSH:-} == yes ]]; then exit 1; fi
+if [[ $* == *'ls-remote'* || $* == *'diff --cached --quiet'* ]]; then exit 1; fi
+if [[ $* == *'init -q -b main'* ]]; then
+  mkdir -p "$TEST_CASE_DIR/home/dist/site/.git"
+fi
+SH
+cat > "$case_dir/bin/watane-dev" <<'SH'
+#!/usr/bin/env bash
+set -eu
+command=$1; shift
+printf 'dev %s %s\n' "$command" "$*" >> "$TEST_LOG"
+slug=agent; dir=; release=
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --dir) dir=$2; shift 2;;
+    --release) release=$2; shift 2;;
+    *) shift;;
+  esac
+done
+[[ $dir != */claude-code ]] || slug=claude-code
+if [[ $command == add ]]; then
+  version=$(sed -n 's/^package mods:claude-code@\([0-9][0-9.]*\);/\1/p' "$TEST_CASE_DIR/repo/provider/wit/world.wit")
+  sed -i.bak -E "s/package mods:claude-code@[0-9.]+;/package mods:claude-code@$version;/" "$dir/wit/deps/claude-code/world.wit"
+  exit
+fi
+if [[ $command == check ]]; then
+  import=$(sed -n 's/.*mods:claude-code\/sessions@\([0-9][0-9.]*\).*/\1/p' "$dir/wit/world.wit")
+  dep=$(sed -n 's/^package mods:claude-code@\([0-9][0-9.]*\);/\1/p' "$dir/wit/deps/claude-code/world.wit")
+  [[ $import == "$dep" ]]
+  exit
+fi
+version=$(sed -n "s/^package mods:$slug@\\([0-9][0-9.]*\\);/\\1/p" "$dir/wit/world.wit")
+channel=${TEST_CHANNEL:?}
+link="$channel#$slug"
+release="$TEST_KEY/$slug@$version"
+if [[ -f $TEST_CASE_DIR/$slug-$version ]]; then
+  printf '{"result":{"release":"%s","link":"%s"},"errors":[{"code":"publish.version_exists"}]}\n' "$release" "$link"
+  exit 1
+fi
+if [[ $slug == agent && ${FAIL_AGENT_ONCE:-} == yes && ! -f $TEST_CASE_DIR/agent-failed ]]; then
+  : > "$TEST_CASE_DIR/agent-failed"
+  echo '{"errors":[{"code":"refused"}]}'
+  exit 1
+fi
+: > "$TEST_CASE_DIR/$slug-$version"
+if [[ ${WRONG_LINK:-} == yes ]]; then link="${channel%/}x/#$slug"; fi
+printf '{"result":{"release":"%s","link":"%s","site":"%s/home/dist/site"},"errors":[]}\n' "$release" "$link" "$TEST_CASE_DIR"
+SH
+chmod +x "$case_dir/bin/"*
+export TEST_KEY="$key" TEST_CHANNEL="$loop"
+: > "$TEST_LOG"
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
+test "$(wc -l < "$case_dir/out")" -eq 2
+! grep -q -- '--push' "$TEST_LOG"
+grep -q "identity=$key/agent" "$TEST_LOG"
+# An interrupted agent publish resumes from the provider release.
+rm -f "$case_dir"/agent-0.1.0
+export FAIL_AGENT_ONCE=yes
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"; then exit 1; fi
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
+test "$(wc -l < "$case_dir/out")" -eq 2
+unset FAIL_AGENT_ONCE
+# A later release needs the package, import, and vendored provider version aligned.
+sed -i 's/@0.1.0/@0.1.1/g' "$case_dir/repo/provider/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/deps/claude-code/world.wit"
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
+grep -q 'agent .*@0.1.1 ' "$case_dir/out"
+# A missing import update is refused before signing the new provider.
+sed -i 's/sessions@0.1.1/sessions@0.1.0/' "$case_dir/repo/kernel/wasm/wit/world.wit"
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out" 2>/dev/null; then exit 1; fi
+! grep -q 'dev publish' "$TEST_LOG"
+sed -i 's/sessions@0.1.0/sessions@0.1.1/' "$case_dir/repo/kernel/wasm/wit/world.wit"
+# Public mode signs first, checks the own link, then pushes the site.
+export TEST_CHANNEL="$public"
+: > "$TEST_LOG"
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"
+grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
+# A failed push is recoverable by rerunning the same signed release.
+rm -f "$case_dir"/claude-code-0.1.1
+export FAIL_PUSH=yes
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out" 2>/dev/null; then exit 1; fi
+unset FAIL_PUSH
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"
+test "$(wc -l < "$case_dir/out")" -eq 2
+# A wrong link never pushes.
+rm -f "$case_dir"/claude-code-0.1.1
+export WRONG_LINK=yes
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"; then exit 1; fi
+! grep -q 'git .*push' "$TEST_LOG"
+unset WRONG_LINK
+# Bad arguments fail before a build or signature.
+for args in 'bad' "watane:$key@http://example.test/"; do
+  : > "$TEST_LOG"
+  if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$args" > "$case_dir/out" 2>/dev/null; then exit 1; fi
+  test ! -s "$TEST_LOG"
+done
+printf 'PASS A2 release stand-in\n'
