@@ -106,7 +106,7 @@ those rows beside it. The kernel links it as a local provider (`kernel/wasm/deps
 `factory/release.sh <publisher-home> <publisher-channel-link> --loopback`
 (wrapped by `factory/publish-test-mods.sh` in the installed journey)
 assembles the two mod folders in a temporary directory. It builds the WASM
-components and builds the console under the agent mod's `ui/`. It publishes
+components, console and profile manager under the agent mod's `ui/`. It publishes
 the prebuilt provider first, then uses `watane-dev add --release` to bind the
 staged agent to that release. It checks and publishes the agent and prints
 its install link. Both releases use the same test publisher. The publisher
@@ -3962,7 +3962,9 @@ budgets of stages D and B measure them (cases 54 and 55).
 
 **A2 release procedure (17).** `factory/release.sh` packages the provider
 before the kernel and pins the provider's kernel caller identity to the
-publisher key from the channel link. A public HTTPS channel uses
+publisher key from the channel link. The kernel package includes both the
+console at `ui/index.html` and the profile manager at `ui/manager/index.html`.
+A public HTTPS channel uses
 `watane-dev publish --no-source`; the Watane app signs each release locally,
 then the script compares its full link and publisher key with the requested
 channel before pushing the site to GitHub. `--loopback` uses the same package

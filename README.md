@@ -12,7 +12,8 @@ the app's full `watane:<public-key>@https://…/` channel link. The script
 creates and pushes `<gh-login>/watane-channel` after checking the signed link.
 The command builds `claude-code` with the publisher's
 `<key>/agent` identity pinned into its logic, publishes and pushes it first,
-adds that release to the kernel build, then publishes and pushes `agent`.
+adds that release to the kernel build, then publishes and pushes `agent`
+with its console and profile manager pages.
 Only a release whose full key and link match the requested channel is pushed.
 The app asks the publisher to sign each release. The signing key stays in
 that app on the Mac. The command prints:

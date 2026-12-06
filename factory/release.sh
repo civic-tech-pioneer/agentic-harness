@@ -64,8 +64,13 @@ build_component provider/logic claude_code claude-code
   cd "$root/console"
   npm ci
   npm exec -- vite build --outDir "$stage/agent/ui" --emptyOutDir
+  npm exec -- vite build -c vite.manager.config.ts --outDir "$stage/agent/ui/manager"
   node scripts/hash.mjs "$stage/agent/ui"
 ) >&2
+[[ -f $stage/agent/ui/manager/index.html ]] || {
+  echo "The release is missing the profile manager page." >&2
+  exit 1
+}
 
 # Push only the checked site. The app signed and wrote it locally before this.
 push_site() {

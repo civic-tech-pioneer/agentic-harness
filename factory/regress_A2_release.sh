@@ -78,6 +78,9 @@ if [[ $command == check ]]; then
   [[ $import == "$dep" ]]
   exit
 fi
+if [[ $command == publish && $slug == agent ]]; then
+  [[ -f $dir/ui/manager/index.html ]] || { echo 'missing manager page in signed release' >&2; exit 1; }
+fi
 version=$(sed -n "s/^package mods:$slug@\\([0-9][0-9.]*\\);/\\1/p" "$dir/wit/world.wit")
 channel=${TEST_CHANNEL:?}
 link="$channel#$slug"

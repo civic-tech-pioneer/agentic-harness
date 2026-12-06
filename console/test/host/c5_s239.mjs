@@ -34,9 +34,25 @@ async function until(what, f, ms = 20_000) {
   throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
 }
 const pageOf = (preview, slug) => preview.pages.find((p) => p.slug === slug || p.local === slug)?.url;
-async function pageAt(browser, url) {
-  assert.ok(url, "preview has the page");
-  const page = await browser.newPage(); await page.goto(url); await page.waitForFunction(() => window.watane); return page;
+async function pageAt(browser, url, label) {
+  assert.ok(url, `preview has the ${label} page`);
+  const page = await browser.newPage();
+  const browserErrors = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") browserErrors.push(message.text()); });
+  const response = await page.goto(url);
+  try {
+    await page.waitForFunction(() => window.watane);
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      title: document.title,
+      body: document.body?.textContent?.slice(0, 1000),
+      scripts: Array.from(document.scripts, (script) => script.src),
+      watane: typeof window.watane,
+    })).catch((cause) => ({ readError: String(cause) }));
+    throw new Error(`${label} page did not expose window.watane: ${JSON.stringify({ url: page.url(), http: response?.status(), state, browserErrors })}`, { cause: error });
+  }
+  return page;
 }
 const call = (page, fn, args = {}) => page.evaluate(([fn, args]) => window.watane.call(fn, args), [fn, args]);
 const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
@@ -134,8 +150,8 @@ try {
     }
     preview = dev(client, "serve", "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
     activeClient = client;
-    const clientPage = await pageAt(browser, pageOf(preview, "c5client"));
-    const agentPage = await pageAt(browser, pageOf(preview, "agent"));
+    const clientPage = await pageAt(browser, pageOf(preview, "c5client"), "C5 client");
+    const agentPage = await pageAt(browser, pageOf(preview, "agent"), "agent console");
     if (label === "mock") {
       ok(await call(agentPage, "script.install", { profile: "rater", subject: input, answer, failed: false }), "install script");
     } else {
@@ -143,7 +159,7 @@ try {
       if (!existsSync(fake)) throw new NotRun("preview did not supply fake Claude");
       writeFileSync(fake, JSON.stringify({ steps: [{ do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" }] }));
       await api(clientPage, "profiles"); // registers the client with the kernel
-      const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href);
+      const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href, "agent profile manager");
       await manager.getByRole("button", { name: "Open" }).click();
       await manager.locator(".wm-code").waitFor({ timeout: 15_000 });
       ok(await call(manager, "manage.put-profile", { name: "rater", profile: '{"backend":"claude","tools":[]}' }), "store profile");
@@ -160,6 +176,7 @@ try {
 } catch (e) {
   const notRun = e instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:c5: ${e.stack ?? e}`);
+  if (preview?.pages) console.error(`C5 preview pages: ${JSON.stringify(preview.pages)}`);
   if (preview?.log && existsSync(preview.log)) console.error(readFileSync(preview.log, "utf8").split("\n").slice(-30).join("\n"));
   process.exitCode = notRun ? 2 : 1;
 } finally {
