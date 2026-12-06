@@ -123,7 +123,11 @@ sed -i 's/sessions@0.1.0/sessions@0.1.1/' "$case_dir/repo/kernel/wasm/wit/world.
 export TEST_CHANNEL="$public"
 : > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"
+grep -Fqx "claude-code $key/claude-code@0.1.1 $public#claude-code" "$case_dir/out"
+grep -Fqx "agent $key/agent@0.1.1 $public#agent" "$case_dir/out"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
+! grep -q -- '--push' "$TEST_LOG"
+node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8"); const p=s.indexOf("dev publish"); const a=s.indexOf("dev add"); const q=s.lastIndexOf("dev publish"); const g=s.indexOf("git "); if (!(p>=0 && a>p && q>a && g>p)) process.exit(1)' "$TEST_LOG"
 # A failed push is recoverable by rerunning the same signed release.
 rm -f "$case_dir"/claude-code-0.1.1
 export FAIL_PUSH=yes

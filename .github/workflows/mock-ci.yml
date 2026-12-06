@@ -18,18 +18,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # v0.1.4: its watane-dev writes the host WIT the consumers carry; older releases rewrite
-      # mock/wit/deps/watane-host/host.wit back to an older copy and fail the clean check.
+      # v0.1.5-rc.1 carries the host WIT vendored by this repo and attitudes.
       - name: Install watane-dev
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.1.4 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
+          gh release download v0.1.5-rc.1 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
       - name: Build Watane's fake Claude
         run: |
-          git clone --depth 1 --branch v0.1.4 https://github.com/civic-tech-pioneer/watane.git "$RUNNER_TEMP/watane-source"
+          git clone --depth 1 --branch v0.1.5-rc.1 https://github.com/civic-tech-pioneer/watane.git "$RUNNER_TEMP/watane-source"
           cargo build --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin fake-claude
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
       - name: Run mock contract

@@ -15,11 +15,24 @@ else
   pattern='^watane:([ybndrfg8ejkmcpqxot1uwisza345h769]{52})@https://[^/@#]+(/[^@#]*)?/$'
 fi
 if [[ ! $channel =~ $pattern ]]; then
-  echo "Use the publisher app's channel link (public HTTPS, or loopback with --loopback)." >&2
+  echo "Invalid channel link: $channel" >&2
+  echo "Expected watane:<52-character-key>@https://<site>/ (trailing slash), or loopback HTTP with --loopback." >&2
   exit 2
 fi
 publisher=${BASH_REMATCH[1]}
-release_mode=${3:-public}
+release_mode=${3:---public}
+[[ $release_mode == --loopback ]] && release_mode=loopback
+
+# A later release must update the kernel import and vendored interface before
+# any signature. watane-dev add updates the staged dependency after publication.
+provider_version=$(sed -n 's/^package mods:claude-code@\([0-9][0-9.]*\);/\1/p' "$root/provider/wit/world.wit")
+[[ -n $provider_version ]] || { echo "Missing Claude Code WIT package version." >&2; exit 2; }
+for file in "$root/kernel/wasm/wit/world.wit" "$root/kernel/wasm/wit/deps/claude-code/world.wit"; do
+  if ! grep -q "mods:claude-code.*@$provider_version" "$file"; then
+    echo "Update $file to claude-code@$provider_version before publishing." >&2
+    exit 2
+  fi
+done
 
 stage=$(mktemp -d "${TMPDIR:-/tmp}/agent-release.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -54,24 +67,61 @@ build_component provider/logic claude_code claude-code
   node scripts/hash.mjs "$stage/agent/ui"
 ) >&2
 
+# Push only the checked site. The app signed and wrote it locally before this.
+push_site() {
+  [[ $release_mode == loopback ]] && return 0
+  local site="$publisher_home/dist/site" repo="$gh_owner/watane-channel"
+  if ! gh repo view "$repo" >/dev/null 2>&1; then gh repo create "$repo" --public >&2; fi
+  if [[ ! -d $site/.git ]]; then
+    git -C "$site" init -q -b main >&2
+    git -C "$site" remote add origin "https://github.com/$repo.git" >&2
+    if git -C "$site" ls-remote --exit-code origin refs/heads/main >/dev/null 2>&1; then
+      git -C "$site" fetch -q origin main >&2
+      git -C "$site" reset -q origin/main >&2
+    fi
+  fi
+  local origin
+  origin=$(git -C "$site" remote get-url origin)
+  [[ $origin == "https://github.com/$repo.git" ]] || {
+    echo "Site Git origin $origin does not match $repo." >&2
+    return 1
+  }
+  git -C "$site" add -A -- head entries packages >&2
+  if ! git -C "$site" diff --cached --quiet; then
+    git -C "$site" commit -q -m "agent channel release" >&2
+  fi
+  git -C "$site" push -q origin HEAD:main >&2
+}
+
+# Validate the app's own signed release/link before anything goes public.
+# A version already signed on this home is a resumable first half of a run.
 publish() {
-  local slug=$1
-  local result expected_link="$channel#$slug"
-  echo "Approve the $slug release in the publisher app." >&2
-  local -a share=()
-  if [[ $release_mode != --loopback ]]; then share=(--push); fi
-  if ! result=$(watane-dev publish --json --no-source "${share[@]}" --home "$publisher_home" --dir "$stage/$slug"); then
-    printf '%s\n' "$result" >&2
+  local slug=$1 result expected_link code
+  expected_link="$channel#$slug"
+  echo "Approve the $slug release in the publisher app (unless already signed)." >&2
+  if result=$(watane-dev publish --json --no-source --home "$publisher_home" --dir "$stage/$slug"); then
+    :
+  else
+    code=$(node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(x.errors?.[0]?.code ?? "")' <<<"$result")
+    if [[ $code != publish.version_exists ]]; then printf '%s\n' "$result" >&2; return 1; fi
+  fi
+  if ! node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8")); const r=x.result; process.exit(r?.link===process.argv[1] && r?.release?.startsWith(process.argv[2]+"/"+process.argv[3]+"@") ? 0 : 1)' "$expected_link" "$publisher" "$slug" <<<"$result"; then
+    echo "Signed release does not match this home's channel: $expected_link" >&2
     return 1
   fi
-  if ! node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8")).result; process.exit(r.link === process.argv[1] && (process.argv[2] === "loopback" || r.push?.site?.pushed === true) ? 0 : 1)' "$expected_link" "$release_mode" <<<"$result"; then
-    echo "The published link or site push did not match the configured channel." >&2
-    printf '%s\n' "$result" >&2
-    return 1
-  fi
+  push_site
   node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8")).result; console.log(`${process.argv[1]} ${r.release} ${r.link}`)' "$slug" <<<"$result"
 }
 
+if [[ $release_mode != loopback ]]; then
+  gh_owner=$(gh api user --jq .login)
+  [[ -n $gh_owner ]] || { echo "Sign in to GitHub with gh auth login before publishing." >&2; exit 2; }
+  expected_site="https://raw.githubusercontent.com/$gh_owner/watane-channel/main/"
+  [[ $channel == *@"$expected_site" ]] || {
+    echo "Set the Watane app's site URL to $expected_site and copy its channel link." >&2
+    exit 2
+  }
+fi
 publish claude-code
 watane-dev add --release "$channel#claude-code" --json --home "$publisher_home" --dir "$stage/agent" >&2
 watane-dev check --json --dir "$stage/agent" >&2

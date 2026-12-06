@@ -117,7 +117,11 @@ try {
     if (label === "kernel") {
       if (installed) {
         assert.ok(process.env.C5_PUBLISHER_HOME, "C5_PUBLISHER_HOME is needed for the installed release");
-        dev(client, "add", "--release", installed, "--home", process.env.C5_PUBLISHER_HOME);
+        const added = dev(client, "add", "--release", installed, "--home", process.env.C5_PUBLISHER_HOME);
+        const publisher = installed.match(/^watane:([^@]+)@/)?.[1];
+        assert.equal(added.publisher, publisher, "C5 serves the publisher's agent release");
+        assert.equal(added.release?.publisher, publisher, "C5 uses the released kernel identity");
+        assert.equal(added.release?.slug, "agent", "C5 uses the released kernel package");
       } else {
         rmSync(join(agent, "ui"), { recursive: true, force: true }); cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
         dev(agent, "add", join(root, "provider"));
