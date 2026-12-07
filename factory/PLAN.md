@@ -215,3 +215,6 @@ S2 writes each into the document that owns it.
 - S4: console `npm test` 167 tests 6.2 s; `test:slow` 7.5 s; gate with kernel 24 s (2026-11-20).
 
 - S3: kernel `cargo test` 57 tests in 0.05 s; CI gate job 17 s (2026-11-20, macos-15).
+
+## Human answers
+- **2026-12-07, the human (to Deputy Paper): A2 outcome 3 runs nightly on the human's Mac, best effort.** "I believe I already mentioned that this can run on my mac nightly. But no big deal if it fails, best effort is acceptable here." C5 against the installed release leaves required CI; a Mac script runs it nightly; a failure becomes an issue, not a block. On publishing: "You have my approval to publish", on the civic-tech-pioneer account; order: "Just follow the topological order of dependencies."
