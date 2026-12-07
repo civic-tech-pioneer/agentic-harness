@@ -28,16 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S421 agentic-harness: guard: main green again (consumer host WIT, #274)
-Sketched 2026-12-07 ~06:15 UTC by Deputy Rock. Upkeep lane, guard; under the size rule because it guards `main` (red since 316ccca4, 2026-12-06 16:26 UTC, workflow `mock sessions`, job `contract`, step "Consumers keep their host WIT after adding the mock"). Its fix sat in A2 (#273), which is held on the human, so #274's own fallback applies: take the WIT part out of A2. Builder Codex, reviewer Claude. **Waits on rating S422** (Deputy Rock, 06:25Z): the red step compares the mock's host.wit with both attitudes' and rating's copies, and those differ today (attitudes on watane v0.1.5-rc.1's WIT with `followed-read`, rating still on 0.1.4's), so no mock copy can pass until rating syncs; hand S421 out once rating S422 merges (or its branch holds the synced WIT).
-1. The mock's `mock/wit/deps/watane-host/host.wit` and every other vendored copy in this repository equal the host WIT that attitudes and rating both carry once rating S422 merges (watane v0.1.5-rc.1's; the deputy ruling on A2 r1: host.wit = the consumers' copy), and `watane-dev add` of the mock rewrites neither consumer's copy: the `mock sessions` workflow is green on `main` again. Guard.
-2. `factory/check-host-wit.sh` and `mock-ci.yml` check that same thing, as A2's commit 51d473c does for its WIT part (take only the WIT part of that commit; leave its release-identity and C5 changes in A2).
-- Touches: `mock/wit/deps/watane-host/host.wit` and the other vendored `host.wit` copies, `factory/check-host-wit.sh`, `.github/workflows/mock-ci.yml`. A2 (#273, held) touches the same files with the same content: once this merges A2 merges `main` and drops its now-equal WIT change. No interface changes beyond matching the consumers' copy.
-- Constraints: `Fixes #274`. No change to the kernel, provider or console behaviour.
-
-
-## Sketched
-
 ### A2: the kernel and the Claude provider as released mods (Initiative part: context-editor / A2)
 
 Ledger: watane-mods `initiatives/context-editor.md`, row "CE1 to CE6 | agentic-harness | A2 (narrowed round 2)", verbatim: "the kernel and the Claude provider (`claude-code`) published as released mods on a channel, installable in the watane app (v0.1.4 or later), with C5's conformance run against the installed release; ChatGPT needs no separate mod (the kernel's own loop). A separate OpenAI backend mod, a checked provider and a recurring release process stay off". Story CE1: a person installs `mods:agent` and `claude-code` from a published release in the watane app, then talks to a context (context-editor E1). Builds on: nothing (A1 built). Contract: C5 conformance (`console/test/host/c5_s239.mjs`), which the mock harness (`mock/`) already passes beside the kernel.
@@ -77,6 +67,7 @@ Constraints: no OpenAI backend mod, no checked provider, no recurring release wo
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- S421 r2 (Paper, 2026-12-07): accepted two CI-supply-chain risks: mock-ci downloads the v0.1.5-rc.1 release archive by tag with no checksum (as before with v0.1.4), and clones attitudes and rating from main unpinned (deliberate: it tracks the consumers' current copy; read-only token). Neither reaches a session (TECHNICAL 14). r1's tag pin for the Watane source was not accepted: pinned by sha c480f11. Undo: pin the archive by checksum.
 - 2026-12-01 (Deputy Rock, S228): accepted: an Enter deferred while the profiles load can reach `sessions.start` before an asynchronous profile check updates the page. The kernel still refuses; no authority boundary is crossed. To record in design/TECHNICAL.md 18's new-session paragraph.
 - 2026-12-01 (Deputy Rock, S227): accepted as stage C test limits, which weaken no product boundary: the 500 ms no-question wait, the loose cause regex, `sessions.list max: 256`, and that sessions are counted only when the refusal shows.
 
