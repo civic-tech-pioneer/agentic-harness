@@ -148,7 +148,6 @@ S2 writes each into the document that owns it.
 
 ## Waiting on the human
 
-- **Ahead (needed by A2's last step, after its merge): run the release command once on your Mac** with your own identity (agentic-harness#271: "My own identity"). The deputy sends the exact command when A2 merges.
 
 
 
