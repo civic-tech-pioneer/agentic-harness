@@ -4,8 +4,9 @@ Test-only Watane mod exporting `mods:agent@0.1.0` `sessions`. It is installed in
 
 The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact `input` argument to `sessions.start` or `say`: ACP content blocks, or any other text, which is written as one text block. `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted start or `say` writes the user `message` and a running `turn` before the scripted agent `message` and `idle` `turn`, as the kernel does; input that is not a JSON array is written as one text block. `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
 
-To build and run its Watane contract test, use watane-dev v0.1.2 or later (mock-ci uses v0.1.2;
-v0.1.1 rewrites `wit/deps/watane-host/host.wit` to an older copy). `watane-dev` builds the mock
+To build and run its Watane contract test, use watane-dev built from Watane v0.1.5-rc.1
+(commit c480f1188516d0c5f7191084a07885f8f65c5d22). Older binaries, including the
+v0.1.5-rc.1 release archive's dev binary, rewrite `wit/deps/watane-host/host.wit` to an older copy. `watane-dev` builds the mock
 from vendored crates. A release install finds them beside its binary (`share/watane-dev/vendor`).
 A watane-dev built from source, or a release that lacks that folder (watane-dev then reports
 "the crate allowlist ... is missing"), needs the vendor folder made once per watane-dev version,

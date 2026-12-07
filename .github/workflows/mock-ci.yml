@@ -18,7 +18,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Use the dev binary with the same embedded host WIT as both consumers.
+      # The release archive supplies watane for C5. Build watane-dev from the
+      # pinned source below because the archive's dev binary embeds older WIT.
       - name: Install Watane binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -26,15 +27,19 @@ jobs:
           gh release download v0.1.5-rc.1 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
-      - name: Build Watane dev and fake Claude from the tagged source
+      - name: Build Watane dev and fake Claude from pinned source
         run: |
-          git clone --depth 1 --branch v0.1.5-rc.1 https://github.com/civic-tech-pioneer/watane.git "$RUNNER_TEMP/watane-source"
+          git init "$RUNNER_TEMP/watane-source"
+          git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin c480f1188516d0c5f7191084a07885f8f65c5d22
+          git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
           cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
           echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
       - name: Run mock contract
         run: |
+          # Put the source-built dev first; the release archive has an older embedded WIT.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
           cd mock
           watane-dev test --json
@@ -42,6 +47,7 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: Consumers keep their host WIT after adding the mock
         run: |
+          # Keep the source-built dev ahead of the release archive here too.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
           # #241, #242: attitudes and rating carry this host.wit; `watane-dev add` of the mock
           # must neither fail nor rewrite it. Same steps as rating's CI connects the mock.
@@ -58,6 +64,7 @@ jobs:
           done
       - name: Run shared C5 suite on served host
         run: |
+          # The kernel and mock legs both need the source-built dev's host WIT.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
           cd console
           npm ci
