@@ -1208,3 +1208,15 @@ Sketched 2026-12-04 16:55 UTC by Deputy Rock. Builder Claude (rule 3: S364 Codex
 - Touches: factory/PARTIAL-PINS.md only. No behaviour change, no interface change, no deputy compare.
 
 Done 2026-12-04 (PR #265, f79b2a8c): PARTIAL-PINS.md says exactly which AGT-F ids have no behaviour here and why spec-trace counts them. Fixes #262. Builder Claude, reviewer Codex; 1 round (0/0). The 8 ids with behaviour in watane are held by #267. ~4 h in flight.
+
+### S421 agentic-harness: guard: main green again (consumer host WIT, #274)
+Sketched 2026-12-07 ~06:15 UTC by Deputy Rock. Upkeep lane, guard; under the size rule because it guards `main` (red since 316ccca4, 2026-12-06 16:26 UTC, workflow `mock sessions`, job `contract`, step "Consumers keep their host WIT after adding the mock"). Its fix sat in A2 (#273), which is held on the human, so #274's own fallback applies: take the WIT part out of A2. Builder Codex, reviewer Claude. **Waits on rating S422** (Deputy Rock, 06:25Z): the red step compares the mock's host.wit with both attitudes' and rating's copies, and those differ today (attitudes on watane v0.1.5-rc.1's WIT with `followed-read`, rating still on 0.1.4's), so no mock copy can pass until rating syncs; hand S421 out once rating S422 merges (or its branch holds the synced WIT).
+1. The mock's `mock/wit/deps/watane-host/host.wit` and every other vendored copy in this repository equal the host WIT that attitudes and rating both carry once rating S422 merges (watane v0.1.5-rc.1's; the deputy ruling on A2 r1: host.wit = the consumers' copy), and `watane-dev add` of the mock rewrites neither consumer's copy: the `mock sessions` workflow is green on `main` again. Guard.
+2. `factory/check-host-wit.sh` and `mock-ci.yml` check that same thing, as A2's commit 51d473c does for its WIT part (take only the WIT part of that commit; leave its release-identity and C5 changes in A2).
+- Touches: `mock/wit/deps/watane-host/host.wit` and the other vendored `host.wit` copies, `factory/check-host-wit.sh`, `.github/workflows/mock-ci.yml`. A2 (#273, held) touches the same files with the same content: once this merges A2 merges `main` and drops its now-equal WIT change. No interface changes beyond matching the consumers' copy.
+- Constraints: `Fixes #274`. No change to the kernel, provider or console behaviour.
+
+
+## Sketched
+
+Digest: agentic-harness main is green again: the mock, kernel, provider and checked provider carry watane v0.1.5-rc.1's host WIT, byte-equal to attitudes' and rating's, and a guard rejects a copy that differs; installed-agent CI builds rc.1 too. Builder Codex (GPT-6 Sol), reviewer Claude: r1 1/3 (F1.ci installed-agent still on v0.1.4), r2 0/1 approve (validator PASS, adversary HELD, user-sim ACCEPTED). Polish to #277. Merged --rebase b1a2b29 2026-12-07 ~11:05 UTC, about 1.3 h in flight. Fixes #274.
