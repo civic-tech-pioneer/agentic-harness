@@ -99,23 +99,30 @@ push_site() {
 }
 
 # Validate the app's own signed release/link before anything goes public.
-# A version already signed on this home is a resumable first half of a run.
+# A version already signed on this home is a resumable first half of a run:
+# watane-dev then returns only the error publish.version_exists, no result, so
+# the release and link come from what this run asked for.
 publish() {
-  local slug=$1 result expected_link code
+  local slug=$1 result expected_link code release link version
   expected_link="$channel#$slug"
+  version=$(sed -n "s/^package mods:$slug@\([0-9][0-9.]*\);/\1/p" "$stage/$slug/wit/world.wit")
+  [[ -n $version ]] || { echo "Missing $slug WIT package version." >&2; return 1; }
   echo "Approve the $slug release in the publisher app (unless already signed)." >&2
   if result=$(watane-dev publish --json --no-source --home "$publisher_home" --dir "$stage/$slug"); then
-    :
+    if ! node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8")); const r=x.result; process.exit(r?.link===process.argv[1] && r?.release?.startsWith(process.argv[2]+"/"+process.argv[3]+"@") ? 0 : 1)' "$expected_link" "$publisher" "$slug" <<<"$result"; then
+      echo "Signed release does not match this home's channel: $expected_link" >&2
+      return 1
+    fi
+    read -r release link < <(node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8")).result; console.log(`${r.release} ${r.link}`)' <<<"$result")
   else
-    code=$(node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(x.errors?.[0]?.code ?? "")' <<<"$result")
+    code=$(node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(x.errors?.[0]?.code ?? "")' <<<"$result" || true)
     if [[ $code != publish.version_exists ]]; then printf '%s\n' "$result" >&2; return 1; fi
-  fi
-  if ! node -e 'const x=JSON.parse(require("fs").readFileSync(0,"utf8")); const r=x.result; process.exit(r?.link===process.argv[1] && r?.release?.startsWith(process.argv[2]+"/"+process.argv[3]+"@") ? 0 : 1)' "$expected_link" "$publisher" "$slug" <<<"$result"; then
-    echo "Signed release does not match this home's channel: $expected_link" >&2
-    return 1
+    echo "$slug@$version is already released on this home; continuing." >&2
+    release="$publisher/$slug@$version"
+    link=$expected_link
   fi
   push_site
-  node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8")).result; console.log(`${process.argv[1]} ${r.release} ${r.link}`)' "$slug" <<<"$result"
+  echo "$slug $release $link"
 }
 
 if [[ $release_mode != loopback ]]; then
