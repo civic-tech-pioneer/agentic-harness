@@ -86,7 +86,8 @@ channel=${TEST_CHANNEL:?}
 link="$channel#$slug"
 release="$TEST_KEY/$slug@$version"
 if [[ -f $TEST_CASE_DIR/$slug-$version ]]; then
-  printf '{"result":{"release":"%s","link":"%s"},"errors":[{"code":"publish.version_exists"}]}\n' "$release" "$link"
+  # watane-dev's real reply (dev/src/api.rs ac2_publish_version_race, cli.rs): no result.
+  printf '{"schema":1,"command":"publish","ok":false,"dir":"%s","result":null,"errors":[{"code":"publish.version_exists","message":"release %s already exists at seq 7","file":"wit/world.wit","line":null,"column":null,"fix":"This version is already published. To publish changes, raise the version in wit/world.wit, then run: watane-dev cmd --json"}],"warnings":[],"next":null}\n' "$dir" "$release"
   exit 1
 fi
 if [[ $slug == agent && ${FAIL_AGENT_ONCE:-} == yes && ! -f $TEST_CASE_DIR/agent-failed ]]; then
@@ -111,6 +112,9 @@ export FAIL_AGENT_ONCE=yes
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"; then exit 1; fi
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
 test "$(wc -l < "$case_dir/out")" -eq 2
+grep -Fqx "claude-code $key/claude-code@0.1.0 $loop#claude-code" "$case_dir/out"
+grep -Fqx "agent $key/agent@0.1.0 $loop#agent" "$case_dir/out"
+test -f "$case_dir/agent-0.1.0"
 unset FAIL_AGENT_ONCE
 # A later release needs the package, import, and vendored provider version aligned.
 sed -i 's/@0.1.0/@0.1.1/g' "$case_dir/repo/provider/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/deps/claude-code/world.wit"
@@ -137,8 +141,11 @@ export FAIL_PUSH=yes
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out" 2>/dev/null; then exit 1; fi
 unset FAIL_PUSH
+: > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"
 test "$(wc -l < "$case_dir/out")" -eq 2
+grep -Fqx "agent $key/agent@0.1.1 $public#agent" "$case_dir/out"
+grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
 # A wrong link never pushes.
 rm -f "$case_dir"/claude-code-0.1.1
 export WRONG_LINK=yes
