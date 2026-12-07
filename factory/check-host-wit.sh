@@ -2,10 +2,10 @@
 # S287 (#241, #242): each host WIT this project's mods carry must be the bytes the consumers carry,
 # or a consumer's `watane-dev add` of the mock fails ("provider dependency differs"), and
 # watane-dev rewrites a copy in place (the C5 suite's `add` of provider/ did) and dirties the checkout.
-# The reference: watane v0.1.2 and later host/wit/host.wit, the copy attitudes and rating carry on
+# The reference: watane v0.1.5-rc.1 host/wit/host.wit, the copy attitudes and rating carry on
 # main. When watane changes it, copy theirs to every file below byte for byte and update the hash;
 # mock-ci compares the mock's copy with their main copies too.
-want=129b227319dec563e79c4bb603166c8d874e3be04808e482ad99ead09e48b2c3
+want=79095112f9a9b10c7b904d10935dac654146fd66e71f893be0e852aae8346108
 root=$(cd "$(dirname "$0")/.." && pwd)
 bad=0
 for mod in mock kernel/wasm provider provider-checked; do
