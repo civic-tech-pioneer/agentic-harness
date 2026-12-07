@@ -3964,6 +3964,15 @@ budgets of stages D and B measure them (cases 54 and 55).
 before the kernel and pins the provider's kernel caller identity to the
 publisher key from the channel link. The kernel package includes both the
 console at `ui/index.html` and the profile manager at `ui/manager/index.html`.
+Run `factory/release.sh <publisher-home> <publisher-channel-link> --repo
+<owner/name> --site <https-site-url/>` to publish the signed channel site to
+the named GitHub repository. Set the Watane app's site URL to that HTTPS URL
+before copying its channel link; the script rejects a mismatch between the
+link and `--site` before building or signing. For example, use
+`--repo civic-tech-pioneer/watane-apps --site
+https://civic-tech-pioneer.github.io/watane-apps/` for the public Pages channel.
+Without `--repo` and `--site`, the script retains the signed-in GitHub user's
+`watane-channel` repository and its raw.githubusercontent.com site.
 A public HTTPS channel uses
 `watane-dev publish --no-source`; the Watane app signs each release locally,
 then the script compares its full link and publisher key with the requested

@@ -15,6 +15,8 @@ export PATH="$case_dir/bin:$PATH"
 export TEST_LOG="$case_dir/log"
 key=$(printf 'a%.0s' {1..52})
 public="watane:$key@https://raw.githubusercontent.com/tester/watane-channel/main/"
+pages_site=https://civic-tech-pioneer.github.io/watane-apps/
+pages="watane:$key@$pages_site"
 loop="watane:$key@http://127.0.0.1:12345/"
 cat > "$case_dir/bin/cargo" <<'SH'
 #!/usr/bin/env bash
@@ -46,7 +48,7 @@ cat > "$case_dir/bin/git" <<'SH'
 #!/usr/bin/env bash
 set -eu
 printf 'git %s\n' "$*" >> "$TEST_LOG"
-if [[ $* == *'remote get-url origin'* ]]; then echo https://github.com/tester/watane-channel.git; exit; fi
+if [[ $* == *'remote get-url origin'* ]]; then echo "https://github.com/${TEST_REPO:-tester/watane-channel}.git"; exit; fi
 if [[ $* == *'push -q'* && ${FAIL_PUSH:-} == yes ]]; then exit 1; fi
 if [[ $* == *'ls-remote'* || $* == *'diff --cached --quiet'* ]]; then exit 1; fi
 if [[ $* == *'init -q -b main'* ]]; then
@@ -153,6 +155,21 @@ export WRONG_LINK=yes
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"; then exit 1; fi
 ! grep -q 'git .*push' "$TEST_LOG"
 unset WRONG_LINK
+# ac1: a named repository and Pages site publish to the named destination.
+export TEST_CHANNEL="$pages" TEST_REPO=civic-tech-pioneer/watane-apps
+rm -rf "$case_dir/home/dist/site/.git"
+: > "$TEST_LOG"
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out"
+grep -q 'gh repo view civic-tech-pioneer/watane-apps' "$TEST_LOG"
+grep -q 'remote add origin https://github.com/civic-tech-pioneer/watane-apps.git' "$TEST_LOG"
+grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
+# ac2: a mismatch is named and refused before any signing or build.
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://other.example/ > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq "$pages_site" "$case_dir/err"
+grep -Fq 'https://other.example/' "$case_dir/err"
+test ! -s "$TEST_LOG"
+unset TEST_REPO
 # Bad arguments fail before a build or signature.
 for args in 'bad' "watane:$key@http://example.test/"; do
   : > "$TEST_LOG"
