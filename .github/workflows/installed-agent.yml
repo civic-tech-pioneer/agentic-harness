@@ -40,12 +40,6 @@ jobs:
           cargo build --locked -p watane-app -p watane-dev -p watane-host --features watane-app/driver --bins
           echo "WATANE_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
-      - name: Test the installed releases
-        env:
-          RUSTUP_TOOLCHAIN: 1.100.0
-        run: |
-          rustup target add wasm32-wasip2
-          xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
       - name: Prepare Stage C browser and console
         run: |
           npm ci --prefix console
@@ -56,6 +50,12 @@ jobs:
           playwright install --with-deps chromium
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
           sh work/watane/dev/scripts/vendor.sh "$HOME/.cache/watane-dev/vendor"
+      - name: Test the installed releases
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          rustup target add wasm32-wasip2
+          xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
       - name: Test Stage C host consent journey
         env:
           WATANE_SRC: ${{ github.workspace }}/work/watane

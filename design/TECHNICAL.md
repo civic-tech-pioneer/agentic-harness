@@ -103,9 +103,10 @@ the provider rows of 14, in this repository's one boundary list
 those rows beside it. The kernel links it as a local provider (`kernel/wasm/deps.json`,
 `kernel/wasm/wit/deps/claude-code/`, written by `watane-dev add`).
 
-`factory/publish-test-mods.sh <publisher-home> <publisher-channel-link>`
+`factory/release.sh <publisher-home> <publisher-channel-link> --loopback`
+(wrapped by `factory/publish-test-mods.sh` in the installed journey)
 assembles the two mod folders in a temporary directory. It builds the WASM
-components and builds the console under the agent mod's `ui/`. It publishes
+components, console and profile manager under the agent mod's `ui/`. It publishes
 the prebuilt provider first, then uses `watane-dev add --release` to bind the
 staged agent to that release. It checks and publishes the agent and prints
 its install link. Both releases use the same test publisher. The publisher
@@ -3045,7 +3046,7 @@ stage E).
 | No mod sees a credential | tokens and the judge's key in the app; MCP tokens on fd 3; handle names, not handles (5, 6) | watane `app/` account files, `host/src/agent/https_stream.rs`, `host/src/agent/tools.rs`; `mod.toml` |
 | A plan token goes only to OpenAI's agent endpoints | account binding, forbidden headers, no redirects (5) | watane `host/src/agent/https_stream.rs` |
 | A judge key goes only to its judge | the account binding of `judge` (identity, value, origin parse and lifetime as 5): the provider it was entered for, `POST`, the account's origin in the provider's `[http]`, no redirects (5); the same binding means the session's excerpt (the tool call, its input and the 4 KiB transcript excerpt of 10) leaves the machine only to the participant's own judge | watane `host/src/agent/https_stream.rs`, `app/` judge account; `provider-checked/mod.toml`, `provider-checked/logic/src/judge.rs`, `provider-checked/logic/src/lib.rs` |
-| A mod in the middle gains no authority | host consent (8); the providers' `sessions` compare one pinned kernel identity (2.2, 10) | watane `host/` consent, `app/` consent storage; `mod.toml`; the providers' `mod.toml` and `src/lib.rs` (the unchecked one: `provider/mod.toml`, `provider/wit/world.wit`, `provider/logic/src/lib.rs`, `provider/BOUNDARIES.md`); the checked one: `provider-checked/mod.toml`, `provider-checked/wit/world.wit`, `provider-checked/logic/src/lib.rs`, `provider-checked/BOUNDARIES.md`; `factory/publish-test-mods.sh` pins the release identity |
+| A mod in the middle gains no authority | host consent (8); the providers' `sessions` compare one pinned kernel identity (2.2, 10) | watane `host/` consent, `app/` consent storage; `mod.toml`; the providers' `mod.toml` and `src/lib.rs` (the unchecked one: `provider/mod.toml`, `provider/wit/world.wit`, `provider/logic/src/lib.rs`, `provider/BOUNDARIES.md`); the checked one: `provider-checked/mod.toml`, `provider-checked/wit/world.wit`, `provider-checked/logic/src/lib.rs`, `provider-checked/BOUNDARIES.md`; `factory/release.sh` pins the release identity |
 | A session is private | one consumer; owner checks by identity (3, 9.3) | watane `host/src/agent/streams.rs`; `kernel/src/lib.rs`, `kernel/wasm/src/lib.rs` and `kernel/wasm/src/component.rs` (the exports and owner checks by `caller.identity()`, the provider calls of 2.1), `kernel/src/sessions.rs` (also the 9.1 stream routing, `stream/`, `adapter/` and `live/`, and the session timer of 9.3; a slice that puts either in another file names that file here), `kernel/src/withdraw.rs` (the withdrawal timer and session cancellation), `kernel/src/call.rs` (when a call's session timers and buffered state commit, 2.1), `kernel/wasm/wit/deps/watane-host/host.wit` (resolved firing origin, 2.1), `kernel/src/openai/run.rs` and `kernel/src/openai/tools.rs` (the `request` and `job` streams, routed by `stream/<id>`, S40), `kernel/src/transcript.rs`, `kernel/wasm/wit/world.wit` (later `wit/world.wit`); the test-only S239 mock: `mock/logic/src/lib.rs`, `mock/wit/world.wit` |
 | A child cannot widen its owner's authority | root access and named profile before load, effective-profile narrowing and depth/live checks at dispatch (9.7); owner, origin and consent checks still apply | `kernel/src/delegation.rs`, `kernel/src/openai/task.rs` (dispatch, the child's start and its one resolution), `kernel/src/openai/skill.rs` (reads from the checked skill snapshot), `kernel/src/openai/run.rs`, `kernel/src/openai/tools.rs`, `kernel/src/named.rs`, `kernel/src/access.rs` (pinned root access), `kernel/src/withdraw.rs` (root cutoff for children), `kernel/src/sessions.rs` (`may_work`: a child's calls checked against its root's access) |
 | A runaway agent stops | counters and delegation limits in the kernel (9.7); the OpenAI loop's slots, retries and pauses (9.5) | `kernel/src/delegation.rs`, `kernel/src/openai/` (`run.rs`, `tools.rs`, `task.rs`), `kernel/src/quota.rs` (the slot limits) |
@@ -3071,9 +3072,9 @@ description of the earlier boot, so a toolset that changed a tool's `idempotent`
 across the restart has the kept call run again as first described (S180 r1); a
 full kernel-facing stream at a launch deadline or an early Claude ending can
 lose the reason text, though denial or cancellation is immediate; a
-hand-published provider release that bypasses `publish-test-mods.sh` may
+hand-published provider release that bypasses `release.sh` may
 trust the dev default `local/agent` (a local mod with slug `agent`), and that
-script checks the channel publisher only after signing; a late
+script checks the channel publisher after signing but before a public site push; a late
 `consent-pending` is misleading if a wrapped line is forged and the host
 check disagrees; a legacy `stream/<id>` key without `launching` may reopen
 its folder-consent wait on a late `Consent(Some)` after initialization (page
@@ -3958,6 +3959,36 @@ page and Stop from the parent's stop action through the last child stop.
 The should-dos P07 and P08 (`research_notes/performance-review-2026-11-20.md`)
 are now rules: the active history (9.5) and the 64 KiB chunk (9.1). The bytes
 budgets of stages D and B measure them (cases 54 and 55).
+
+**A2 release procedure (17).** `factory/release.sh` packages the provider
+before the kernel and pins the provider's kernel caller identity to the
+publisher key from the channel link. The kernel package includes both the
+console at `ui/index.html` and the profile manager at `ui/manager/index.html`.
+A public HTTPS channel uses
+`watane-dev publish --no-source`; the Watane app signs each release locally,
+then the script compares its full link and publisher key with the requested
+channel before pushing the site to GitHub. `--loopback` uses the same package
+build and signing path with a disposable identity and a local site for tests.
+WIT package versions identify releases; raise the provider and kernel
+packages, kernel provider import and vendored provider WIT together for the
+next release. Existing clients bound to `mods:agent/sessions@0.1.0` keep using
+that release until they update their WIT dependency. A rerun accepts an
+already signed release on the home and retries the remaining site push and
+agent publish.
+
+**A2 checks of the installed releases (17).** Required CI (`installed-agent`,
+Linux) runs `npm run test:installed`: the release command publishes both mods
+with `--loopback` and a test identity, and a fresh app installs both signed
+releases under one consent (outcomes 1 and 2). Outcome 3, C5's conformance
+run against the installed releases, is the nightly best-effort check
+`factory/c5-installed-mac.sh` (the human, 2026-12-07: "no big deal if it
+fails, best effort is acceptable here"). On a Mac with a real Watane app and
+fake Claude it runs the same journey with `INSTALLED_C5=1`: the C5 client is
+bound to the signed kernel release, installed in the app, allowed a tool-less
+profile through the manager, and runs C5's assertions. It uses no network
+beyond loopback and no real provider, exits 0 on pass and non-zero on fail,
+and prints a one-line result last. The deputy schedules it; no workflow runs
+it, and its failure blocks no merge.
 
 ## 18. The console (C1)
 

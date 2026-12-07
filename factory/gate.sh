@@ -13,6 +13,9 @@ set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+echo "gate: A2 release stand-in"
+factory/regress_A2_release.sh
+
 # The prebuilt logic (watane dev 7.1): the kernel's component, built before check-mod.sh needs it.
 if [ -f kernel/wasm/Cargo.toml ]; then
   echo "gate: kernel/wasm build (logic.wasm)"
