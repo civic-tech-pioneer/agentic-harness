@@ -18,9 +18,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The release archive supplies watane and other binaries for C5. Build
-      # watane-dev from the tagged source below so its embedded host WIT is
-      # byte-for-byte the 79095112 copy shared with attitudes.
+      # The release archive supplies watane for C5. Build watane-dev from the
+      # pinned source below because the archive's dev binary embeds older WIT.
       - name: Install Watane binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,45 +27,44 @@ jobs:
           gh release download v0.1.5-rc.1 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
-      - name: Build Watane dev and fake Claude from the tagged source
+      - name: Build Watane dev and fake Claude from pinned source
         run: |
-          git clone --depth 1 --branch v0.1.5-rc.1 https://github.com/civic-tech-pioneer/watane.git "$RUNNER_TEMP/watane-source"
+          git init "$RUNNER_TEMP/watane-source"
+          git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin c480f1188516d0c5f7191084a07885f8f65c5d22
+          git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
           cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
           echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
       - name: Run mock contract
         run: |
+          # Put the source-built dev first; the release archive has an older embedded WIT.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
           cd mock
           watane-dev test --json
           git status --porcelain
           test -z "$(git status --porcelain)"
-      - name: Consumer host WIT contracts
+      - name: Consumers keep their host WIT after adding the mock
         run: |
+          # Keep the source-built dev ahead of the release archive here too.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
-          # Attitudes has the current host WIT. Rating main still carries the
-          # preceding 129b2273 copy; check that exact known state until it updates.
-          git clone --depth 1 https://github.com/civic-tech-pioneer/attitudes.git "$RUNNER_TEMP/attitudes"
-          cmp mock/wit/deps/watane-host/host.wit "$RUNNER_TEMP/attitudes/wit/deps/watane-host/host.wit"
-          git clone --depth 1 https://github.com/civic-tech-pioneer/rating.git "$RUNNER_TEMP/rating"
-          rating_wit="$RUNNER_TEMP/rating/wit/deps/watane-host/host.wit"
-          rating_hash=$(shasum -a 256 "$rating_wit" | cut -d' ' -f1)
-          case "$rating_hash" in
-            79095112f9a9b10c7b904d10935dac654146fd66e71f893be0e852aae8346108)
-              cmp mock/wit/deps/watane-host/host.wit "$rating_wit" ;;
-            129b227319dec563e79c4bb603166c8d874e3be04808e482ad99ead09e48b2c3)
-              echo 'rating main still uses the preceding host WIT' ;;
-            *) echo "unexpected rating host WIT $rating_hash" >&2; exit 1 ;;
-          esac
-          cd "$RUNNER_TEMP/attitudes"
-          cp "$GITHUB_WORKSPACE/mock/wit/world.wit" wit/deps/agent/world.wit
-          watane-dev add "$GITHUB_WORKSPACE/mock" --json
-          git status --porcelain -- wit/deps/watane-host
-          git diff --exit-code -- wit/deps/watane-host
-          test -z "$(git status --porcelain -- wit/deps/watane-host)"
+          # #241, #242: attitudes and rating carry this host.wit; `watane-dev add` of the mock
+          # must neither fail nor rewrite it. Same steps as rating's CI connects the mock.
+          for repo in attitudes rating; do
+            git clone --depth 1 "https://github.com/civic-tech-pioneer/$repo.git" "$RUNNER_TEMP/$repo"
+            cmp mock/wit/deps/watane-host/host.wit "$RUNNER_TEMP/$repo/wit/deps/watane-host/host.wit"
+            (
+              cd "$RUNNER_TEMP/$repo"
+              cp "$GITHUB_WORKSPACE/mock/wit/world.wit" wit/deps/agent/world.wit
+              watane-dev add "$GITHUB_WORKSPACE/mock" --json
+              git diff --exit-code -- wit/deps/watane-host
+              test -z "$(git status --porcelain -- wit/deps/watane-host)"
+            )
+          done
       - name: Run shared C5 suite on served host
         run: |
+          # The kernel and mock legs both need the source-built dev's host WIT.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
           cd console
           npm ci

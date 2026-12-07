@@ -24,7 +24,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          # v0.1.5-rc.1 supports installing the published channel in the app.
+          # v0.1.5-rc.1 carries the same host WIT as our four copies and the consumers;
+          # older releases make `watane-dev add` find the provider's copy differing.
           ref: c480f1188516d0c5f7191084a07885f8f65c5d22 # Watane v0.1.5-rc.1
           path: work/watane
           persist-credentials: false

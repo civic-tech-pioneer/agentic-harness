@@ -3,7 +3,7 @@
 # Runs, in order: when kernel/wasm exists, its build to kernel/wasm/logic.wasm (cargo build --release --target wasm32-wasip2);
 # .claude/factory/check-mod.sh (Markdown links; watane-dev when wit/world.wit exists);
 # kernel/ `cargo fmt --check`, `cargo test`, then `cargo clippy --all-targets -- -D warnings` when kernel/Cargo.toml exists;
-# factory/check-host-wit.sh, factory/regress_S287_host_wit_missing_copy.sh, factory/regress_S287_mock_built_once.sh and the mock page test (S287), mock/logic `cargo fmt --check`, `cargo test --lib`, `cargo clippy --all-targets -- -D warnings`,
+# factory/check-host-wit.sh, the S287 missing-copy and S421 differing-copy regressions, factory/regress_S287_mock_built_once.sh and the mock page test (S287), mock/logic `cargo fmt --check`, `cargo test --lib`, `cargo clippy --all-targets -- -D warnings`,
 # component build, and `watane-dev test --json` when available;
 # provider/logic `cargo fmt --check`, `cargo test`, `cargo clippy -- -D warnings` when provider/logic/Cargo.toml exists;
 # provider-checked/logic the same (fmt, test, clippy) when provider-checked/logic/Cargo.toml exists;
@@ -49,6 +49,7 @@ if [ -f mock/logic/Cargo.toml ]; then
   echo "gate: host.wit copies are the consumers' copy"
   factory/check-host-wit.sh
   factory/regress_S287_host_wit_missing_copy.sh
+  factory/regress_S421_host_wit_different_copy.sh
   echo "gate: mock-ci builds the mock once (#237)"
   factory/regress_S287_mock_built_once.sh
   if command -v node >/dev/null 2>&1; then
