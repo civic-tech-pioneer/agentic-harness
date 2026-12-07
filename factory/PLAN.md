@@ -28,15 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S423 agentic-harness: the release script publishes to the channel site the human chose
-Sketched 2026-12-07 ~14:15 UTC by Deputy Paper. Unblocks the human's first real publish (A2 outcome 1 on a public channel), so under the size rule. Builder Codex, reviewer Claude.
-1. `factory/release.sh` publishes to a GitHub repository and site the publisher names, not only `<gh login>/watane-channel` on raw.githubusercontent.com: the human's channel is the repository `civic-tech-pioneer/watane-apps`, served by GitHub Pages at `https://civic-tech-pioneer.github.io/watane-apps/` (the human, 2026-12-07). The channel link's site must equal the named site; a mismatch fails before any signature, naming both.
-2. The current default (no repository named) keeps working as today.
-3. The loopback CI journey and the resume after a partial release (A2 r2 F2.1) still pass; a test covers a Pages-style site with a named repository (no real push in CI).
-4. design/TECHNICAL.md 17 and the script's usage text say how to publish to a named repository and site.
-- Touches: `factory/release.sh`, `factory/regress_A2_release.sh` or a new regress script, `design/TECHNICAL.md` 17. Interfaces: the script's command line only.
-- Constraints: no kernel, provider or console change; CI never pushes to a real repository or calls GitHub's API.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
@@ -60,6 +51,7 @@ Sketched 2026-12-07 ~14:15 UTC by Deputy Paper. Unblocks the human's first real 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- S423 r1 (Paper, 2026-12-07): accepted R1.1 (`--repo` is not checked to serve `--site`; clients pin the key from the link, so no authority gain), R1.2 (a resume across a site change reports the new link for a version signed under the old site; predates S423) and R1.3 (the named repository must already serve the site; the script does not enable Pages). Each gets a line in TECHNICAL 17 via #280. Undo: check repo against site for github.io sites.
 - S421 r2 (Paper, 2026-12-07): accepted two CI-supply-chain risks: mock-ci downloads the v0.1.5-rc.1 release archive by tag with no checksum (as before with v0.1.4), and clones attitudes and rating from main unpinned (deliberate: it tracks the consumers' current copy; read-only token). Neither reaches a session (TECHNICAL 14). r1's tag pin for the Watane source was not accepted: pinned by sha c480f11. Undo: pin the archive by checksum.
 - 2026-12-01 (Deputy Rock, S228): accepted: an Enter deferred while the profiles load can reach `sessions.start` before an asynchronous profile check updates the page. The kernel still refuses; no authority boundary is crossed. To record in design/TECHNICAL.md 18's new-session paragraph.
 - 2026-12-01 (Deputy Rock, S227): accepted as stage C test limits, which weaken no product boundary: the 500 ms no-question wait, the loose cause regex, `sessions.list max: 256`, and that sessions are counted only when the refusal shows.

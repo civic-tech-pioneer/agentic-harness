@@ -1237,3 +1237,14 @@ Touches: `factory/publish-test-mods.sh` (or a new `factory/release.sh` beside it
 Constraints: no OpenAI backend mod, no checked provider, no recurring release workflow (ledger). Outcome 1's real publish is the human's step: the build team proves the command against a loopback channel and a test identity; the deputy then asks the human to run it once on their Mac (Waiting on the human). Outcome 2 and 3 on the real channel follow that run.
 
 Digest: a publisher can sign and publish `claude-code` then `mods:agent` on their own channel with `factory/release.sh`, resume a half-finished run, and a fresh app installs both signed releases. CI proves it on loopback; C5 against the installed release is `factory/c5-installed-mac.sh`, run nightly on the human's Mac, best effort. Builder Codex (build, r1 answers, ci 1 and 2), Claude (ci 3, ci 4, r2 answers); reviewers Claude r1 6/6, Codex r2 1/1 (stalled; narrow ruling), r3 0/0 approve. Merged --squash d9641f1 2026-12-07 ~14:10 UTC (branch had a merge of main). The real publish to the human's channel follows S423.
+
+### S423 agentic-harness: the release script publishes to the channel site the human chose
+Sketched 2026-12-07 ~14:15 UTC by Deputy Paper. Unblocks the human's first real publish (A2 outcome 1 on a public channel), so under the size rule. Builder Codex, reviewer Claude.
+1. `factory/release.sh` publishes to a GitHub repository and site the publisher names, not only `<gh login>/watane-channel` on raw.githubusercontent.com: the human's channel is the repository `civic-tech-pioneer/watane-apps`, served by GitHub Pages at `https://civic-tech-pioneer.github.io/watane-apps/` (the human, 2026-12-07). The channel link's site must equal the named site; a mismatch fails before any signature, naming both.
+2. The current default (no repository named) keeps working as today.
+3. The loopback CI journey and the resume after a partial release (A2 r2 F2.1) still pass; a test covers a Pages-style site with a named repository (no real push in CI).
+4. design/TECHNICAL.md 17 and the script's usage text say how to publish to a named repository and site.
+- Touches: `factory/release.sh`, `factory/regress_A2_release.sh` or a new regress script, `design/TECHNICAL.md` 17. Interfaces: the script's command line only.
+- Constraints: no kernel, provider or console change; CI never pushes to a real repository or calls GitHub's API.
+
+Digest: `factory/release.sh` takes `--repo <owner/name> --site <https url/>` and publishes there; a channel-link site mismatch fails before any signature; the default and loopback still work; a Pages-style named-repo test runs in CI with no real push. Builder Codex, reviewer Claude r1 0/6 approve (polish and the three accepted risks in #280). Merged --rebase 17618d0 2026-12-07 ~15:15 UTC.
