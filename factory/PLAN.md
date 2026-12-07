@@ -28,6 +28,13 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S421 agentic-harness: guard: main green again (consumer host WIT, #274)
+Sketched 2026-12-07 ~06:15 UTC by Deputy Rock. Upkeep lane, guard; under the size rule because it guards `main` (red since 316ccca4, 2026-12-06 16:26 UTC, workflow `mock sessions`, job `contract`, step "Consumers keep their host WIT after adding the mock"). Its fix sat in A2 (#273), which is held on the human, so #274's own fallback applies: take the WIT part out of A2. Builder Codex, reviewer Claude.
+1. The mock's `mock/wit/deps/watane-host/host.wit` and every other vendored copy in this repository equal the host WIT that attitudes and rating carry on their `main` today (the deputy ruling on A2 r1: host.wit = the consumers' copy, attitudes 79095112), and `watane-dev add` of the mock rewrites neither consumer's copy: the `mock sessions` workflow is green on `main` again. Guard.
+2. `factory/check-host-wit.sh` and `mock-ci.yml` check that same thing, as A2's commit 51d473c does for its WIT part (take only the WIT part of that commit; leave its release-identity and C5 changes in A2).
+- Touches: `mock/wit/deps/watane-host/host.wit` and the other vendored `host.wit` copies, `factory/check-host-wit.sh`, `.github/workflows/mock-ci.yml`. A2 (#273, held) touches the same files with the same content: once this merges A2 merges `main` and drops its now-equal WIT change. No interface changes beyond matching the consumers' copy.
+- Constraints: `Fixes #274`. No change to the kernel, provider or console behaviour.
+
 
 ## Sketched
 
