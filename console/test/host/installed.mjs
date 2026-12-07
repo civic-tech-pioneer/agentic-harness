@@ -225,21 +225,26 @@ try {
   assert(!status.error, JSON.stringify(status.error));
   assert(status.site?.link, JSON.stringify(status));
   const link = await publish(publisher, status.site.link);
-  // Prepare the tool-less C5 caller against the signed kernel dependency. The
-  // app host, not a dev preview, will install and run it below.
-  const c5client = join(work, "c5client");
-  await cp(join(root, "console/test/host/c5client"), c5client, {
-    recursive: true, filter: (path) => !path.split("/").some((part) => ["target", "logic.wasm", "node_modules"].includes(part)),
-  });
-  const dev = (...args) => JSON.parse(execFileSync(resolve(bin, "watane-dev"), [...args, "--json", "--dir", c5client], {
-    env: { ...devEnv, PATH: resolve(bin) + ":" + process.env.PATH }, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 900_000,
-  })).result;
-  const added = dev("add", "--release", link, "--home", publisherHome);
   const key = link.match(/^watane:([^@]+)@/)?.[1];
-  assert.equal(added.publisher, key, "C5 binds to the published kernel key");
-  assert.equal(added.release, `${key}/agent@${added.version}`, "C5 binds to the signed kernel release");
-  const built = dev("test");
-  assert.equal(built.contract.failed, 0, "C5 client contract");
+  // A2 outcome 3 (C5 against the installed releases) runs only when INSTALLED_C5=1, as
+  // factory/c5-installed-mac.sh sets it: a nightly best-effort check on a Mac, not required CI.
+  const runC5 = process.env.INSTALLED_C5 === "1";
+  const c5client = join(work, "c5client");
+  if (runC5) {
+    // Prepare the tool-less C5 caller against the signed kernel dependency. The
+    // app host, not a dev preview, will install and run it below.
+    await cp(join(root, "console/test/host/c5client"), c5client, {
+      recursive: true, filter: (path) => !path.split("/").some((part) => ["target", "logic.wasm", "node_modules"].includes(part)),
+    });
+    const dev = (...args) => JSON.parse(execFileSync(resolve(bin, "watane-dev"), [...args, "--json", "--dir", c5client], {
+      env: { ...devEnv, PATH: resolve(bin) + ":" + process.env.PATH }, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 900_000,
+    })).result;
+    const added = dev("add", "--release", link, "--home", publisherHome);
+    assert.equal(added.publisher, key, "C5 binds to the published kernel key");
+    assert.equal(added.release, `${key}/agent@${added.version}`, "C5 binds to the signed kernel release");
+    const built = dev("test");
+    assert.equal(built.contract.failed, 0, "C5 client contract");
+  }
   await publisher.quit();
 
   alice = startApp(aliceHome);
@@ -342,52 +347,55 @@ try {
   await openConsole(alice);
   await until("restored transcript after app restart", () => includes(alice, "The tool answer arrived."));
   console.log("PASS AC2 launcher, live reply, tool ask, Stop, and transcript after restart");
-  // A2-AC5: C5 runs in the app host with both signed releases installed.
-  await writeFile(join(work, "fake-claude.json"), JSON.stringify({ steps: [
-    { do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
-  ] }));
-  await alice.eval(main, `window.__c5install = null; window.__TAURI_INTERNALS__.invoke('install_paths', {paths:[${JSON.stringify(c5client)}]})
-    .then(ok => { window.__c5install = {ok}; }, err => { window.__c5install = {err:String(err)}; }); null`);
-  await until("C5 client install consent", () => alice.wait(consent));
-  await approve(alice);
-  const c5installed = await until("C5 client installed", () => alice.eval(main, "window.__c5install"));
-  assert.deepEqual(c5installed.ok?.installed, ["c5client"], JSON.stringify(c5installed));
-  await alice.eval(main, "window.__TAURI_INTERNALS__.invoke('mod_open', {local:'c5client'}); null");
-  await until("C5 client page", () => alice.wait("mod-c5client"));
-  const c5page = { async evaluate(_fn, [fn, args]) {
-    await alice.eval("mod-c5client", `window.__c5call = null; window.watane.call(${JSON.stringify(fn)}, ${JSON.stringify(args)})
-      .then(value => { window.__c5call = {value}; }, error => { window.__c5call = {error:String(error)}; }); null`);
-    const result = await until(`C5 ${fn}`, () => alice.eval("mod-c5client", "window.__c5call"));
-    assert(!result.error, `${fn}: ${JSON.stringify(result)}`);
-    return result.value;
-  } };
-  await until("C5 client bridge", () => alice.eval("mod-c5client", "!!window.watane"));
-  await c5page.evaluate(null, ["api.profiles", {}]); // register this local caller
-  await alice.eval(main, "window.__TAURI_INTERNALS__.invoke('mod_open', {local:'agent'}); null");
-  await until("kernel manager page", () => alice.wait(consolePage));
-  await alice.eval(consolePage, "location.assign(new URL('manager/index.html', location.href)); null");
-  // Wait for the manager's own Open button: until the navigation lands, the console page (which has buttons and
-  // window.watane too) still answers, and a click looked up there finds no Open and does nothing.
-  const managerOpen = "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Open')";
-  await until("manager page loaded", () => alice.eval(consolePage,
-    `location.pathname.endsWith('/manager/index.html') && !!window.watane && !!${managerOpen}`));
-  await alice.eval(consolePage, `${managerOpen}.click(); null`);
-  await until("manager pairing consent", () => alice.wait(consent));
-  await approve(alice);
-  await until("manager lease", () => alice.eval(consolePage, "!!document.querySelector('.wm-code')?.textContent?.trim()"));
-  const manage = async (fn, args, label) => {
-    await alice.eval(consolePage, `window.__c5manage = null; window.watane.call(${JSON.stringify(fn)}, ${JSON.stringify(args)})
-      .then(ok => { window.__c5manage = {ok}; }, err => { window.__c5manage = {err:String(err)}; }); null`);
-    await until(`${label} consent`, () => alice.wait(consent));
+  if (runC5) {
+    // A2-AC5: C5 runs in the app host with both signed releases installed.
+    await writeFile(join(work, "fake-claude.json"), JSON.stringify({ steps: [
+      { do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
+    ] }));
+    await alice.eval(main, `window.__c5install = null; window.__TAURI_INTERNALS__.invoke('install_paths', {paths:[${JSON.stringify(c5client)}]})
+      .then(ok => { window.__c5install = {ok}; }, err => { window.__c5install = {err:String(err)}; }); null`);
+    await until("C5 client install consent", () => alice.wait(consent));
     await approve(alice);
-    const result = await until(label, () => alice.eval(consolePage, "window.__c5manage"));
-    assert(!result.err, `${label}: ${JSON.stringify(result)}`);
-    ok(result.ok, label);
-  };
-  await manage("manage.put-profile", { name: "rater", profile: '{"backend":"claude","tools":[]}' }, "store rater");
-  await manage("manage.allow", { client: "local/c5client", profile: "rater" }, "allow C5 client");
-  await until("C5 profile visible", async () => (await c5page.evaluate(null, ["api.profiles", {}])).includes("rater"));
-  await conformance(c5page, "installed releases");
+    const c5installed = await until("C5 client installed", () => alice.eval(main, "window.__c5install"));
+    assert.deepEqual(c5installed.ok?.installed, ["c5client"], JSON.stringify(c5installed));
+    await alice.eval(main, "window.__TAURI_INTERNALS__.invoke('mod_open', {local:'c5client'}); null");
+    await until("C5 client page", () => alice.wait("mod-c5client"));
+    const c5page = { async evaluate(_fn, [fn, args]) {
+      await alice.eval("mod-c5client", `window.__c5call = null; window.watane.call(${JSON.stringify(fn)}, ${JSON.stringify(args)})
+        .then(value => { window.__c5call = {value}; }, error => { window.__c5call = {error:String(error)}; }); null`);
+      const result = await until(`C5 ${fn}`, () => alice.eval("mod-c5client", "window.__c5call"));
+      assert(!result.error, `${fn}: ${JSON.stringify(result)}`);
+      return result.value;
+    } };
+    await until("C5 client bridge", () => alice.eval("mod-c5client", "!!window.watane"));
+    await c5page.evaluate(null, ["api.profiles", {}]); // register this local caller
+    await alice.eval(main, "window.__TAURI_INTERNALS__.invoke('mod_open', {local:'agent'}); null");
+    await until("kernel manager page", () => alice.wait(consolePage));
+    await alice.eval(consolePage, "location.assign(new URL('manager/index.html', location.href)); null");
+    // Wait for the manager's own Open button: until the navigation lands, the console page (which has buttons and
+    // window.watane too) still answers, and a click looked up there finds no Open and does nothing.
+    const managerOpen = "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Open')";
+    await until("manager page loaded", () => alice.eval(consolePage,
+      `location.pathname.endsWith('/manager/index.html') && !!window.watane && !!${managerOpen}`));
+    await alice.eval(consolePage, `${managerOpen}.click(); null`);
+    await until("manager pairing consent", () => alice.wait(consent));
+    await approve(alice);
+    await until("manager lease", () => alice.eval(consolePage, "!!document.querySelector('.wm-code')?.textContent?.trim()"));
+    const manage = async (fn, args, label) => {
+      await alice.eval(consolePage, `window.__c5manage = null; window.watane.call(${JSON.stringify(fn)}, ${JSON.stringify(args)})
+        .then(ok => { window.__c5manage = {ok}; }, err => { window.__c5manage = {err:String(err)}; }); null`);
+      await until(`${label} consent`, () => alice.wait(consent));
+      await approve(alice);
+      const result = await until(label, () => alice.eval(consolePage, "window.__c5manage"));
+      assert(!result.err, `${label}: ${JSON.stringify(result)}`);
+      ok(result.ok, label);
+    };
+    await manage("manage.put-profile", { name: "rater", profile: '{"backend":"claude","tools":[]}' }, "store rater");
+    await manage("manage.allow", { client: "local/c5client", profile: "rater" }, "allow C5 client");
+    await until("C5 profile visible", async () => (await c5page.evaluate(null, ["api.profiles", {}])).includes("rater"));
+    await conformance(c5page, "installed releases");
+    console.log("PASS A2-AC5 C5 on the installed releases");
+  }
   await alice.quit();
 } finally {
   publisher?.kill();

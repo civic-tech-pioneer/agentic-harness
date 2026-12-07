@@ -3974,8 +3974,21 @@ packages, kernel provider import and vendored provider WIT together for the
 next release. Existing clients bound to `mods:agent/sessions@0.1.0` keep using
 that release until they update their WIT dependency. A rerun accepts an
 already signed release on the home and retries the remaining site push and
-agent publish. The installed C5 check follows the agent release and uses fake
-Claude.
+agent publish.
+
+**A2 checks of the installed releases (17).** Required CI (`installed-agent`,
+Linux) runs `npm run test:installed`: the release command publishes both mods
+with `--loopback` and a test identity, and a fresh app installs both signed
+releases under one consent (outcomes 1 and 2). Outcome 3, C5's conformance
+run against the installed releases, is the nightly best-effort check
+`factory/c5-installed-mac.sh` (the human, 2026-12-07: "no big deal if it
+fails, best effort is acceptable here"). On a Mac with a real Watane app and
+fake Claude it runs the same journey with `INSTALLED_C5=1`: the C5 client is
+bound to the signed kernel release, installed in the app, allowed a tool-less
+profile through the manager, and runs C5's assertions. It uses no network
+beyond loopback and no real provider, exits 0 on pass and non-zero on fail,
+and prints a one-line result last. The deputy schedules it; no workflow runs
+it, and its failure blocks no merge.
 
 ## 18. The console (C1)
 
