@@ -1,15 +1,35 @@
 #!/usr/bin/env bash
 # A2: build, sign, and publish the provider and kernel on one Watane channel.
 set -euo pipefail
-if [[ $# != 2 && ! ( $# == 3 && $3 == --loopback ) ]]; then
-  echo "Usage: $0 <publisher-home> <publisher-channel-link> [--loopback]" >&2
+if [[ $# -lt 2 ]]; then
+  echo "Usage: $0 <publisher-home> <publisher-channel-link> [--repo <owner/name> --site <https-site-url/>] [--loopback]" >&2
   exit 2
 fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 publisher_home=$(cd "$1" && pwd)
 channel=$2
-if [[ ${3:-} == --loopback ]]; then
+shift 2
+repo= site= release_mode=--public
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --repo) [[ $# -ge 2 && -z $repo ]] || exit 2; repo=$2; shift 2;;
+    --site) [[ $# -ge 2 && -z $site ]] || exit 2; site=$2; shift 2;;
+    --loopback) release_mode=loopback; shift;;
+    *) echo "Unknown release option: $1" >&2; exit 2;;
+  esac
+done
+if [[ $release_mode == loopback && ( -n $repo || -n $site ) ]] || [[ -n $repo && -z $site || -z $repo && -n $site ]]; then
+  echo "--repo and --site must be supplied together for a public release." >&2
+  exit 2
+fi
+if [[ -n $repo && ! $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid GitHub repository: $repo" >&2; exit 2
+fi
+if [[ -n $site && ! $site =~ ^https://[^/@#]+(/[^@#]*)?/$ ]]; then
+  echo "Invalid HTTPS site URL: $site" >&2; exit 2
+fi
+if [[ $release_mode == loopback ]]; then
   pattern='^watane:([ybndrfg8ejkmcpqxot1uwisza345h769]{52})@http://(127\.0\.0\.1|localhost):[0-9]+/$'
 else
   pattern='^watane:([ybndrfg8ejkmcpqxot1uwisza345h769]{52})@https://[^/@#]+(/[^@#]*)?/$'
@@ -20,8 +40,19 @@ if [[ ! $channel =~ $pattern ]]; then
   exit 2
 fi
 publisher=${BASH_REMATCH[1]}
-release_mode=${3:---public}
-[[ $release_mode == --loopback ]] && release_mode=loopback
+if [[ $release_mode != loopback ]]; then
+  if [[ -z $repo ]]; then
+    gh_owner=$(gh api user --jq .login)
+    [[ -n $gh_owner ]] || { echo "Sign in to GitHub with gh auth login before publishing." >&2; exit 2; }
+    repo="$gh_owner/watane-channel"
+    site="https://raw.githubusercontent.com/$repo/main/"
+  fi
+  channel_site=${channel#*@}
+  [[ $channel_site == "$site" ]] || {
+    echo "Channel site $channel_site does not match chosen site $site." >&2
+    exit 2
+  }
+fi
 
 # A later release must update the kernel import and vendored interface before
 # any signature. watane-dev add updates the staged dependency after publication.
@@ -75,7 +106,7 @@ build_component provider/logic claude_code claude-code
 # Push only the checked site. The app signed and wrote it locally before this.
 push_site() {
   [[ $release_mode == loopback ]] && return 0
-  local site="$publisher_home/dist/site" repo="$gh_owner/watane-channel"
+  local site="$publisher_home/dist/site"
   if ! gh repo view "$repo" >/dev/null 2>&1; then gh repo create "$repo" --public >&2; fi
   if [[ ! -d $site/.git ]]; then
     git -C "$site" init -q -b main >&2
@@ -125,15 +156,6 @@ publish() {
   echo "$slug $release $link"
 }
 
-if [[ $release_mode != loopback ]]; then
-  gh_owner=$(gh api user --jq .login)
-  [[ -n $gh_owner ]] || { echo "Sign in to GitHub with gh auth login before publishing." >&2; exit 2; }
-  expected_site="https://raw.githubusercontent.com/$gh_owner/watane-channel/main/"
-  [[ $channel == *@"$expected_site" ]] || {
-    echo "Set the Watane app's site URL to $expected_site and copy its channel link." >&2
-    exit 2
-  }
-fi
 publish claude-code
 watane-dev add --release "$channel#claude-code" --json --home "$publisher_home" --dir "$stage/agent" >&2
 watane-dev check --json --dir "$stage/agent" >&2
