@@ -1220,3 +1220,20 @@ Sketched 2026-12-07 ~06:15 UTC by Deputy Rock. Upkeep lane, guard; under the siz
 ## Sketched
 
 Digest: agentic-harness main is green again: the mock, kernel, provider and checked provider carry watane v0.1.5-rc.1's host WIT, byte-equal to attitudes' and rating's, and a guard rejects a copy that differs; installed-agent CI builds rc.1 too. Builder Codex (GPT-6 Sol), reviewer Claude: r1 1/3 (F1.ci installed-agent still on v0.1.4), r2 0/1 approve (validator PASS, adversary HELD, user-sim ACCEPTED). Polish to #277. Merged --rebase b1a2b29 2026-12-07 ~11:05 UTC, about 1.3 h in flight. Fixes #274.
+
+### A2: the kernel and the Claude provider as released mods (Initiative part: context-editor / A2: done, scope change: outcome 3 runs nightly on the human's Mac, best effort, the human 2026-12-07)
+
+Ledger: watane-mods `initiatives/context-editor.md`, row "CE1 to CE6 | agentic-harness | A2 (narrowed round 2)", verbatim: "the kernel and the Claude provider (`claude-code`) published as released mods on a channel, installable in the watane app (v0.1.4 or later), with C5's conformance run against the installed release; ChatGPT needs no separate mod (the kernel's own loop). A separate OpenAI backend mod, a checked provider and a recurring release process stay off". Story CE1: a person installs `mods:agent` and `claude-code` from a published release in the watane app, then talks to a context (context-editor E1). Builds on: nothing (A1 built). Contract: C5 conformance (`console/test/host/c5_s239.mjs`), which the mock harness (`mock/`) already passes beside the kernel.
+
+Publisher (the human, agentic-harness#271, 2026-12-06: "My own identity"): the release is signed by the human's own watane identity and lands on the human's own channel. The signing key never leaves the human's Mac: no cloud team and no CI job holds it.
+
+Outcomes:
+1. One command on the publisher's Mac, given the publisher's home and its public channel link (an https site, not only loopback), assembles and publishes `claude-code` first, then `mods:agent` built against that provider's channel identity, and prints each released version and the channel link.
+2. A fresh watane app (v0.1.5-rc.1 or later) that follows that channel installs both mods from the release, with the normal whole-plan consent, and opens the console.
+3. C5's conformance run passes against the installed release (not the source tree), with the fake `claude` binary standing in for the real one.
+4. The release is described in the repo (README or design/TECHNICAL 17): version scheme, the channel link once published, and how a later release goes out by the same command.
+
+Touches: `factory/publish-test-mods.sh` (or a new `factory/release.sh` beside it), `kernel/wasm/mod.toml`, `provider/mod.toml`, `console/test/host/` (C5 against an installed release), `design/TECHNICAL.md` 17, README.
+Constraints: no OpenAI backend mod, no checked provider, no recurring release workflow (ledger). Outcome 1's real publish is the human's step: the build team proves the command against a loopback channel and a test identity; the deputy then asks the human to run it once on their Mac (Waiting on the human). Outcome 2 and 3 on the real channel follow that run.
+
+Digest: a publisher can sign and publish `claude-code` then `mods:agent` on their own channel with `factory/release.sh`, resume a half-finished run, and a fresh app installs both signed releases. CI proves it on loopback; C5 against the installed release is `factory/c5-installed-mac.sh`, run nightly on the human's Mac, best effort. Builder Codex (build, r1 answers, ci 1 and 2), Claude (ci 3, ci 4, r2 answers); reviewers Claude r1 6/6, Codex r2 1/1 (stalled; narrow ruling), r3 0/0 approve. Merged --squash d9641f1 2026-12-07 ~14:10 UTC (branch had a merge of main). The real publish to the human's channel follows S423.

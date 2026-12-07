@@ -28,21 +28,14 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### A2: the kernel and the Claude provider as released mods (Initiative part: context-editor / A2)
-
-Ledger: watane-mods `initiatives/context-editor.md`, row "CE1 to CE6 | agentic-harness | A2 (narrowed round 2)", verbatim: "the kernel and the Claude provider (`claude-code`) published as released mods on a channel, installable in the watane app (v0.1.4 or later), with C5's conformance run against the installed release; ChatGPT needs no separate mod (the kernel's own loop). A separate OpenAI backend mod, a checked provider and a recurring release process stay off". Story CE1: a person installs `mods:agent` and `claude-code` from a published release in the watane app, then talks to a context (context-editor E1). Builds on: nothing (A1 built). Contract: C5 conformance (`console/test/host/c5_s239.mjs`), which the mock harness (`mock/`) already passes beside the kernel.
-
-Publisher (the human, agentic-harness#271, 2026-12-06: "My own identity"): the release is signed by the human's own watane identity and lands on the human's own channel. The signing key never leaves the human's Mac: no cloud team and no CI job holds it.
-
-Outcomes:
-1. One command on the publisher's Mac, given the publisher's home and its public channel link (an https site, not only loopback), assembles and publishes `claude-code` first, then `mods:agent` built against that provider's channel identity, and prints each released version and the channel link.
-2. A fresh watane app (v0.1.5-rc.1 or later) that follows that channel installs both mods from the release, with the normal whole-plan consent, and opens the console.
-3. C5's conformance run passes against the installed release (not the source tree), with the fake `claude` binary standing in for the real one.
-4. The release is described in the repo (README or design/TECHNICAL 17): version scheme, the channel link once published, and how a later release goes out by the same command.
-
-Touches: `factory/publish-test-mods.sh` (or a new `factory/release.sh` beside it), `kernel/wasm/mod.toml`, `provider/mod.toml`, `console/test/host/` (C5 against an installed release), `design/TECHNICAL.md` 17, README.
-Constraints: no OpenAI backend mod, no checked provider, no recurring release workflow (ledger). Outcome 1's real publish is the human's step: the build team proves the command against a loopback channel and a test identity; the deputy then asks the human to run it once on their Mac (Waiting on the human). Outcome 2 and 3 on the real channel follow that run.
-
+### S423 agentic-harness: the release script publishes to the channel site the human chose
+Sketched 2026-12-07 ~14:15 UTC by Deputy Paper. Unblocks the human's first real publish (A2 outcome 1 on a public channel), so under the size rule. Builder Codex, reviewer Claude.
+1. `factory/release.sh` publishes to a GitHub repository and site the publisher names, not only `<gh login>/watane-channel` on raw.githubusercontent.com: the human's channel is the repository `civic-tech-pioneer/watane-apps`, served by GitHub Pages at `https://civic-tech-pioneer.github.io/watane-apps/` (the human, 2026-12-07). The channel link's site must equal the named site; a mismatch fails before any signature, naming both.
+2. The current default (no repository named) keeps working as today.
+3. The loopback CI journey and the resume after a partial release (A2 r2 F2.1) still pass; a test covers a Pages-style site with a named repository (no real push in CI).
+4. design/TECHNICAL.md 17 and the script's usage text say how to publish to a named repository and site.
+- Touches: `factory/release.sh`, `factory/regress_A2_release.sh` or a new regress script, `design/TECHNICAL.md` 17. Interfaces: the script's command line only.
+- Constraints: no kernel, provider or console change; CI never pushes to a real repository or calls GitHub's API.
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
