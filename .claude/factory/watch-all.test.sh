@@ -73,7 +73,11 @@ run; check "branch BLOCKED commit: wake" 0 "slice/s2: head bbb3"
 refs slice/s1=aaa4 slice/s2=bbb3 slice/s3=ccc; commit ccc 'start'
 prs "$(pr 1 slice/s1 aaa4 'r2: answers to review' 2 "$PEND")" "$(pr 2 slice/s3 ccc 'start' 0 '[]')"
 run; check "new PR: wake" 0 "slice/s3: PR 2 opened"
-touch "$FX/fail"; run; check "gh error: no wake" 3 "^timer"; rm "$FX/fail"
+touch "$FX/fail"; run; check "gh error once: no wake" 3 "^timer"
+OUT=$(WATCH_ALL_SLEEP=0 sh "$HERE/watch-all.sh" "$ST" 5 o/r 2>&1); RC=$?
+check "gh error three passes in a row: exit 4" 4 "^gh error: 3 passes in a row failed"; rm "$FX/fail"
+OUT=$(sh "$HERE/watch-all.sh" "$ST" 0 rating 2>&1); RC=$?
+check "bare repo name: exit 2" 2 "'rating' is not owner/repo"
 prs "$(pr 2 slice/s3 ccc 'start' 0 '[]')"; refs slice/s2=bbb3 slice/s3=ccc
 echo '{"state":"MERGED"}' >"$FX/o_r.pr1"
 run; check "PR merged: wake" 0 "slice/s1: PR 1 MERGED"
