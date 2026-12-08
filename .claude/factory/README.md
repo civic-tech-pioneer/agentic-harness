@@ -84,7 +84,7 @@ Agents do not feel time pass. These checkpoints stand in for that feeling:
 
 A cloud slice has two teams of two vendors (Claude and Codex), and the slice's pull request is the
 only channel between them. The deputy, on the Mac, dispatches every round and picks who
-builds (the deputy skill, "Who builds, who reviews": Codex two slices in three).
+builds (the deputy skill, "Who builds, who reviews": Codex builds every slice).
 
 | Team | Who | Does | Ends each round with |
 |---|---|---|---|
@@ -100,8 +100,9 @@ deputy: review brief r ──> reviewer posts review r ──┬─ VERDICT: app
 ```
 
 - **Dispatch.** Claude side: a one-off claude.ai routine (`RemoteTrigger`), later rounds of a team
-  into its earlier session where the API allows. Codex side: the deputy's built-in browser
-  pane, signed in to chatgpt.com, in the Codex Cloud environment named by `codex_env`; Codex pushes
+  into its earlier session where the API allows. Codex side: the plugin's `codex-web` agent
+  (Haiku), which drives the deputy's built-in browser pane, signed in to chatgpt.com, in the Codex
+  Cloud environment named by `codex_env`, so the deputy's own context is not re-read on each step; Codex pushes
   and opens or updates the PR itself, as the human's account. The Codex CLI cannot reach that
   environment (openai/codex#50182), and nobody uses computer use for it. The deputy skill holds the
   briefs, the steps and their failure modes.

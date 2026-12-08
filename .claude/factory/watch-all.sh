@@ -11,9 +11,12 @@
 # messages, checks). An empty or missing state file is a baseline: it records everything, prints
 # `baseline: <n> slices` and goes on watching, or exits 0 at once when <max seconds> is 0. With <max
 # seconds> it exits 3 after that long without a wake and prints `timer` (0: one pass). A gh error is
-# no news: it tries again next loop. Call it again with the same state file after each wake.
+# retried next loop; three passes in a row that fail exit 4 with gh's error, so a watcher that can
+# see nothing never looks quiet (2026-12-02: bare repo names hid finished slices for an hour). A repo
+# without its owner exits 2 at once. Call it again with the same state file after each wake.
 STATE=$1 MAX=${2:--1}; [ $# -ge 2 ] && shift 2 || shift
 [ $# -gt 0 ] || set -- civic-tech-pioneer/watane civic-tech-pioneer/agentic-harness
+for R; do case $R in */?*) ;; *) echo "watch-all.sh: '$R' is not owner/repo" >&2; exit 2 ;; esac; done
 T0=$(date +%s) DIR=$(mktemp -d); trap 'rm -rf "$DIR"' EXIT
 touch "$STATE"; [ -s "$STATE" ] || BASE=1
 WAKE='^(DELIVERED|BLOCKED)|r[0-9]+: answers'
@@ -103,18 +106,25 @@ template() {
   return 0
 }
 
+FAILS=0
+failed() {  # a pass that failed: after three in a row, stop and show why
+  FAILS=$((FAILS + 1)); [ "$FAILS" -lt 3 ] && return 0
+  echo "gh error: $FAILS passes in a row failed; last error:"; tail -5 "$DIR/err"; exit 4
+}
 while :; do
-  if scan "$@" 2>/dev/null; then
+  if scan "$@" 2>"$DIR/err"; then
     if [ -n "${BASE:-}" ]; then
       : >"$DIR/lines"; template 2>/dev/null
-      cp "$DIR/cur" "$STATE"; BASE=
+      cp "$DIR/cur" "$STATE"; BASE= FAILS=0
       echo "baseline: $(wc -l <"$STATE" | tr -d ' ') slices"; [ "$MAX" = 0 ] && exit 0
     else
-      if compare 2>/dev/null; then
-        template 2>/dev/null
+      if compare 2>"$DIR/err"; then
+        FAILS=0; template 2>/dev/null
         cp "$DIR/cur" "$STATE"; [ -s "$DIR/lines" ] && { cat "$DIR/lines" "$DIR/details"; exit 0; }
+      else failed
       fi
     fi
+  else failed
   fi
   [ "$MAX" -ge 0 ] && [ $(( $(date +%s) - T0 )) -ge "$MAX" ] && { echo timer; exit 3; }
   sleep "${WATCH_ALL_SLEEP:-120}"
