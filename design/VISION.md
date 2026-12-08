@@ -107,8 +107,6 @@ three reasons:
   subscription token goes anywhere its vendor does not allow.
 - **Never a judge as a boundary.** A checking provider lowers risk. The
   boundaries are the host's checks, the sandbox of `claude` and the consent.
-- **Never waiting inside a call.** Every call returns within its budget. Long
-  work is a stream, a job or a timer.
 - **Never one vendor's protocol as the client's.** Clients see one event
   format for every backend.
 - **Never a console with powers a client lacks.** The console reaches the

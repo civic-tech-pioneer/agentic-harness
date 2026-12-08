@@ -4,6 +4,21 @@ A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newe
 project has not run `spec-adopt` yet, so its config has only the older `spec = [...]` list and no
 `spec-lint`; entries cite sections, not ids.
 
+## 2026-12-08: "Never waiting inside a call" removed (the human)
+
+The human, in watane's sync session, on [agentic-harness#282](https://github.com/civic-tech-pioneer/agentic-harness/issues/282)
+(watane's async redesign, S434, lets a call await another mod's answer; this line forbade it):
+
+> Let's just remove the lines altogether. It's not that big of a deal. Or maybe substitute it for the positive version: We rely on well-established Rust concurrency primitives, or something along those lines
+
+- VISION, Boundaries: the line "Never waiting inside a call. Every call returns within its budget.
+  Long work is a stream, a job or a timer." is removed, not replaced. The positive form, idiomatic
+  component-model and Rust async forms first, is watane's TC-8, which this project already follows;
+  a copy here would drift from it.
+- Not changed now: the TECHNICAL and FUNCTIONAL text that describes calls that return at once
+  (requests, `start`, `allow`); it changes with this project's migration part of the async-first
+  initiative (M2).
+
 ## 2026-12-01: the look is Drift, the house style (the human)
 
 The human chose Drift for watane and every mod on 2026-12-01 and asked for it across the whole
