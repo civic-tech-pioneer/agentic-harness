@@ -740,14 +740,6 @@ fn first_refusals(out: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The root asks for `calls` in one response; returns the next request's body.
-fn refused_for(k: &mut K, calls: &[Value]) -> (String, Value) {
-    let root = start_root(k);
-    reply(k, &root, calls);
-    let b = bodies(k).last().unwrap().clone();
-    (root, b)
-}
-
 fn refused_driven(k: &mut K, calls: &[Value]) -> (String, Value) {
     let root = start_root(k);
     let turn = k.drive_begin("alice", &root).unwrap().turn;
@@ -795,26 +787,35 @@ fn ac5_a_name_outside_delegates_and_a_missing_profile_are_refused_on_profile() {
 #[test]
 fn ac5_a_third_call_at_the_live_cap_is_refused() {
     let mut k = kernel(r#","subagent-limits":{"live":2}"#);
-    let (root, b) = {
-        let root = start_root(&mut k);
-        reply(
-            &mut k,
-            &root,
+    let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(
             &[
                 task("c1", "foreman", "a"),
                 task("c2", "foreman", "b"),
                 task("c3", "foreman", "c"),
             ],
-        );
-        (root.clone(), bodies(&k).last().unwrap().clone())
-    };
+            Some((10, 5)),
+        ),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     assert_eq!(children(&mut k, &root).len(), 2);
-    let _ = b;
     // The refusal is the third call's output, held until the others end.
     let kids = children(&mut k, &root);
-    reply(&mut k, &kids[0], &[text("1")]);
-    reply(&mut k, &kids[1], &[text("2")]);
-    let last = bodies(&k).last().unwrap().clone();
+    complete_driven_child(&mut k, &kids[0], &[text("1")]);
+    complete_driven_child(&mut k, &kids[1], &[text("2")]);
+    let next = k.drive_openai_end("alice", &root, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected root follow-up: {next:?}")
+    };
+    let last = driven_body(&request);
     assert_eq!(
         first_refusals(&output_of(&last, "c3")),
         ["subagent-limits.live"] // AGT-F-37 the cap on live children
@@ -972,18 +973,31 @@ fn ac6_a_child_says_on_the_roots_access_not_its_own() {
 #[test]
 fn ac7_a_call_at_the_request_cap_gets_busy_and_no_child() {
     let mut k = kernel("");
-    k.limits.owner_request = 2;
-    let ids = k.host.next_id;
-    let (root, b) = refused_for(
-        &mut k,
-        &[task("c1", "foreman", "a"), task("c2", "validator", "b")],
-    );
-    let _ = (b, ids);
-    // The root holds one request until its stream ends: one child fits, the second is busy.
+    // The driven root releases its request before dispatching calls. One child fits this cap.
+    k.limits.owner_request = 1;
+    let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(
+            &[task("c1", "foreman", "a"), task("c2", "validator", "b")],
+            Some((10, 5)),
+        ),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     assert_eq!(children(&mut k, &root).len(), 1);
     let kid = children(&mut k, &root)[0].clone();
-    reply(&mut k, &kid, &[text("a")]);
-    let last = bodies(&k).last().unwrap().clone();
+    complete_driven_child(&mut k, &kid, &[text("a")]);
+    let next = k.drive_openai_end("alice", &root, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected root follow-up: {next:?}")
+    };
+    let last = driven_body(&request);
     assert_eq!(output_of(&last, "c2"), json!({"err":{"code":"busy"}}));
     assert_eq!(output_of(&last, "c1")["ok"]["message"], "a");
 }
@@ -994,12 +1008,15 @@ fn ac7_a_waiting_task_holds_no_slot_and_the_association_goes_once() {
     let (root, a, b) = root_with_two(&mut k);
     let sl = Slots::load(&mut k.state);
     assert_eq!(sl.job, 0);
-    assert_eq!(sl.request, 2, "the two children's requests only");
-    reply(&mut k, &a, &[text("A")]);
+    assert_eq!(
+        sl.request, 0,
+        "queued children hold no request slot until driven"
+    );
+    complete_driven_child(&mut k, &a, &[text("A")]);
     assert_eq!(rec(&mut k, &root).children, std::slice::from_ref(&b));
     // A second turn of the finished child resolves nothing more.
     k.say("alice", &a, "s", MORE).unwrap();
-    reply(&mut k, &a, &[text("again")]);
+    complete_driven_child(&mut k, &a, &[text("again")]);
     assert_eq!(rec(&mut k, &root).children, [b]);
     assert_eq!(lp(&mut k, &root)["calls"].as_array().unwrap().len(), 1);
 }
@@ -1071,14 +1088,35 @@ fn ac8_manual_mode_asks_and_the_child_starts_after_the_allow() {
         .unwrap();
     let root = start_root(&mut k);
     let AttachedLive(_) = attach_live(&mut k, &root);
-    reply(&mut k, &root, &[task("c1", "foreman", "x")]);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[task("c1", "foreman", "x")], Some((10, 5))),
+    )
+    .unwrap();
+    assert!(k
+        .tool_calls_ready("alice", &root, turn)
+        .unwrap()
+        .value
+        .is_empty());
     assert!(children(&mut k, &root).is_empty());
     assert!(matches!(rec(&mut k, &root).turn, Turn::Waiting { .. }));
-    assert_eq!(bodies(&k).len(), 1);
+    assert!(bodies(&k).is_empty(), "the ask sends no request");
     k.answer("alice", &root, "a1", "c1", r#"{"allow":true}"#)
         .unwrap();
+    assert!(k
+        .tool_calls_ready("alice", &root, turn)
+        .unwrap()
+        .value
+        .is_empty());
     assert_eq!(children(&mut k, &root).len(), 1);
-    assert_eq!(bodies(&k).len(), 2, "the child's first request");
+    let child = children(&mut k, &root)[0].clone();
+    assert_eq!(k.queued("alice", &child).unwrap().len(), 1);
+    assert!(k.drive_begin("alice", &child).unwrap().request.is_some());
 }
 
 // ---- AC9: a toolset function named like a built-in
