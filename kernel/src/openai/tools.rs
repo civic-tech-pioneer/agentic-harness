@@ -390,6 +390,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 "the tool drive no longer owns this turn".into(),
             ));
         }
+        // The preceding provider event closed its meter. Child records created below
+        // must be charged to this call's fresh meter.
+        self.open_meter();
         let mut intents = Vec::new();
         let work = self.with_loop(
             session,
