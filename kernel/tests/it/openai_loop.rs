@@ -98,6 +98,133 @@ fn completed(i: u64, o: u64, output: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
+#[test]
+fn ac1_driven_request_is_durable_and_single_claim() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert!(intent.request.as_ref().unwrap().contains("api.openai.com"));
+    assert_eq!(lp(&mut k, &id)["state"], "driving");
+    assert_eq!(lp(&mut k, &id)["turn"], 1);
+    assert_eq!(lp(&mut k, &id)["next"], 1);
+    assert_eq!(k.drive_begin("alice", &id).unwrap_err().code(), "busy");
+    assert!(starts(&k).is_empty());
+}
+
+#[test]
+fn ac2_driven_progress_head_and_completed_event_end_once() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_progress("alice", &id, turn, "openai")
+        .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    let next = k
+        .drive_openai_event("alice", &id, turn, &completed(1, 2, &[message("hello")]))
+        .unwrap();
+    assert_eq!(next.value, Some(agent_kernel::openai::OpenAiNext::Done));
+    assert_eq!(
+        k.drive_openai_end("alice", &id, turn, None)
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::Completed,
+            ..
+        }
+    ));
+    assert_eq!(lp(&mut k, &id)["steps"], 1);
+}
+
+#[test]
+fn ac3_driven_retry_and_usage_pause_are_named() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_head("alice", &id, turn, 503, "application/json")
+        .unwrap();
+    let next = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::WaitUntil(at)) = next.value else {
+        panic!("expected backoff")
+    };
+    k.host.now = at;
+    let resumed = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    assert!(matches!(
+        resumed.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    assert!(starts(&k).is_empty());
+}
+
+#[test]
+fn ac3_driven_usage_limit_waits_for_reset_without_a_new_host_start() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_head("alice", &id, turn, 429, "application/json")
+        .unwrap();
+    let body = br#"{"error":{"code":"usage_limit_reached","resets_in_seconds":60}}"#;
+    k.drive_openai_event("alice", &id, turn, body).unwrap();
+    let next = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    assert_eq!(
+        next.value,
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(1_060_000))
+    );
+    assert_eq!(
+        rec(&mut k, &id).turn,
+        Turn::Paused {
+            until: Some(1_060_000)
+        }
+    );
+    assert!(starts(&k).is_empty());
+}
+
+#[test]
+fn ac3_driven_cancel_releases_request_and_rejects_late_response() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    assert_eq!(slots(&mut k).request, 1);
+    k.cancel("alice", &id).unwrap();
+    assert_eq!(slots(&mut k).request, 0);
+    assert_eq!(
+        k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert!(starts(&k).is_empty());
+}
+
+#[test]
+fn ac2_driven_bare_close_fails_once() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    let next = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    assert_eq!(next.value, Some(agent_kernel::openai::OpenAiNext::Done));
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::Failed { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        k.drive_openai_end("alice", &id, turn, None)
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert_eq!(slots(&mut k).request, 0);
+}
+
 fn call(id: &str) -> Value {
     json!({"type":"function_call","id":"fc","call_id":id,"name":"tool","arguments":"{}"})
 }

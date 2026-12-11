@@ -1000,7 +1000,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     }
 
     /// Saves the record with `bytes` taking the change in its session keys so far.
-    fn seal(&mut self, rec: &mut Record) -> Result<(), KernelError> {
+    pub(crate) fn seal(&mut self, rec: &mut Record) -> Result<(), KernelError> {
         let c = self.state.change().session;
         rec.bytes = add_signed(rec.bytes, c - self.sealed);
         rec.save(&mut self.state)?;
@@ -1456,7 +1456,7 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     /// Loads a session record for the caller: unknown, or another owner's, is an error. It does not
     /// step a stale record (`settle` does), so a call can check what it can before the step writes.
-    fn load_owned(&mut self, caller: &str, id: &str) -> Result<Record, KernelError> {
+    pub(crate) fn load_owned(&mut self, caller: &str, id: &str) -> Result<Record, KernelError> {
         let rec = Record::load(&mut self.state, id)
             .ok_or_else(|| KernelError::UnknownSession(id.to_string()))?;
         if rec.owner != caller {
@@ -2499,6 +2499,10 @@ impl<S: State, H: Host> Kernel<S, H> {
         active::check_room(&slots)?;
         if backend == Backend::Claude {
             self.check_provider(&slots, &acct)?;
+        } else if slots.request >= self.limits.request
+            || acct.owner.request_at(slots.boot) >= self.limits.owner_request
+        {
+            return Err(KernelError::Busy("no OpenAI request slot is free".into()));
         }
         let launch = if backend == Backend::Claude {
             Some(self.launch_of(&rec, false)?)
@@ -2506,7 +2510,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             None
         };
         let request = if backend == Backend::Openai {
-            Some(self.openai_drive_request(&rec, &next.input)?)
+            Some(self.openai_drive_request(&rec, Some(&next.input))?)
         } else {
             None
         };
@@ -2515,6 +2519,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         let now = self.host.now();
         rec.drive_turn += 1;
         rec.drive_active = true;
+        if backend == Backend::Openai {
+            self.openai_drive_start(&rec, &next.input, rec.drive_turn)?;
+            slots.request += 1;
+            acct.owner.open_request(slots.boot);
+            slots.save(&mut self.state)?;
+        }
         let mut work = Work::default();
         self.turn_to(
             &mut rec,
@@ -2588,6 +2598,17 @@ impl<S: State, H: Host> Kernel<S, H> {
             &mut work,
         )?;
         rec.drive_active = false;
+        if rec.backend == "openai" {
+            if let Some(mut ls) = self.loop_load(session) {
+                if matches!(ls.phase, crate::openai::run::Phase::Driving { .. }) {
+                    slots.request = slots.request.saturating_sub(1);
+                    acct.owner.close_request(slots.boot);
+                    slots.save(&mut self.state)?;
+                }
+                ls.phase = crate::openai::run::Phase::Idle;
+                self.loop_save(session, &ls)?;
+            }
+        }
         self.sync_active(&mut rec, &mut slots, true)?;
         rec.updated = now;
         self.seal(&mut rec)?;
@@ -4556,12 +4577,17 @@ impl<S: State, H: Host> Kernel<S, H> {
             let due = |what: &str| rec.deadlines.iter().any(|d| d.at <= now && d.what == what);
             let (retry, resume) = (due("retry"), due("resume"));
             if retry || resume {
-                let was = rec.turn.is_active();
-                rec.deadlines
-                    .retain(|d| !(d.at <= now && (d.what == "retry" || d.what == "resume")));
-                // A firing cannot fail (9.3): what the loop could not do stays undone.
-                let _ = self.openai_fire(&mut rec, slots, &mut acct, work, now, (retry, resume));
-                self.sync_active(&mut rec, slots, was)?;
+                // A driven response keeps its due time for the owner drive. Timer firings
+                // must never issue a model request outside that drive.
+                if !rec.drive_active {
+                    let was = rec.turn.is_active();
+                    rec.deadlines
+                        .retain(|d| !(d.at <= now && (d.what == "retry" || d.what == "resume")));
+                    // A firing cannot fail (9.3): what the loop could not do stays undone.
+                    let _ =
+                        self.openai_fire(&mut rec, slots, &mut acct, work, now, (retry, resume));
+                    self.sync_active(&mut rec, slots, was)?;
+                }
             }
         }
         // 9.6: an `ask <id>` that came due denies the ask, reason `expired`. (A denied firing

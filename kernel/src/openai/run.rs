@@ -50,6 +50,11 @@ pub const ERROR_BODY: usize = 64 * 1024;
 pub enum Phase {
     #[default]
     Idle,
+    /// An owner drive owns the account request; no host stream token is durable.
+    Driving {
+        turn: u64,
+        attempt: u32,
+    },
     /// Waiting to send: `wait` is the place in the FIFO (`slots/wait/<n>`), `attempt` the retry
     /// this request is.
     Ready {
@@ -142,8 +147,22 @@ pub struct LoopState {
     /// The toolset consent the first request waits for (live; kept for `attach`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drive_sse: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub drive_error_body: String,
     #[serde(flatten)]
     pub wire: Wire,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenAiNext {
+    Request(String),
+    WaitUntil(u64),
+    AwaitTools,
+    Done,
 }
 
 impl LoopState {
@@ -317,6 +336,384 @@ fn failed(error: impl Into<String>) -> Stop {
 impl<S: State, H: Host> Kernel<S, H> {
     // ---- the loop state
 
+    fn driven_step(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        act: impl FnOnce(&mut Self, &mut Record, &mut LoopState, &mut Cx) -> Result<(), KernelError>,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        self.begin()?;
+        let rec = self.load_owned(owner, session)?;
+        if rec.backend != "openai" || rec.drive_turn != turn || !rec.drive_active {
+            return Err(KernelError::Busy(
+                "the OpenAI drive no longer owns this turn".into(),
+            ));
+        }
+        let ls = self
+            .loop_load(session)
+            .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        if !matches!(ls.phase, Phase::Driving { turn: t, .. } if t == turn) {
+            return Err(KernelError::Busy("the OpenAI request is not active".into()));
+        }
+        let work = self.with_loop(
+            session,
+            |ls| matches!(ls.phase, Phase::Driving { turn: t, .. } if t == turn),
+            act,
+        )?;
+        let rec = self.load_owned(owner, session)?;
+        let ls = self
+            .loop_load(session)
+            .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        let next = match ls.phase {
+            Phase::Retrying { .. } | Phase::Paused => rec
+                .deadlines
+                .iter()
+                .find(|d| d.what == RETRY || d.what == RESUME)
+                .map(|d| OpenAiNext::WaitUntil(d.at))
+                .or(Some(OpenAiNext::Done)),
+            Phase::Tools { .. } | Phase::Waiting => Some(OpenAiNext::AwaitTools),
+            Phase::Idle => Some(OpenAiNext::Done),
+            _ => None,
+        };
+        let pushes = self.flush(work, rec.live.as_deref());
+        Ok(Called {
+            value: next,
+            pushes,
+        })
+    }
+
+    pub fn drive_openai_progress(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        what: &str,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        self.driven_step(owner, session, turn, |_, rec, ls, cx| {
+            ls.consent = Some(what.to_string());
+            cx.work.pushes.extend(running_push(
+                rec,
+                Some(Activity::Consent {
+                    what: what.to_string(),
+                }),
+            ));
+            Ok(())
+        })
+    }
+
+    pub fn drive_openai_head(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        status: u16,
+        content_type: &str,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        self.driven_step(owner, session, turn, |this, rec, ls, cx| {
+            if ls.drive_status.is_some() {
+                return Err(KernelError::Backend("duplicate response head".into()));
+            }
+            ls.drive_status = Some(status);
+            ls.drive_sse = content_type
+                .split(';')
+                .next()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream"));
+            if ls.consent.take().is_some() {
+                cx.work.pushes.extend(running_push(rec, None));
+            }
+            if (200..300).contains(&status) && !ls.drive_sse {
+                this.drive_release(cx, rec);
+                this.apply_failure(
+                    rec,
+                    ls,
+                    cx,
+                    Failure::Fatal("the response is not an event stream".into()),
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn drive_openai_event(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        json_bytes: &[u8],
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        self.driven_step(owner, session, turn, |this, rec, ls, cx| {
+            let status = ls
+                .drive_status
+                .ok_or_else(|| KernelError::Backend("the response head is missing".into()))?;
+            if !(200..300).contains(&status) {
+                let room = ERROR_BODY.saturating_sub(ls.drive_error_body.len());
+                ls.drive_error_body.push_str(&String::from_utf8_lossy(
+                    &json_bytes[..json_bytes.len().min(room)],
+                ));
+                return Ok(());
+            }
+            if !ls.drive_sse {
+                return Err(KernelError::Backend(
+                    "the response is not an event stream".into(),
+                ));
+            }
+            match answer::sse(json_bytes, cx.now) {
+                Sse::Completed { usage, output } => {
+                    this.drive_release(cx, rec);
+                    this.driven_completed(
+                        rec,
+                        ls,
+                        cx,
+                        usage,
+                        answer::usage_reported(json_bytes),
+                        output,
+                    )?;
+                }
+                Sse::Failed(failure) => {
+                    this.drive_release(cx, rec);
+                    this.apply_failure(rec, ls, cx, failure)?;
+                }
+                Sse::Unreadable(cause) => {
+                    this.unknown_entry(
+                        rec,
+                        cx.past,
+                        Value::String(format!("unreadable OpenAI event: {cause}")),
+                        cx.now,
+                        cx.work,
+                    )?;
+                }
+                event => {
+                    if let Sse::Item(item) = &event {
+                        ls.items.push(item.clone());
+                    }
+                    let value: Value = serde_json::from_slice(json_bytes).unwrap_or(Value::Null);
+                    for out in responses::event(&value, cx.now) {
+                        if let Some(e) = out.entry {
+                            this.out_entry(rec, cx.past, e, cx.now, cx.work)?;
+                        }
+                        if let Some(u) = out.update {
+                            cx.work
+                                .pushes
+                                .push(Push::of(&rec.id, wire_update(u, cx.now, cx.work.stored)));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn drive_openai_end(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        transport_cause: Option<&str>,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        if transport_cause.is_none() {
+            if let Some(ls) = self.loop_load(session) {
+                if matches!(ls.phase, Phase::Retrying { .. } | Phase::Paused) {
+                    return self.drive_openai_resume(owner, session, turn);
+                }
+            }
+        }
+        self.driven_step(owner, session, turn, |this, rec, ls, cx| {
+            let failure = match ls.drive_status {
+                Some(status) if !(200..300).contains(&status) => {
+                    answer::error_body(status, ls.drive_error_body.as_bytes(), cx.now)
+                }
+                _ => answer::ended(transport_cause, false).unwrap_or_else(|| {
+                    Failure::Fatal("the response ended before it completed".into())
+                }),
+            };
+            this.drive_release(cx, rec);
+            this.apply_failure(rec, ls, cx, failure)
+        })
+    }
+
+    fn drive_openai_resume(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        let mut slots = self.begin()?;
+        let mut rec = self.load_owned(owner, session)?;
+        if !rec.drive_active || rec.drive_turn != turn || rec.backend != "openai" {
+            return Err(KernelError::Busy(
+                "the OpenAI drive no longer owns this turn".into(),
+            ));
+        }
+        if !self.may_work(owner, &rec) {
+            return Err(self.work_access_error(owner, &rec));
+        }
+        let mut ls = self
+            .loop_load(session)
+            .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        let (attempt, deadline) = match ls.phase {
+            Phase::Retrying { attempt } => (attempt, RETRY),
+            Phase::Paused => (0, RESUME),
+            _ => return Err(KernelError::Busy("the OpenAI drive is not waiting".into())),
+        };
+        let at = rec
+            .deadlines
+            .iter()
+            .find(|d| d.what == deadline)
+            .map(|d| d.at)
+            .ok_or_else(|| KernelError::Busy("the OpenAI drive has no reset time".into()))?;
+        let now = self.host.now();
+        if now < at {
+            return Ok(Called {
+                value: Some(OpenAiNext::WaitUntil(at)),
+                pushes: Vec::new(),
+            });
+        }
+        let mut acct = self.accounts(owner);
+        if slots.request >= self.limits.request
+            || acct.owner.request_at(slots.boot) >= self.limits.owner_request
+        {
+            return Err(KernelError::Busy("no OpenAI request slot is free".into()));
+        }
+        let request = self.openai_drive_request(&rec, None)?;
+        let before = rec.deadlines.clone();
+        rec.deadlines.retain(|d| d.what != deadline);
+        ls.phase = Phase::Driving { turn, attempt };
+        ls.drive_status = None;
+        ls.drive_sse = false;
+        ls.drive_error_body.clear();
+        slots.request += 1;
+        acct.owner.open_request(slots.boot);
+        self.sync_timer(&rec, &mut slots, &mut acct, &before, now, false);
+        slots.save(&mut self.state)?;
+        let mut work = Work::default();
+        if matches!(rec.turn, Turn::Paused { .. }) {
+            self.turn_to(
+                &mut rec,
+                acct.past,
+                Turn::Running {
+                    since: now,
+                    activity: None,
+                },
+                now,
+                &mut work,
+            )?;
+        }
+        self.loop_save(session, &ls)?;
+        rec.updated = now;
+        self.seal(&mut rec)?;
+        self.finish_as(None, &mut acct, false)?;
+        let pushes = self.flush(work, rec.live.as_deref());
+        Ok(Called {
+            value: Some(OpenAiNext::Request(request)),
+            pushes,
+        })
+    }
+
+    fn drive_release(&mut self, cx: &mut Cx, rec: &Record) {
+        if rec.boot == cx.slots.boot {
+            cx.slots.request = cx.slots.request.saturating_sub(1);
+            cx.a.owner.close_request(cx.slots.boot);
+            cx.dirty = true;
+        }
+    }
+
+    fn driven_completed(
+        &mut self,
+        rec: &mut Record,
+        ls: &mut LoopState,
+        cx: &mut Cx,
+        usage: answer::Usage,
+        reported: bool,
+        output: Vec<Value>,
+    ) -> Result<(), KernelError> {
+        let output = if output.is_empty() {
+            std::mem::take(&mut ls.items)
+        } else {
+            output
+        };
+        ls.wire.steps += 1;
+        let step = ls.wire.steps;
+        ls.wire.append(
+            &mut self.state,
+            &rec.id,
+            step,
+            Some(&ls.model),
+            output.clone(),
+        )?;
+        ls.turn_steps += 1;
+        ls.turn_tokens += usage.input_tokens + usage.output_tokens;
+        cx.work.pushes.push(Push::of(
+            &rec.id,
+            json!({"type":"usage",
+            "context-used":usage.input_tokens,"context-window":CONTEXT_WINDOW,
+            "compact-at":COMPACT_THRESHOLD}),
+        ));
+        let calls: Vec<Value> = output
+            .iter()
+            .filter(|v| v["type"] == "function_call")
+            .cloned()
+            .collect();
+        let stop = match ls.policy.max_tokens {
+            Some(_) if !reported => Some(failed("usage-unavailable")),
+            Some(max) if ls.turn_tokens >= max => Some(limit("max-tokens")),
+            _ if ls.summary => Some(limit("model-steps")),
+            _ => None,
+        };
+        if calls.is_empty() {
+            return self.end_turn_with(
+                rec,
+                ls,
+                cx,
+                stop.unwrap_or(Stop::Completed),
+                final_text(&output),
+            );
+        }
+        ls.turn_calls += calls.len() as u64;
+        for call in &calls {
+            if stop.is_some() || ls.policy.max_turns.is_some_and(|m| ls.turn_steps >= m) {
+                self.put_aborted(rec, ls, cx, call)?;
+            } else {
+                ls.calls.push(Call {
+                    item: call.clone(),
+                    st: CallState::Pending,
+                });
+            }
+        }
+        if let Some(stop) = stop {
+            return self.end_turn(rec, ls, cx, stop);
+        }
+        if ls.policy.max_turns.is_some_and(|m| ls.turn_steps >= m) {
+            ls.summary = true;
+            ls.phase = Phase::Tools { wait: None };
+            return Ok(());
+        }
+        ls.phase = Phase::Tools { wait: None };
+        Ok(())
+    }
+
+    pub(crate) fn openai_drive_start(
+        &mut self,
+        rec: &Record,
+        input: &str,
+        turn: u64,
+    ) -> Result<(), KernelError> {
+        let mut ls = self.loop_for(rec);
+        ls.reset_turn();
+        ls.wire.append(
+            &mut self.state,
+            &rec.id,
+            0,
+            None,
+            vec![user_message(&input_text(input))],
+        )?;
+        ls.phase = Phase::Driving { turn, attempt: 0 };
+        ls.drive_status = None;
+        ls.drive_sse = false;
+        ls.drive_error_body.clear();
+        self.loop_save(&rec.id, &ls)
+    }
+
     pub(crate) fn loop_load(&mut self, id: &str) -> Option<LoopState> {
         let mut ls: LoopState = self
             .state
@@ -426,7 +823,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     pub(crate) fn openai_drive_request(
         &mut self,
         rec: &Record,
-        input: &str,
+        input: Option<&str>,
     ) -> Result<String, KernelError> {
         let mut ls = self.loop_for(rec);
         if !ls.limits_compiled {
@@ -434,7 +831,8 @@ impl<S: State, H: Host> Kernel<S, H> {
                 "OpenAI loop policy is unavailable".into(),
             ));
         }
-        let pending = self.pending_for(rec, &ls, input);
+        let pending =
+            input.map_or_else(Pending::default, |input| self.pending_for(rec, &ls, input));
         let items = self.preview(rec, &ls, &pending);
         let reasoning = ls.effort.as_ref().map(|e| json!({ "effort": e }));
         let tools = request_tools(rec, &ls);
@@ -911,6 +1309,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         stop: Stop,
         text: Option<String>,
     ) -> Result<(), KernelError> {
+        let driven = matches!(ls.phase, Phase::Driving { .. });
         let tokens = (ls.turn_tokens > 0).then_some(ls.turn_tokens);
         let tools = (ls.turn_calls > 0).then_some(ls.turn_calls);
         ls.phase = Phase::Idle;
@@ -929,6 +1328,10 @@ impl<S: State, H: Host> Kernel<S, H> {
         self.turn_to(rec, cx.past, idle, cx.now, cx.work)?;
         // The first turn of a child resolves its root's call, before any queued input starts.
         self.end_task(rec, cx, text.as_deref())?;
+        if driven {
+            rec.drive_active = false;
+            return Ok(());
+        }
         if cx.past.is_past() || Self::room(rec).is_err() || !self.may_work(&rec.owner.clone(), rec)
         {
             return Ok(());
@@ -1051,6 +1454,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         let attempt = match &ls.phase {
             Phase::Requesting { attempt, .. } => *attempt,
+            Phase::Driving { attempt, .. } => *attempt,
             _ => 0,
         };
         match f {
@@ -1720,6 +2124,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         ls: &mut LoopState,
         cx: &mut Cx,
     ) -> Result<(), KernelError> {
+        if matches!(ls.phase, Phase::Driving { .. }) {
+            self.drive_release(cx, rec);
+        }
         for s in rec.streams.clone() {
             if self.request_key(&s).is_some() {
                 self.release_request(rec, &s, cx, true);
