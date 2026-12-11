@@ -1,0 +1,8 @@
+{"steps":[
+  {"call":"sessions.profiles","returns":[{"backend":"claude","model":null,"name":"scratch"}]},
+  {"call":"sessions.start","args":{"key":"k1","profile":"scratch","overlay":"{}","input":"[{\"type\":\"text\",\"text\":\"hi\"}]"},"returns":{"ok":"s1"}},
+  {"call":"sessions.attach","args":{"session":"s1","after":0,"caps":"{\"snapshot\":true}"}},
+  {"call":"manage.offers","args":{"after":0,"max":10},"returns":{"err":{"backend":"offers-unavailable"}}},
+  {"call":"manage.offer-text","args":{"offer":"missing","digest":"missing"},"returns":{"err":{"backend":"offers-unavailable"}}},
+  {"call":"manage.adopt","args":{"offer":"missing","digest":"missing","as":"p"},"returns":{"err":{"backend":"offers-unavailable"}}}
+]}
