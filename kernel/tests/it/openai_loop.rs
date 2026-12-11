@@ -1735,8 +1735,10 @@ fn s180_p1_2_call_host_passes_the_firing_origin_through() {
 fn s180_p1_5_a_lost_step_rearms_only_under_the_owners_origin() {
     for (origin, rearmed) in [("alice", true), ("bob", false)] {
         let mut k = kernel();
-        // a running turn with a retry deadline: its restart step ends it `unknown`, which writes
+        // A claimed running turn with a retry deadline: its restart step ends it `unknown`,
+        // which writes the transcript.
         let id = started(&mut k, "alice", "k");
+        k.drive_begin("alice", &id).unwrap();
         let mut r = rec(&mut k, &id);
         r.deadlines.push(Deadline {
             what: "retry".into(),
