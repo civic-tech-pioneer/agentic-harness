@@ -406,7 +406,7 @@ the `id` of the ask entry (9.4; the ask id of the deadlines in 9.3), never the
 tool call id. A check (`kind: "check"`, 9.4) is answered only by the checked
 provider (10); the owner's `answer` to it is refused, `{field: "ask"}`.
 `allow` in `take-back` is the id of an `allow`
-entry (9.4). `too-large(u64)` carries the limit in bytes, always (9.3). `busy`: a Claude session's provider stream is not free (9.5), an OpenAI `start`, `say` or interrupt replacement finds no request slot (9.5 Slots), the session holds 64 pending answers (9.3, `pending-answers`), the active index is full at 1 024 sessions (9.3, A3), ; its message names the cap. `read`: 9.4. `read`'s `max` is 1 to 256: `max` 0 is `refused` with one refusal `{field: "max", reason}` (11), and a `max` over 256 reads as 256.
+entry (9.4). `too-large(u64)` carries the limit in bytes, always (9.3). `busy`: another drive owns the turn, a drive finds no provider or request capacity (9.5), the session holds 64 pending answers (9.3), or the active index is full at 1 024 sessions (9.3, A3); its message names the cap. `read`: 9.4. `read`'s `max` is 1 to 256: `max` 0 is `refused` with one refusal `{field: "max", reason}` (11), and a `max` over 256 reads as 256.
 
 ## 3. Component-model pipes (Watane 0.2.0)
 
@@ -833,10 +833,9 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `skill-revisions/<id>` | a session's skill names and SHA-256 file digests, pinned alongside the files for admission and deletion (9.7, 11) |
 | `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and live session count, the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
-| `adapter/<stream>` | the Claude adapter's state for a provider stream (9.8, "Adapter state"), written with `stream/<id>`'s `last` and deleted with it; counted in the session's `bytes` |
-| `live/<session>` | durable attachment cursor metadata only; the direct `stream<list<u8>>` writer and its queue live in the kernel instance, never in state (9.4) |
+| `adapter/<session>` | the Claude adapter's durable parse state for the session (9.8), including the boot-scoped provider cursor; reset when its provider routing token is invalidated; counted in the session's `bytes` |
 | `active/<n>`, n 0..3 | A1: page n of the sessions whose turn is `running`, `waiting` or `paused`, each entry the pair `[id, boot]` (not an object, so that 256 entries with 64-byte ids fit the 24 KiB page; `boot`: the generation of the session's last restart step, or of the call that added it). At most 256 entries per page, so at most 1 024 listed sessions; a page is at most 24 KiB (a session id is at most 64 bytes, 9.3). The record's `active-page` names the page that holds the session while it is listed. Kept by every turn change that enters or leaves the index (9.3, A2); it is what the restart pass reads in place of a prefix scan |
-| `slots` | `{provider, request, job: counts; timers; boot; active: four page counts; restart: the pass's page cursor; head, tail; drain-owed}`: the stream slots in use, the live session timers (9.3), the generation (9.3), the entries of each `active/` page, the page where the restart pass goes on, and the ends of the waiting FIFO and whether a timer left an ordinary call a drain (9.5) |
+| `slots` | `{provider, request, job: counts; timers; boot; active: four page counts; restart: pass cursor}`: bounded live drive and host-operation reservations, live session timers, host generation and active index. Counts tagged with an older boot read as zero; attachment writers and resources are not stored (9.3, 9.5) |
 | `slots/wait/<n>` | `{session, boot}`: a session waiting for a slot, with the generation of the call that queued it; an entry of an older boot is skipped (9.5) |
 
 ### 9.2 Profiles and overlays
@@ -901,11 +900,11 @@ may send a new input for a new numbered turn.
 
 
 Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `backend`, `title`,
-`handle`, `workspace`, `requested-folder` (the launch path of a picked folder, for display and retry before initialization), `folder` (the workspace's own folder: the `cwd` of the provider stream's first `system/init`, kept once when it is a plain absolute folder, 4.6; absent until then), `init-seen` (true once the first `system/init` was read: only that one sets `folder`, S36 r1), `claude-uuid`, `parent?`, `task-call?` (on a child: the root's `task` call id while its delegated first turn is outstanding, 9.7), `children`, `turn`,
+`workspace`, `requested-folder` (the launch path of a picked folder, for display and retry before initialization), `folder` (the workspace's own folder: the `cwd` of the first provider `system/init`, kept once when it is a plain absolute folder, 4.6; absent until then), `init-seen` (true once the first `system/init` was read: only that one sets `folder`, S36 r1), `claude-uuid`, `parent?`, `task-call?` (on a child: the root's `task` call id while its delegated first turn is outstanding, 9.7), `children`, `turn`,
 `boot` (the generation of the session's last restart step, or of its creation; "Restart" below), `owner-page` (the `owner/<owner>/<n>` page that lists it, 9.1), `bytes` (the bytes of the session's keys other than its record, 9.3 Quota, so `delete` frees them without reading them), `active-page` (the `active/` page that lists the session, absent when it is not listed; 9.1),
 `allows`
 (session allows `{id, tool, key}`, 9.6), `owed-idles` (the `idle` lines `claude` still owes for turns `interrupt` ended, below; absent when 0), `pending-answers` (Claude asks the kernel answered itself that the host has not yet closed: `{ask id: {i, toolCallId, kind, outcome, by, for?, reason?, input?}}`, the pending answers of 9.8 rule 4; `toolCallId` is the ask's call, kept so a later ask on the call is compared without reading every ask (9.8); `input` is the changed input an `allow` carried (2.3), shown in the decision entry and not counted in the 1 KiB; `i` and `kind` are the ask entry's index and its `ask` or `check`, so the decision entry can repeat the ask, and follow the kind rules of 9.8 rule 4, after a restart without the adapter; kept in the record so they survive a restart, charged as control records, 9.3),
-`chunks` (the first index of each entry chunk, 9.1), `streams` (the ids of the session's open streams, at most 10: 1 provider or 1 request, 8 jobs, 1 owner; 9.4, 9.5), `deadlines` (each `{what, at}`, at most 64; below), `open` (the open asks and checks, each `{id, kind, i, expires-at?}`: the ask id, `kind` `ask` or `check`, the index `i` of its ask entry (9.4), and that entry's `expires-at` when it has one; an open ask leaves `open` when it is decided or closed. A decision entry can repeat its ask (9.4) after the adapter's memory is gone (a restart), and `waiting.expires-at`, the earliest open ask's, is recomputed without reading entries), `next-index`, `created`, `updated`. The queue is not in the record: it lives
+`chunks` (the first index of each entry chunk, 9.1), `provider-session?` (the opaque provider routing token with its boot, invalid when that provider resource is gone), `deadlines` (each `{what, at}`, at most 64; below), `open` (the open asks and checks, each `{id, kind, i, expires-at?}`: the ask id, `kind` `ask` or `check`, the index `i` of its ask entry (9.4), and that entry's `expires-at` when it has one; an open ask leaves `open` when it is decided or closed. A decision entry can repeat its ask (9.4) after the adapter's memory is gone (a restart), and `waiting.expires-at`, the earliest open ask's, is recomputed without reading entries), `next-index`, `created`, `updated`. The queue is not in the record: it lives
 in `queue/<id>` (9.1), at most 32 inputs, each numbered from 1 per session.
 
 **Sizes.** Every input (`start`, `say`, an `interrupt` replacement) is at
@@ -921,16 +920,14 @@ inputs and 2 MiB in all, counted in stored bytes: each input as the JSON string 
 | `children` | live delegation only, at most 20 child ids (the originating `toolCallId` is the child's `task-call`, and the root's open call is `child {session}` in its loop state, 9.5), charged to the record byte cap; a finished child leaves the list, its id stays in the parent's transcript (9.7) | – |
 | `allows` | at most 64 session allows and 64 KiB in all, each at most 1 KiB (its tool and key) | an answer `for: session` is refused `too-large(65536)`; the ask stays open |
 | `chunks` | 16 384 chunk starts, 8 bytes each (u64), so 128 KiB of the 512 KiB record | the session is at its quota: the turn ends `stopped {limit: quota}` and new input is refused `quota` |
-| `streams` | 10 ids | – (the slots of 9.5 allow no more; an owner stream that `attach` replaces leaves `streams` in that `attach`, not at its `ended`) |
-| `live` | the id `live/<session>` holds (9.1), or absent: the session's live owner stream, kept in the record too so a call that has the record pushes without reading that key (an item call that only forwards a delta has no record and reads the key, 9.4). `attach` sets both, and the stream's end, `lagging`, `replaced`, R4 and `delete` clear both in the same call | – |
-| `overlay` | the overlay `start` was given, kept when it narrows anything, so a later launch (a new provider stream after the idle release, an ended stream or a restart) narrows as the first did (4.1, 9.2; S35). A later launch is compiled and checked as `start` is (9.2 compilation and the refuse table, `check(profile, kept overlay)`): any refusal refuses the call that needed it (`say`, `interrupt` with a replacement) `refused(<the refusals>)`, and it writes nothing and starts no stream (S35 adversary) | the record's 512 KiB: `start` is refused `too-large` |
+| `overlay` | the overlay `start` was given, kept when it narrows anything, so a later launch (a new provider resource after idle release, provider loss or restart) narrows as the first did (4.1, 9.2; S35). A later launch is compiled and checked as `start` is (9.2 compilation and the refuse table, `check(profile, kept overlay)`): any refusal refuses the call that needed it (`say`, `interrupt` with a replacement) `refused(<the refusals>)`, and it writes nothing and starts no drive (S35 adversary) | the record's 512 KiB: `start` is refused `too-large` |
 | `deadlines` | 64 | – (an open ask past the 61st is denied `timers`, below) |
 | `open` | one per open ask or check, with `{id, kind, i, toolCallId, expires-at?}`. An ask with a kernel deadline (the OpenAI loop's, `ask-expiry`) is bounded by `deadlines` (a 62nd is denied `timers`); a Claude ask or check takes no kernel deadline. At most 64 open asks and checks, the pending answers counted in (`open` + `pending-answers` <= 64); past it the ask is denied at once, `by: kernel`, reason `busy`, its ask and decision entries written in that call and a `Request::Answer` deny sent, so `cancel`, R4 and `ended` write at most 64 decisions in one call | – |
-| `pending-answers` | 64 (one per Claude ask the kernel answered that the host has not closed), each at most 1 KiB without `input` (the decision's input is bounded by the record's 512 KiB: a pending allow that would push the record past 512 KiB is refused `too-large(524288)` and writes nothing) | the kernel sends no further answer to a Claude ask of the session until one closes: the owner's `answer` is refused `busy` (2.3), and a session allow or the "no owner stream" deny leaves the ask open for the host to close at its `expires-at` (4.5) |
+| `pending-answers` | 64 (one per Claude ask the kernel answered that the host has not closed), each at most 1 KiB without `input` (the decision's input is bounded by the record's 512 KiB: a pending allow that would push the record past 512 KiB is refused `too-large(524288)` and writes nothing) | the kernel sends no further answer to a Claude ask of the session until one closes: the owner's `answer` is refused `busy` (2.3), and a session allow or the "no owner attachment" deny leaves the ask open for the host to close at its `expires-at` (4.5) |
 
 | Turn state | Meaning |
 |---|---|
-| `running {activity?}` | a turn is under way; `activity` while it lasts: `checking {on}` (the checked provider asks its judge, 10), `compacting`, `consent {what}` (a request waits for the participant in the app, 8). The activity is live only: pushed as a `turn` update and kept out of the record and entries. Pending consent joins the provider stream cursor write so attachment during a wait can see it. `initialized` clears it |
+| `running {activity?}` | a turn is under way; `activity` while it lasts: `checking {on}` (the checked provider asks its judge, 10), `compacting`, `consent {what}` (a request waits for the participant in the app, 8). The activity is live only: pushed as a `turn` update and kept out of the record and entries. Pending consent is committed as a turn update before the attachment broadcaster receives it. `initialized` clears it |
 | `waiting {asks}` | an ask is open |
 | `paused {until}` | a usage limit, or retries ran out; the `resume` deadline resumes it (below) |
 | `idle {stop}` | `completed`, `interrupted`, `stopped {limit}` (names the limit; `stopped {limit: busy}` when an OpenAI turn's later request finds no request slot, 9.5 Slots), `failed {error}` (`failed {timers}` when a retry finds no timer slot, below) |
@@ -967,29 +964,19 @@ wire") are this JSON; the entry has no `activity`.
   lists the queue; `unqueue` removes one input not yet taken, and refuses
   (`unknown-input`) one that is gone. Each change pushes `{"type":"queue",
   "inputs":[…]}` under `_meta.watane`.
-- Before `initialized`, `interrupt` of a Claude provider stream cancels and
-  releases that stream; a replacement opens a new one. An open ask or check
-  without a pending answer gets `deny`, `by: kernel`, reason `cancel`; a
-  pending answer is its decision (9.8 rule 4). OpenAI keeps `interrupted`.
-  The stream key's `launching` field is `true` until Workspace/initialization,
-  then `false`; older keys lack it. A late `Consent(Some)` on a key with
-  `launching: false` is ignored. Native `provider_item` advances `last`
-  for Consent and Workspace events and sets `launching` to `false`
-  at Workspace as the numbered path does.
-- `interrupt` ends the turn (`idle {interrupted}`) in the call, then starts the
-  replacement if given. `claude` ends the interrupted turn later with a `result` and an
-  `idle` of its own; the record counts these in `owed-idles` (one per `interrupt` sent to a
-  provider stream, zeroed when the session's provider stream is opened or released), and each
-  such `idle` ends nothing (no second `turn` entry, and a replacement's turn runs on; S36's
-  host run) (a replacement reads `access/` again, 9.7, "Revoking";
-  on `unknown` the replacement starts first, queued inputs waiting, and resumes as R5 does). `cancel` ends the session's stream and handle, closes
-  each open ask or check (one with a pending answer gets that answer as its decision,
-  9.8 rule 4; an open one is denied, `by: kernel`), cancels children (9.7). `delete` runs no restart step (R6), so a session can always be
-  deleted: it removes the entries, the queue (`queue/<id>`) and wire history,
-  keeps the keys, and sends `cancel` once after its last write (the host ends the
-  stream and handle and closes the open asks, 4.5; the kernel writes no decision
-  entry for them). A `delete` that fails sends nothing.
-- A provider stream's `ended` while the turn is `running` or `waiting` closes each open or pending ask (9.8 rule 4) and ends the turn `idle {failed {error: provider-ended}}` in the same call: one `turn` entry (also past quota, since it ends an active turn), no `idle` deadline (the stream is gone), and no queued input starts; the next `say` starts a turn, the oldest queued input first, and resumes the Claude session (as after the idle release; `persist: false`: a fresh session). A client offers Try again (18.5). On any other turn, `ended` changes no turn.
+- `interrupt` signals the in-instance drive controller, interrupts the
+  provider resource when present, closes open asks with their recorded
+  decisions, and commits `idle {interrupted}` once. A replacement is a new
+  pending numbered turn; the owner starts it with `drive`. A late provider
+  event for the ended turn is discarded by turn number and boot-scoped
+  routing token. `cancel` also cancels children and drops all pending work.
+  `delete` removes the record, entries, queue and wire history but keeps
+  idempotency keys; it signals the controller before freeing state. A failed
+  delete has no effect. If a provider event pipe closes while the turn is
+  active, the controller closes open asks and commits one
+  `idle {failed {error: provider-ended}}` turn. A stale provider routing
+  token returns `gone` or `unknown-session`, is cleared, and follows the
+  same named provider-loss path even within one host generation (2.2).
 - **Deadlines and the session timer.** The kernel holds one host timer per
   session, `s/<session id>` (7), due at the session's earliest deadline. A
   deadline is `{what, at}`, `what` one of `ask <ask id>` (9.6, `ask-expiry`),
@@ -1000,17 +987,17 @@ wire") are this JSON; the entry has no `activity`.
   whose deadlines are all gone frees its timer. OpenAI firings are subject
   to the owner check in 9.5. Live session timers are at
   most 240 kernel-wide (the host allows 256 per mod, 7; 16 are kept for the
-  kernel's own use); the count is in `slots` (9.1) beside the stream counts
-  and, unlike the stream counts, is not reset at a restart: timers are kept across restarts (7), so the count stays true without a scan. One owner holds at most 120 of the 240 (half, as the slots of 9.5); a child session counts against its root's owner (as 9.5). At the owner's cap the same four outcomes follow as at the kernel's cap.
+  kernel's own use); the count is in `slots` (9.1) beside live drive and operation reservations
+  and, unlike older-boot reservations, is not reset at a restart: timers are kept across restarts (7), so the count stays true without a scan. One owner holds at most 120 of the 240 (half, as the slots of 9.5); a child session counts against its root's owner (as 9.5). At the owner's cap the same four outcomes follow as at the kernel's cap.
   A session that needs a timer at the cap (and at the host's `too-many`, if it
   ever comes) gets, by deadline: an ask, denied at once, reason `timers`; a
   retry, the turn ends `idle {failed {timers}}`; a usage limit, `paused` with
   no time (the next `say` resumes it, as after retries ran out); an idle
-  release, the provider stream released at once. Nothing waits for a timer
+  release, the provider resource released at once. Nothing waits for a timer
   slot. The checked provider's judge timers (10) are the provider's own 256,
   for at most 8 sessions' streams: unchanged. As built (S26): the `idle`
   deadline (`now` + 10 minutes) is set when a Claude turn moves into `idle`
-  while the session holds a live provider stream (not by `cancel`, which
+  while the session holds a live provider resource (not by `cancel`, which
   releases at once, nor by an end that starts the next queued input), and
   any call that starts a turn removes it. The timer and the counts
   (`slots.timers`, `quota/<owner>` `timers`) follow the record: a session
@@ -1024,13 +1011,13 @@ wire") are this JSON; the entry has no `activity`.
   charges what it wrote past the reserve too; the next call on the session does its step.
 - **Quota.** An owner's bytes (`quota/<owner>`) count every key the owner
   causes: session records, `queue/`, entries, wire chunks, loop state, skill snapshots,
-  `stream/`, `live/` and its kept `key/<owner>/<key>` results (kept after a
+  `adapter/` and its kept `key/<owner>/<key>` results (kept after a
   delete, so they stay charged). The kernel also keeps one account for all
   owners in `quota` (9.1): bytes and sessions. The kernel's state is at most
   256 MiB (host 7); 32 MiB of it is reserved for control records (session
-  records, turn states, `slots`, `quota`, `stream/`, `live/` and the entries
+  records, turn states, `slots`, `quota`, `adapter/` and the entries
   that record a stop), so owners together hold at most 224 MiB of the rest. The reserve is headroom, not a second account: every write is still charged to the owner that causes it, and the 224 MiB account counts them all; the reserve only lets the writes named next go on past it.
-  Past the kernel's 224 MiB account (or an owner's quota) only these writes go on, into the reserve: the entry and turn state that record a stop, ask decisions (including denials by expiry), `stream/` and `live/` keys of an `attach`, slot and timer counts, and every `delete`. `rename`, a session allow (`for: session`) and new input are refused `quota`; so is everything else past the account.
+  Past the kernel's 224 MiB account (or an owner's quota) only these writes go on, into the reserve: the entry and turn state that record a stop, ask decisions (including denials by expiry), adapter cursor cleanup, slot and timer counts, and every `delete`. `rename`, a session allow (`for: session`) and new input are refused `quota`; so is everything else past the account.
   Past an owner's 64 sessions or 64 MiB (kernel settings by default; the owner's session ids live on as many `owner/<owner>/<n>` pages as the cap needs, 9.1), or past
   the kernel's 224 MiB: new sessions and inputs are refused `quota`, and a
   running turn ends `stopped {limit: quota}`, written from the reserve. Only a
@@ -1039,7 +1026,7 @@ wire") are this JSON; the entry has no `activity`.
   taking the reserve. As built (S25):
   - *Bytes.* A key costs its name's bytes plus its value's. Charged to the
     owner of the session a call acts on (the caller for `start`): `session/`,
-    `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/`, `stream/`, `live/` of its sessions,
+    `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/`, `adapter/` of its sessions,
     its `key/<owner>/` results and its `owner/<owner>/` pages. Not charged
     (the kernel's own): `slots`, `slots/wait/`, `active/`, `quota`,
     `quota/<owner>`, `profile/`, `access/`, `adopted/`. A call adds the change
@@ -1056,10 +1043,9 @@ wire") are this JSON; the entry has no `activity`.
     takes the account past 256 MiB: one that would fails `quota` and, as
     every failed call, commits nothing (7). The exceptions cannot fail at
     the ceiling, since each ends a turn or closes a session's work and frees
-    what it holds: a firing of the restart pass, a provider stream's
-    `ended`, `cancel`, `interrupt` without a replacement, and a provider
+    what it holds: a firing of the restart pass, provider event pipe closure, `cancel`, `interrupt` without a replacement, and a provider
     item while past (among them the one that ends the turn `stopped {limit:
-    quota}` and sends `Request::Interrupt`). As built (S29): what they
+    quota}` and sends provider `interrupt`). As built (S29): what they
     wrote, even a restart step that failed, is charged to both accounts and
     the record's `bytes`, and what they write is bounded in bytes: at most 64
     decisions and one `turn` entry beyond the record and the keys they
@@ -1092,20 +1078,20 @@ wire") are this JSON; the entry has no `activity`.
     ask is not stored and is denied at once (`Request::Answer` deny, reason
     `quota`); any other entry is not stored. When the session's turn is
     active, the first item not stored ends it `stopped {limit: quota}` (its `turn`
-    entry from the reserve) and sends `Request::Interrupt`; queued inputs stay
+    entry from the reserve) and sends provider `interrupt`; queued inputs stay
     queued and no queued input starts while past. The same holds at the
     chunk cap (16 384, 9.3 Sizes): an entry that would take the session past
     it ends the turn `stopped {limit: quota}`, the room for that `turn` entry
     kept.
 - **The active index.** A2: a call whose end state moves a session from
-  `idle`, `unknown` or `resume-lost` (or a new session) into `running`,
+  `idle`, `unknown` or `resume-lost` into `running`,
   `waiting` or `paused` adds it to the first `active/` page with room (9.1); a
   call that moves it out removes it from its `active-page`. Each such change
   reads and writes `slots` and one page (at most 24 KiB each way) and the
   record it already writes. A change among `running`, `waiting` and `paused`,
   or a turn that ends and starts the next queued input in the same call,
   writes no page. `delete` removes the session if listed. A3: at 1 024 listed
-  sessions, a `start` or `say` that would add one is refused `busy` (2.3, 12;
+  sessions, a `drive` that would add one is refused `busy` (2.3, 12;
   its message names the cap); it never waits. At the default 64 sessions
   per owner (below), 16 owners fill it: an accepted limit, as the slots of 9.5.
 - **Restart.** Component-model pipes and in-instance turn controllers are
@@ -1113,15 +1099,15 @@ wire") are this JSON; the entry has no `activity`.
   kernel detects the changed host generation and reconciles the active index.
   - **R1, detection.** Every top-level call reads `slots` and calls `host-info.generation()`
     (2.1). When they differ, that call first starts the pass: it sets
-    `slots.boot`, zeroes the stream slot counts (9.5; `timers` stays, 7), sets
+    `slots.boot`, zeroes older-boot drive and operation reservations (9.5; `timers` stays, 7), sets
     `slots.restart` to page 0, and sets the kernel's own timer `restart` (one
     of the 16 kept for the kernel, 7) with delay 0. It does no session's step
-    itself unless it reads that session's record (R6). The same call ends
-    the profile manager's questions and lease, whose streams are gone: it
-    deletes each `access-ask/<stream>` and `stream/<stream>` that
-    `access-asks` lists, `access-asks` itself, `manage-ask`, `manage-lease`
-    and their `stream/` keys (at most 2 questions and two `manage` streams,
-    no read but those three keys; 9.10 "Questions").
+    itself unless it reads that session's record (R6). The same call
+    clears the profile manager's question intents and lease; their direct
+    streams were in the old reactor instance and no stream resource was
+    persisted. It deletes the bounded `access-ask/<question>` keys listed
+    by `access-asks`, then `access-asks`, `manage-ask` and `manage-lease`
+    (9.10).
   - **R2, the pass.** Each firing of `restart` reads `active/` pages from
     `slots.restart` on (at most the 4 pages, 96 KiB) until it finds an entry
     whose `boot` is older, does that one session's restart step, keeps the
@@ -1135,9 +1121,9 @@ wire") are this JSON; the entry has no `activity`.
     bound of 17), whichever applies, plus its page. A second
     restart during the pass starts a new pass from page 0; entries of any older
     boot are stepped then.
-  - **R4, the restart step.** It deletes the session's `stream/` keys and
-    `live/<session>` of older boots and drops those ids from `streams` (the
-    stale keys of 9.4), sets the record's `boot` and its page entry's `boot`,
+  - **R4, the restart step.** It clears the old boot's provider routing token and adapter cursor,
+    discards in-instance attachment/controller state, and sets the record's
+    `boot` and its page entry's `boot`,
     then by backend and state:
 
     | Backend, state | Becomes |
@@ -1146,7 +1132,7 @@ wire") are this JSON; the entry has no `activity`.
     | OpenAI child, `paused` | drop and cancel its `resume` deadline, set the loop idle and the turn `unknown`, and leave the queue and transcript for explicit owner continuation (R5). This holds for every child, also one whose delegated call resolved long before (intended: a child resumes only on its owner's word after a restart, S134, P1.8 of S132) |
     | Other `paused` sessions | unchanged; its `resume` deadline and timer are kept (7). Only the OpenAI loop writes `paused` (9.5); 9.8 gives nothing for a Claude rate limit, so a slice that adds one adds its row here |
     | OpenAI, `running` (loop `requesting`, `ready` in the FIFO or not, `retrying` or `tools`) or `waiting` (a tool approval open) | the turn stops: each open ask is decided `deny`, `by: kernel`, reason `restart`, and its `ask` deadline goes; every open job and every `pending` call gets `aborted`, except an allowed call (open or `pending`) of a tool described `idempotent`, which is kept in `loop/<id>.calls` as `reissue` (case 22); the `retry` deadline goes; the loop goes to `idle` and the turn becomes `unknown` (written as a `turn` entry and pushed), with the transcript up to the last finished message, and the session leaves `active/`; the queue is kept. A `stopped {quota}` that recording the aborts gives stays. The step makes no model request, no toolset operation (open, describe or call) and no consent for it, whatever origin runs it (the pass runs under another owner's call); cancelling a stale timer is housekeeping it may do. An OpenAI turn does not continue by itself after a restart: a known limit (the deputy's cut, 2026-11-25); the owner's next message runs the kept calls again under their keys (9.5 "After a restart", S180). A message finished in the window between its transcript entry and `response.completed` when the host restarts is shown but is not in the model's history; the owner can repeat it: a known limit (the deputy, r4 F4.3) |
-    | `idle`, `unknown`, `resume-lost` (not listed; reached only by R6) | each Claude ask or check still open or pending (left by an `unknown` `ask-resolved`, or an `interrupt` that `claude` did not follow with `control_cancel_request`) is closed as in the Claude row above, in every state (as built), `restart` for an open one and its answer for a pending one, the turn kept; then only the stale keys go; a Claude session's provider stream of an older boot counts as released, so its next `say` opens a new provider stream and resumes with `session {resume}` (`persist: false`: a fresh session), as after the idle release; no slot count is decremented for it (R1 zeroed the kernel's, the owner's reads zero by its boot tag) |
+    | `idle`, `unknown`, `resume-lost` (not listed; reached only by R6) | each Claude ask or check still open or pending (left by an `unknown` `ask-resolved`, or an `interrupt` that `claude` did not follow with `control_cancel_request`) is closed as in the Claude row above, in every state (as built), `restart` for an open one and its answer for a pending one, the turn kept; then only the stale keys go; a Claude session's provider routing token of an older boot is invalid, so its next `drive` obtains a new provider resource and resumes with `session {resume}` (`persist: false`: a fresh session), as after the idle release; no slot count is decremented for it (R1 zeroed older-boot reservations) |
 
     A restarted OpenAI parent aborts its outstanding `task` calls with the
     other calls and clears its live child map. Each child independently
@@ -1200,7 +1186,7 @@ An entry is JSON:
 | `tool` | an ACP ToolCall with its final status: `{"toolCallId","title","kind"?,"status","content"?,"locations"?,"rawInput"?,"rawOutput"?}`; output cut to 64 KiB, marked |
 | `ask` | the ask, below; later a decision entry that repeats it |
 | `allow` | `{"id":"<allow id>","tool":"<tool>","key":"<scope key>","reach":"<rule>","given":true\|false,"by":"<who>"}`: a session allow given or taken back (9.6); `reach` is the one its ask showed, `<tool>(<key>)` |
-| `verdict` | `{"on":"<ask id>"\|"input"\|"breaker","toolCallId":"<id>"?,"outcome":"safe"\|"unsafe"\|"unsure","reasons":[…],"by":"<provider>","denials-in-a-row":<n>?}`; `toolCallId` when `on` is an ask or check; `on` is `input` for the provider's `launch` and `input/<n>`, `breaker` for the breaker's item (10). An `unsafe` or `unsure` verdict on an input ends the turn `idle {failed {error: judge}}` (10 steps 4, 5). On a later input the queue advances as at any turn end; on `launch` it does not, and the kernel ends that provider stream at the verdict as at its `ended` (its open asks closed, its slot and keys freed), since the provider has closed it: a queued input stays queued, and a `say` before the late `ended` opens a new stream (S127 r2 F2.2, r3 F3.1) |
+| `verdict` | `{"on":"<ask id>"\|"input"\|"breaker","toolCallId":"<id>"?,"outcome":"safe"\|"unsafe"\|"unsure","reasons":[…],"by":"<provider>","denials-in-a-row":<n>?}`; `toolCallId` when `on` is an ask or check; `on` is `input` for the provider's `launch` and `input/<n>`, `breaker` for the breaker's item (10). An `unsafe` or `unsure` verdict on an input ends the turn `idle {failed {error: judge}}` (10 steps 4, 5). On a later input the queue advances as at any turn end; on `launch` it does not, and the kernel closes that provider resource at the verdict (its open asks closed and slot freed): a queued input stays queued, and a later `drive` obtains a new provider session (S127 r2 F2.2, r3 F3.1) |
 | `turn` | the turn JSON of 9.3 without `activity` |
 | `child` | `{"session":"<child id>","toolCallId":"<parent call id>"}`; one entry in the parent's transcript when the child starts (9.7) |
 | `compaction` | `{"tokens-before":<n>?}` |
@@ -1242,8 +1228,8 @@ differs from the pending answer's, the entry has the item's `outcome` and `by`
 written at its answer.
 
 `by` is `owner`; `session-allow`; `checked` (the checked provider); `kernel`
-(a kernel ask's expiry, `timers`, no owner stream, `cancel`, `restart`, and for
-an open Claude ask the provider stream's `ended`, 9.8 rule 4); or `host` (a
+(a kernel ask's expiry, `timers`, no owner attachment, `cancel`, `restart`, and for
+an open Claude ask the provider event pipe closure, 9.8 rule 4); or `host` (a
 Claude ask the host resolved: `reason` is the host's `by`, `expired` or
 `cancelled`; an `answered` on a `direct: true` stream that the kernel did not make, or whose
 `outcome` differs from its pending answer, has no `reason`, 9.8). Repeating the ask lets a page that starts at the decision show
@@ -1476,7 +1462,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
 - An ask goes to the owner when it has an attached stream; otherwise, and for
   an `agent:` owner, it is denied. Kernel asks expire after `ask-expiry`
   (an `ask` deadline of the session's timer, 9.3; at the timer cap the ask is denied `timers`); Claude asks after 10 minutes (the host). A kernel ask that reaches its `ask-expiry` is denied, reason `expired`, as the host denies a Claude ask at its 10 minutes (4.5); an `ask-expiry` of 0 denies at once. The session is not allowed anything by it.
-- For Claude, rules went in as flags; the broker sees only asks. The kernel's own answer to a Claude ask (the owner's, a session allow, the "no owner stream" deny above) is kept as a pending answer; its decision entry is written when the ask closes (9.8 rule 4). A session holds at most 64 open asks and checks with the pending answers counted in (9.3); an ask past that is denied at once, `by: kernel`, reason `busy`.
+- For Claude, rules went in as flags; the broker sees only asks. The kernel's own answer to a Claude ask (the owner's, a session allow, the "no owner attachment" deny above) is kept as a pending answer; its decision entry is written when the ask closes (9.8 rule 4). A session holds at most 64 open asks and checks with the pending answers counted in (9.3); an ask past that is denied at once, `by: kernel`, reason `busy`.
 - **Session allows: scope keys** (the human, 2026-11-21: "Session allows
   use a scope key per tool: a pure scope function turns a call's input into
   the smallest part that decides what it can reach and that a person can
@@ -1627,7 +1613,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   - A new Claude ask (kind `ask`, stored, under the cap of 64): a matching
     allow while `access/<owner>` still lists the profile (read again each
     time, failing closed; PLAN S20) gives the pending answer `allow, by:
-    session-allow`; else an `agent:` owner or no live owner stream gives
+    session-allow`; else an `agent:` owner or no live owner attachment gives
     `deny, by: kernel, reason: no-owner`; else it opens for the owner. A
     kernel-answered ask never enters `open` and makes no `waiting` turn.
     A check is never answered so. Past quota the ask is not stored and is
@@ -1897,7 +1883,7 @@ below is an `unknown` entry, never an ask or a decision.
 4. `ask-resolved` reads its `by`. A Claude ask or check gets **one**
    decision entry, written **once, when it closes**, never at the kernel's
    `answer`. When the kernel answers a Claude ask itself (the owner's
-   `answer`, a session allow, the "no owner stream" deny of 9.6), it keeps
+   `answer`, a session allow, the "no owner attachment" deny of 9.6), it keeps
    that answer as the ask's **pending answer** (`{outcome, by, for?, reason?}`,
    in the session record, so it survives a restart, 9.3) and writes no decision entry yet.
    While an ask has a pending answer it counts as decided: a second `answer`
@@ -1919,8 +1905,8 @@ below is an `unknown` entry, never an ask or a decision.
      host denied it, or `claude` cancelled it); so `expired` after a pending
      answer gives this one decision, never a second;
    - at the kernel's own closing steps: `cancel`, an `interrupt` of a Claude
-     provider stream before `initialized` (reason `cancel`), and restart step R4
-     (9.3) and the provider stream's `ended` (3). The entry is the pending
+     provider event pipe before `initialized` (reason `cancel`), and restart step R4
+     (9.3) and the provider event pipe closure (3). The entry is the pending
      answer, what the kernel answered (whether it reached `claude` is not
      known: the request may not have applied, or the checked provider may
      still have held it; 14, "Not protected"); an open ask or check with no
@@ -1972,18 +1958,19 @@ objection", never an allow. A client shows a check as a pending check or a
 decision line, with no answer buttons; the kernel offers no answer options for
 it.
 
-**Adapter state** (S35). A mod instance keeps no memory between calls (host
-6: a new store per call), so the Claude adapter's state for a provider
-stream (the tool calls it has seen, thinking so far, whether `result` and
-the idle line came) is kept in `adapter/<stream>` (9.1), read and written once
-per items call with the stream's `last`, and deleted with `stream/<id>`. A
-deferred or failed call rolls it back with the rest. From the items it reads
-the kernel also takes the `initialized` item's `workspace` (4.6) and the
-`system/init` line's `session_id` (the record's `claude-uuid`, for a later
-resume, 9.3 R5; only a uuid, `8-4-4-4-12` hex digits, as host 19.3 takes a
-launch's `session`: another id is not kept, and the next launch starts a new
-Claude session, S36) and `cwd` (the record's `folder`, once, 4.6; S36); none gives
-an entry.
+**Adapter state.** The long-lived kernel instance keeps the live Claude
+adapter while a provider event reader exists. `adapter/<session>` persists
+only the bounded parse cursor and completed event state needed across a
+commit; it is keyed by kernel session, not a host stream id. A provider
+`started.session` routing token is tagged with the host generation and
+cleared on a restart, or when that provider reports `gone` after its own
+instance recreation. No adapter state can make a stale token authoritative.
+Each received event is parsed, appended and committed before its live
+notification is queued. A failed commit leaves no notification; a retry
+rechecks the cursor and does not append the same completed event twice.
+The adapter takes `initialized.workspace`, `system/init.session_id` (when a
+valid UUID for later resume) and `cwd` (the first plain absolute folder)
+into the session record. Unknown Claude lines remain `unknown` entries.
 
 Libraries: `claude-codes` (types only) and `agent-client-protocol-schema`
 (v1). An unknown Claude line never fails: the adapter falls back to `unknown`
@@ -2264,9 +2251,7 @@ hand-published provider release that bypasses `release.sh` may
 trust the dev default `local/agent` (a local mod with slug `agent`), and that
 script checks the channel publisher after signing but before a public site push; a late
 `consent-pending` is misleading if a wrapped line is forged and the host
-check disagrees; a legacy `stream/<id>` key without `launching` may reopen
-its folder-consent wait on a late `Consent(Some)` after initialization (page
-only; the console's Stop then sends `cancel`, ending the stream); a failed
+check disagrees; a failed
 replacement in `MemState` cannot exhibit host rollback; a reused ask id on
 the replacement stream gets a second decision; a legacy key without
 `launching` that holds a consent or has `last > 0` is interrupted, not
@@ -2302,7 +2287,7 @@ was deployed.
 **Not protected (continued):** Work already compiled when its profile is edited, goes stale or is withdrawn: a Claude turn running on its start's launch flags and an OpenAI tool job already dispatched, and FIFO jobs of a pre-stage-F loop on an edited profile, go on to their end (no new input or launch follows, 9.10), except that `withdraw` ends them, in batches (9.10 "The batch": at most 16 turns, or 21 when a batch's first cascade alone passes 16) that the kernel's own timer completes, so ending them all can take several firings; a script in the kernel's page, or a loopback client acting as it (V27), can at any time ask the app to open the profile manager, and the participant may grant it believing the manager asked; while the participant holds the profile manager open, a script running in its page or a client on the same page connection can read what the manager shows (profiles, clients, entries, offers) and raise questions, so the participant may be asked a question she did not start (the pairing code shows which window asks; a `store` question names the changed fields, not their values, which the manager shows); the manager and the console are documents of one origin, so a script in the console can open or script the manager's window and call through its connection: the connection binding stops a second client (a loopback agent), not a script of the kernel's own origin; such an agent can keep raising `manage` questions, and each of the participant's own `open` calls cancels its question and asks hers, so a loop costs her only refusals, and disabling the client's mod in the app ends it; a script in the page can end the lease or take access away (`withdraw`, `forget`) while the lease is open, never widen anything; a manager action whose answer arrives after the participant pressed Close asks for the clients again, so the closed view gives way to a lease error (`manager/src/manager.ts` line 123, the action crossing Close; it shows an error, grants nothing; S170 r1); a client is its watane identity: an update of the mod under the same identity keeps its entries (as watane keeps its own consents across an update, 8), and a mod that later takes a `local/<slug>` identity a removed mod held inherits that identity's entries, since the kernel hears of no removal (an open question ends at the host; a granted entry stays until withdrawn; install-generation binding, S133 P1.12, later); a superseding `allow` at the host's stream cap is refused `too-many` and the old question stays open (9.10 "Allowing" step 3), failing closed; the participant's own answer to a wide profile, shown whole; a changed offer is seen only when the page collects, and until then the adopted text she answered for runs (9.10); a same-name offer from another mod can mark an adoption stale, failing closed, or, by offering the old text again, keep a changed offer looking unchanged, since a collect names no source (AGT-F-2 holds per offered text: the adopted text never changes without her answer); a hostile offering mod can crowd the 64 offers a collect keeps; the judge account reaches any `POST` path of the origin the
 participant entered; `claude` itself within its limits; a prompt injection within
 what the profile allows; an allowed package-runner word (`test`, `install`, `add`, `ci`, `uv pip`, `sync`, ...) runs the project's own scripts, and an allowed command's own options (`git -c`, GNU `sed`'s `e`) can run others, and so can an allowed first word that the list of 4.1 misses (no such list is complete): inside the shell grant's sandbox (4.2) only, whose allowlisted names can reach loopback, LAN and link-local addresses (V27, breached; the shell grant waits on the human), and only for a profile the participant made or adopted (AGT-F-2) with that allow rule; kept client keys are charged forever (9.3), so owners acting together can fill the kernel's account for good: an accepted limit until a later slice frees kept keys (PLAN); plan usage; another program of the same user
-(spec 6); a reader that takes the first of two equal keys would read a stored line `{"i":7,…,"i":4}` differently (every reader here, serde_json and `JSON.parse`, takes the last, and the `i` of a line's place overrides it anyway, 9.4); a duplicate key nested in an ask's `input` is read last-wins, so the ask shows the call that will run only while the host serializes the item itself (watane `host/src/agent/claude/control.rs`, 4.5) rather than passing `claude`'s bytes (the host rule of 4.5 step 4); a checked provider, a trusted holder that forwards every host item, can push its own `ask-resolved` or a false `outcome`, and no rule tells its item from the host's on a `direct: false` stream: the record then shows a decision `claude` did not get, or closes an ask the host still holds (the host denies it at its `expires-at`), the record only, since no tool runs because of it (the kernel's answers reach `claude` only through that provider, which may deny any call anyway, 10); a check whose hook times out: `claude` starts its hook timer when it writes the line, a little before the host pushes the item, so an answer that lands in that gap is recorded (`answered`, `none`) while `claude` already blocked the tool, the record only (the checked provider answers 2 s before its deadline, 10, so only a stuck provider reaches it); at the kernel's own closing steps (`cancel`, a Claude `interrupt` before `initialized`, R4, the provider stream's `ended`, 9.8 rule 4) the decision can differ from what `claude` did: a pending answer is recorded although the request may not have applied or the checked provider may have held it (an `allow` the judge never cleared, while no tool runs, as the process or stream is gone), and an open check is recorded `deny, by: kernel` although the provider's `none` may have reached the host, and the tool run, with its `answered` item lost at the stream's end: the record only; a Bash session allow holds the text of one command, and that command can reach other files after an allowed `cd` or a change to a file it reads (inside the sandbox, 9.6); a `WebFetch` session allow on a host also reaches the same host with or without `www.` when the allowed server redirects there (`claude`'s own redirect rule, 9.6). The subagent slash-prompt probe V26 held and the shell network probe V27 breached (16).
+(spec 6); a reader that takes the first of two equal keys would read a stored line `{"i":7,…,"i":4}` differently (every reader here, serde_json and `JSON.parse`, takes the last, and the `i` of a line's place overrides it anyway, 9.4); a duplicate key nested in an ask's `input` is read last-wins, so the ask shows the call that will run only while the host serializes the item itself (watane `host/src/agent/claude/control.rs`, 4.5) rather than passing `claude`'s bytes (the host rule of 4.5 step 4); a checked provider, a trusted holder that forwards every host item, can push its own `ask-resolved` or a false `outcome`, and no rule tells its item from the host's on a `direct: false` stream: the record then shows a decision `claude` did not get, or closes an ask the host still holds (the host denies it at its `expires-at`), the record only, since no tool runs because of it (the kernel's answers reach `claude` only through that provider, which may deny any call anyway, 10); a check whose hook times out: `claude` starts its hook timer when it writes the line, a little before the host pushes the item, so an answer that lands in that gap is recorded (`answered`, `none`) while `claude` already blocked the tool, the record only (the checked provider answers 2 s before its deadline, 10, so only a stuck provider reaches it); at the kernel's own closing steps (`cancel`, a Claude `interrupt` before `initialized`, R4, the provider event pipe closure, 9.8 rule 4) the decision can differ from what `claude` did: a pending answer is recorded although the request may not have applied or the checked provider may have held it (an `allow` the judge never cleared, while no tool runs, as the process or stream is gone), and an open check is recorded `deny, by: kernel` although the provider's `none` may have reached the host, and the tool run, with its `answered` item lost at the stream's end: the record only; a Bash session allow holds the text of one command, and that command can reach other files after an allowed `cd` or a change to a file it reads (inside the sandbox, 9.6); a `WebFetch` session allow on a host also reaches the same host with or without `www.` when the allowed server redirects there (`claude`'s own redirect rule, 9.6). The subagent slash-prompt probe V26 held and the shell network probe V27 breached (16).
 
 **Not protected (continued):** A refusal reason may name the profile's refused
 rules to the root session; an oversized refusal is replaced by one fixed row
@@ -2731,7 +2716,7 @@ of `spec/VISION.md`.
     `tool` or `input` is `unknown` and the open one is unchanged; the same
     `tool` and `input` is an ask; after the open one is resolved, another
     input is an ask again.
-76. (9.3, 9.8 rule 4) Kernel crate: the provider stream's `ended` on a
+76. (9.3, 9.8 rule 4) Kernel crate: the provider event pipe closure on a
     `running` or `waiting` session closes each open or pending ask (the two
     decision entries of case 73 (f)) and then ends the turn `idle {failed
     {error: provider-ended}}` in the same call: exactly one `turn` entry
@@ -2749,7 +2734,7 @@ of `spec/VISION.md`.
 77. (9.3 "Past", 9.4 "The short decision") Kernel crate: with the
     account at the ceiling (account plus reserve), each of `cancel`,
     `interrupt` without a replacement, a provider item that ends the turn
-    `stopped {limit: quota}` (and sends `Request::Interrupt`) and a provider
+    `stopped {limit: quota}` (and sends provider `interrupt`) and a provider
     stream's `ended` succeeds, ends the turn, frees what it holds (the
     provider stream's slot and keys, the session's timer) and charges what it
     wrote to both accounts and the record's `bytes`; `say`, `start` and
