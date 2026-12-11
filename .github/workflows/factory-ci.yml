@@ -67,10 +67,10 @@ jobs:
       - name: watane-dev from watane's Linux release (a mod's gate needs it)
         if: needs.scope.outputs.code != 'false' && hashFiles('wit/world.wit') != ''
         env:
-          WATANE_VERSION: 0.1.4
+          WATANE_VERSION: 0.1.5-rc.5
           # The archive's digest, pinned here: release assets can be replaced, a commit here cannot (S281 F1.1).
           # A new version: take its line from that release's SHA256SUMS, after checking the archive yourself.
-          WATANE_SHA256: 03789f96930b83ec0d83dc618943210a4a5391bef0244cf5811156a83aab28e5
+          WATANE_SHA256: b1dbbe0adcd46dfad991ea71f5640f6ab5eab0f100ac416b0ff3dd3d8578a389
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"

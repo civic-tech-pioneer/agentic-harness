@@ -19,19 +19,19 @@ jobs:
         with:
           persist-credentials: false
       # The release archive supplies watane for C5. Build watane-dev from the
-      # pinned source below because the archive's dev binary embeds older WIT.
+      # pinned source below for the same host WIT used by the mock.
       - name: Install Watane binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.1.5-rc.1 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
+          gh release download v0.1.5-rc.5 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
       - name: Build Watane dev and fake Claude from pinned source
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin c480f1188516d0c5f7191084a07885f8f65c5d22
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9a079907875ba54ebc81c80e6dc3d985b6c884e1
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
           cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
