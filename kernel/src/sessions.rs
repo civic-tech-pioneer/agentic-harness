@@ -3063,7 +3063,8 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Err(KernelError::Busy("no session deadline is free".into()));
         }
         let launch = if backend == Backend::Claude {
-            Some(self.launch_of(&rec, rec.claude_uuid.is_some())?)
+            let resume = rec.claude_uuid.is_some() && self.may_resume_provider(&rec);
+            Some(self.launch_of(&rec, resume)?)
         } else {
             None
         };
