@@ -462,7 +462,9 @@ fn review_f1_7_provider_end_keeps_its_consent_cause_on_the_turn() {
         "alice",
         &session,
         turn,
-        DriveOutcome::Failed("provider-ended: consent-refused".into()),
+        DriveOutcome::ProviderEnded {
+            cause: Some("consent-refused".into()),
+        },
     )
     .unwrap();
     let rec = Record::load(&mut k.state, &session).unwrap();

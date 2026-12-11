@@ -647,6 +647,7 @@ pub enum DriveOutcome {
     Interrupted,
     Limit(String),
     Failed(String),
+    ProviderEnded { cause: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3285,6 +3286,10 @@ impl<S: State, H: Host> Kernel<S, H> {
             DriveOutcome::Interrupted => Stop::Interrupted,
             DriveOutcome::Limit(limit) => Stop::Stopped { limit },
             DriveOutcome::Failed(error) => Stop::Failed { error, cause: None },
+            DriveOutcome::ProviderEnded { cause } => Stop::Failed {
+                error: "provider-ended".into(),
+                cause,
+            },
         };
         let mut acct = self.accounts(caller);
         let now = self.host.now();
