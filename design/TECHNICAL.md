@@ -1331,12 +1331,11 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   adapters (9.8) or the kernel itself, under a session id the kernel made;
   never a kind or id a caller names.
 - `attach(session, after, caps)` returns a direct `stream<list<u8>>`.
-  The kernel's in-instance writer reads a bounded snapshot of entries with
-  `i > after`, registers a live cursor under the same ordering gate, sends
-  the snapshot and `synced`, then drains committed live updates. An owner
-  error is the first in-band `{ "type":"error", "code":..., "message":... }`
-  item followed by closure. A second attach ends the old writer. A drop
-  removes the writer without changing the session or drive.
+  In M2 the kernel reads a bounded snapshot of entries with `i > after`,
+  sends the snapshot and `synced`, then polls committed entries for live
+  delivery. An owner error is the first in-band
+  `{ "type":"error", "code":..., "message":... }` item followed by closure.
+  An attachment does not own or cancel the session or its drive.
 - **Replay bound.** `attach` sends at most 128 entries or 2 MiB. If more are
   behind, its first item is `{"type":"error","code":"behind",
   "message":"Read pages before attaching","through":<last>}` and it closes.
@@ -1347,13 +1346,25 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   2.3) entries and 2 MiB. `last` is the session's highest stored index when the call
   ran (the high-water mark), so a client paging backwards knows where the
   live end is.
-- **Live backpressure.** One pipe item is in flight. Its writer awaits
+- **Live backpressure target (after watane#626).** One pipe item is in flight. Its writer awaits
   capacity; completed entries remain durable. A slow or dropped reader
   cannot hold a drive's state commit or model step: the in-instance
   broadcaster has a bounded per-attachment queue, closes a lagging writer
   when full, and the owner reattaches from its last index. The queue is
   populated only after `state.commit` and drains in commit order. The
   snapshot/registration gate prevents a gap between replay and live.
+  **M2 known limit (AGT-F-8, AGT-F-59).** Watane rc.5 isolates component
+  calls and does not notify the producer when its stream reader drops; its
+  awaited write cannot be cancelled or used as a bounded nonblocking send.
+  A responsive owner still gets bounded replay, `synced` and committed live
+  entries in order, and may page then reattach from the last index. The M2
+  writer can wait on a slow reader, cannot close it `lagging` when full, and
+  cannot promptly end a dropped or replaced reader. The second-attach and
+  bounded-work clauses of AGT-F-8 remain open to that extent. Watane#626
+  tracks the reader-drop notice and bounded stream-write ABI. Once it lands,
+  add the attachment watcher, bounded per-reader queue and served
+  drop/backpressure tests; the public async client WIT need not change.
+  This is the deputy's approved M2 deferral, which the human may veto.
 - **Chunk reads.** A `read` page (at most 256 entries and 2 MiB) reads at
   most one chunk per entry it returns, plus the partial chunk at each end:
   at most 258 chunks and at most 2 MiB + 320 KiB (a partial 64 KiB chunk at
@@ -1483,9 +1494,18 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   it at once (decision entry `by: owner`), `{allow, for: session}` is refused
   `{field: "decision"}` (no scope function for a toolset's tool), and the ask
   has no `reach`.
-- An ask goes to the owner when it has an attached stream; otherwise, and for
+- After the attachment watcher is available, an ask goes to the owner when it has an attached stream; otherwise, and for
   an `agent:` owner, it is denied. Kernel asks expire after `ask-expiry`
   (an `ask` deadline of the session's timer, 9.3; at the timer cap the ask is denied `timers`); Claude asks after 10 minutes (the host). A kernel ask that reaches its `ask-expiry` is denied, reason `expired`, as the host denies a Claude ask at its 10 minutes (4.5); an `ask-expiry` of 0 denies at once. The session is not allowed anything by it.
+- **M2 known limit (Claude owner asks).** Watane rc.5 cannot verify that a
+  reader remains attached when a separate awaited Claude drive receives an
+  ask (watane#626; 9.4). The direct wrapper therefore passes
+  `owner_attached=false` and denies the ask even if a responsive owner has
+  the attach stream open. It does not persist an attached bit that could
+  authorize an ask after the reader left. Stored session allows and explicit
+  owner decisions retain their native rules, but owner-present routing for
+  newly received Claude asks waits for the watcher and served detach tests.
+  This fail-closed M2 deferral is the deputy's decision; the human may veto it.
 - For Claude, rules went in as flags; the broker sees only asks. The kernel's own answer to a Claude ask (the owner's, a session allow, the "no owner attachment" deny above) is kept as a pending answer; its decision entry is written when the ask closes (9.8 rule 4). A session holds at most 64 open asks and checks with the pending answers counted in (9.3); an ask past that is denied at once, `by: kernel`, reason `busy`.
 - **Session allows: scope keys** (the human, 2026-11-21: "Session allows
   use a scope key per tool: a pure scope function turns a call's input into
