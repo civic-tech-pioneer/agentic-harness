@@ -2940,7 +2940,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // An OpenAI replacement sends its request before the first write; with no replacement the
         // session's loop is stopped below (9.5).
         let mut openai = match rec.backend.as_str() {
-            "openai" => Some(self.openai_prelaunch(&rec, replacement, &slots, &acct, true)?),
+            "openai" => Some(self.openai_prelaunch(&rec, None, &slots, &acct, true)?),
             _ => None,
         };
         let now = self.host.now();
@@ -3000,19 +3000,48 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         let (open, resume) = plan;
         if let Some(input) = replacement {
-            let send = match started {
-                Some(_) => None,
-                None => live,
-            };
-            self.start_turn(
-                &mut rec,
-                past,
-                input.to_string(),
-                resume,
-                send,
-                now,
-                &mut work,
-            )?;
+            if rec.backend == "openai" {
+                let mut q = Queue::load(&mut self.state, session);
+                q.push(input.to_string())?;
+                q.save(&mut self.state, session)?;
+                self.append_live(
+                    &mut rec,
+                    NewEntry {
+                        kind: "message".into(),
+                        uuid: None,
+                        body: json!({"role":"user","content":user_content(input)}),
+                    },
+                    now,
+                    &mut work,
+                )?;
+                self.turn_to(
+                    &mut rec,
+                    past,
+                    Turn::Idle {
+                        stop: Stop::AwaitingDrive,
+                        seconds: None,
+                        tools: None,
+                        tokens: None,
+                    },
+                    now,
+                    &mut work,
+                )?;
+                work.pushes.push(Push::of(session, q.push_value()));
+            } else {
+                let send = match started {
+                    Some(_) => None,
+                    None => live,
+                };
+                self.start_turn(
+                    &mut rec,
+                    past,
+                    input.to_string(),
+                    resume,
+                    send,
+                    now,
+                    &mut work,
+                )?;
+            }
         }
         if let Some(t) = started {
             self.open_provider(t, &mut rec, &mut slots, &mut acct)?;
@@ -3262,6 +3291,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut jobs = Vec::new();
         let mut provider = String::new();
         if rec.boot == slots.boot {
+            if rec.backend == "openai"
+                && rec.drive_active
+                && self
+                    .loop_load(&rec.id)
+                    .is_some_and(|ls| matches!(ls.phase, crate::openai::run::Phase::Driving { .. }))
+            {
+                slots.request = slots.request.saturating_sub(1);
+                acct.owner.close_request(slots.boot);
+                slot_freed = true;
+            }
             for s in &rec.streams {
                 let bytes = self.state.get(&stream_key(s));
                 let kind = bytes.and_then(|b| serde_json::from_slice::<StreamKey>(&b).ok());
