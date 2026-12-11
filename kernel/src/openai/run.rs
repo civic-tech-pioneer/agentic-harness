@@ -784,7 +784,14 @@ impl<S: State, H: Host> Kernel<S, H> {
         input: &str,
         turn: u64,
     ) -> Result<(), KernelError> {
+        let first_drive = self.loop_load(&rec.id).is_none();
         let mut ls = self.loop_for(rec);
+        if first_drive && !ls.skill_listing.is_empty() {
+            // The first driven request advertises this compiled listing. Keep the matching
+            // files before the turn starts so later profile edits cannot change a skill result.
+            let skills = self.compiled_of(rec).skills;
+            skill::save(&mut self.state, &rec.id, skills)?;
+        }
         ls.reset_turn();
         if ls.too_large {
             let summary = self.summary_text(rec);
@@ -868,8 +875,8 @@ impl<S: State, H: Host> Kernel<S, H> {
             return LoopState::default();
         }
         let compiled = self.compiled_of(rec);
-        // Recovery from a missing loop has no trusted listing to advertise.
-        Self::loop_from_profile(compiled, &[])
+        let skills = compiled.skills.clone();
+        Self::loop_from_profile(compiled, &skills)
     }
 
     pub(crate) fn loop_from_profile(compiled: Profile, skills: &[Skill]) -> LoopState {
