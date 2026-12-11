@@ -2542,7 +2542,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                                     },
                                 )?;
                                 let mut acct = self.accounts(owner);
-                                self.finish(None, &mut acct)?;
+                                // This is the terminal failure left by an already ended drive.
+                                // Charge its replay key through the same reserved cleanup path
+                                // as drive_end, even when the byte cap remains reached.
+                                self.finish_as(None, &mut acct, true)?;
                                 return Ok(Ok(RoleBegin::Replay(Err(failure))));
                             }
                         }
