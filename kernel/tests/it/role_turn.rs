@@ -65,6 +65,8 @@ fn review_r2_failed_finish_leaves_no_retry_that_never_resolves() {
     });
     assert!(finish.is_err(), "{finish:?}");
     let (again, state, host) = call::run(state, host, |k| {
+        k.limits.account_bytes = 1;
+        k.limits.reserve_bytes = 0;
         k.role_turn_begin_step("alice", "key", "p", "hello")
     });
     let again = again.unwrap().unwrap();
