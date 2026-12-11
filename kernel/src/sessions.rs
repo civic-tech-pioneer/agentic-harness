@@ -257,6 +257,8 @@ pub enum RoleBegin {
 enum RoleStored {
     Pending {
         turn: u64,
+        #[serde(default)]
+        boot: u64,
     },
     Done {
         turn: u64,
@@ -2413,14 +2415,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         {
             return match stored {
                 RoleStored::Done { result, .. } => Ok(RoleBegin::Replay(result)),
-                RoleStored::Pending { turn } => {
+                RoleStored::Pending { turn, boot } => {
                     let id = session
                         .ok_or_else(|| RoleFailure::Failed("role key has no session".into()))?;
                     let rec = Record::load(&mut self.state, &id);
-                    if rec
-                        .as_ref()
-                        .is_none_or(|r| r.boot < slots.boot || r.owner != owner)
-                    {
+                    if rec.as_ref().is_none_or(|r| {
+                        boot != slots.boot || r.boot < slots.boot || r.owner != owner
+                    }) {
                         let failure =
                             RoleFailure::Failed("restart: pending role turn lost its drive".into());
                         if let Some(mut rec) = rec.filter(|r| r.owner == owner) {
@@ -2586,7 +2587,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 ))
             };
         }
-        if !matches!(stored, RoleStored::Pending { turn: t } if t == turn) {
+        if !matches!(stored, RoleStored::Pending { turn: t, .. } if t == turn) {
             return Err(RoleFailure::Refused(
                 "role-turn key belongs to another turn".into(),
             ));
@@ -2914,7 +2915,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                 caller,
                 key,
                 Some(&id),
-                &RoleStored::Pending { turn: 1 },
+                &RoleStored::Pending {
+                    turn: 1,
+                    boot: _slots.boot,
+                },
             )?;
         } else {
             self.key_put("start", caller, key, None, &id)?;
