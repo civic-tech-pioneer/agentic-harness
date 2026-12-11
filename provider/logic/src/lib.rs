@@ -2,7 +2,10 @@
 wit_bindgen::generate!({ path: "../wit", world: "claude-code", generate_all });
 
 use exports::mods::claude_code::sessions::{Guest, Started};
+use futures::channel::oneshot;
+use futures::future::{Either, select};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use watane::host::claude_session::Session;
@@ -16,6 +19,47 @@ const KERNEL: &str = match option_env!("AGENT_KERNEL_IDENTITY") {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static SESSIONS: LazyLock<Mutex<BTreeMap<String, Arc<Session>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
+// A nested caller may drop start after the host session exists but before its id is delivered.
+// The watcher stays in that start task until events or an explicit interrupt takes over.
+static START_WATCHES: LazyLock<Mutex<BTreeMap<String, oneshot::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+async fn until_cancel<T>(
+    work: impl Future<Output = T>,
+    cancel: impl Future<Output = ()>,
+) -> Option<T> {
+    futures::pin_mut!(work, cancel);
+    match select(work, cancel).await {
+        Either::Left((value, _)) => Some(value),
+        Either::Right(_) => None,
+    }
+}
+
+fn disarm_start_watch(id: &str) {
+    if let Some(disarm) = START_WATCHES.lock().unwrap().remove(id) {
+        let _ = disarm.send(());
+    }
+}
+
+fn watch_start(id: &str) {
+    let (disarm, ready) = oneshot::channel();
+    START_WATCHES.lock().unwrap().insert(id.to_string(), disarm);
+    let id = id.to_string();
+    drop(spawn_local(async move {
+        if until_cancel(ready, watane::host::caller::on_cancel())
+            .await
+            .is_none()
+        {
+            // Even if this cancelled call refuses interrupt, dropping the owned host resource
+            // closes the Claude session through watane's resource destructor.
+            let session = SESSIONS.lock().unwrap().remove(&id);
+            if let Some(session) = session {
+                let _ = session.interrupt().await;
+            }
+        }
+        START_WATCHES.lock().unwrap().remove(&id);
+    }));
+}
 
 fn is_kernel(identity: &str) -> bool {
     identity.as_bytes() == KERNEL.as_bytes()
@@ -147,23 +191,53 @@ impl Guest for Mod {
             return Err(StartError::NotOwner);
         }
         let session = if wants_shell(&launch) {
-            watane::host::claude_code_shell::start(&launch)?
-                .session
-                .await?
+            let starting = watane::host::claude_code_shell::start(&launch)?;
+            until_cancel(
+                async { starting.session.await },
+                watane::host::caller::on_cancel(),
+            )
+            .await
+            .ok_or(StartError::Gone)??
         } else {
-            watane::host::claude_code::start(&launch)?.session.await?
+            let starting = watane::host::claude_code::start(&launch)?;
+            until_cancel(
+                async { starting.session.await },
+                watane::host::caller::on_cancel(),
+            )
+            .await
+            .ok_or(StartError::Gone)??
         };
-        if let Some(text) = input_text(&input)
-            && let Err(error) = session.say(text).await
-        {
+        if let Some(text) = input_text(&input) {
+            match until_cancel(session.say(text), watane::host::caller::on_cancel()).await {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    let _ = session.interrupt().await;
+                    return Err(bad_input(error));
+                }
+                None => {
+                    let _ = session.interrupt().await;
+                    return Err(StartError::Gone);
+                }
+            }
+        }
+        if watane::host::caller::cancelled() {
             let _ = session.interrupt().await;
-            return Err(bad_input(error));
+            return Err(StartError::Gone);
         }
         let id = format!("p{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
         SESSIONS
             .lock()
             .unwrap()
             .insert(id.clone(), Arc::new(session));
+        watch_start(&id);
+        if watane::host::caller::cancelled() {
+            let session = SESSIONS.lock().unwrap().remove(&id);
+            disarm_start_watch(&id);
+            if let Some(session) = session {
+                let _ = session.interrupt().await;
+            }
+            return Err(StartError::Gone);
+        }
         Ok(Started {
             session: id,
             direct: true,
@@ -179,8 +253,10 @@ impl Guest for Mod {
         };
         let Ok((mut host_events, ended)) = session.events() else {
             SESSIONS.lock().unwrap().remove(&id);
+            disarm_start_watch(&id);
             return one_item(error_item("gone", ""));
         };
+        disarm_start_watch(&id);
         let (mut writer, reader) = wit_stream::new();
         drop(spawn_local(async move {
             use futures::future::{Either, select};
@@ -212,6 +288,7 @@ impl Guest for Mod {
                 }
             }
             SESSIONS.lock().unwrap().remove(&id);
+            disarm_start_watch(&id);
         }));
         reader
     }
@@ -225,7 +302,11 @@ impl Guest for Mod {
     }
 
     async fn interrupt(id: String) -> Result<(), SessionError> {
-        session(&id)?.interrupt().await
+        let result = session(&id)?.interrupt().await;
+        if result.is_ok() {
+            disarm_start_watch(&id);
+        }
+        result
     }
 
     async fn compact(id: String) -> Result<(), SessionError> {
@@ -259,10 +340,8 @@ mod tests {
     #[test]
     fn cancelled_start_drops_the_pending_host_future() {
         let dropped = Cell::new(false);
-        let result = futures::executor::block_on(until_cancel(
-            Never(&dropped),
-            futures::future::ready(()),
-        ));
+        let result =
+            futures::executor::block_on(until_cancel(Never(&dropped), futures::future::ready(())));
         assert!(result.is_none());
         assert!(dropped.get());
     }
