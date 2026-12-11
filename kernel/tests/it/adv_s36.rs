@@ -3,6 +3,7 @@
 //! only what the participant saw").
 
 use agent_kernel::active::Slots;
+use agent_kernel::adapters::claude::{facts, unread_init, ClaudeAdapter, Fact};
 use agent_kernel::*;
 use serde_json::{json, Value};
 
@@ -33,25 +34,48 @@ fn kernel() -> K {
     Kernel::new(st, host)
 }
 
-fn started(k: &mut K) -> (String, String) {
+fn started(k: &mut K) -> (String, u64) {
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    (id, t)
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    (id, turn)
 }
 
 fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
-fn feed(k: &mut K, t: &str, n: &mut u64, raw: &[String]) {
-    let lines = raw
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (*n + 1 + i as u64, l.as_bytes().to_vec()))
-        .collect();
-    k.provider_lines(t, lines).unwrap();
-    *n += raw.len() as u64;
+fn feed(k: &mut K, id: &str, turn: u64, raw: &[String]) {
+    let mut adapter = ClaudeAdapter::new();
+    for line in raw {
+        let body = line.as_bytes();
+        let found = facts(body);
+        let events: Vec<ProviderEvent> = if found.is_empty() {
+            unread_init(body)
+                .then_some(ProviderEvent::Folder(None))
+                .into_iter()
+                .chain(
+                    adapter
+                        .line(body, k.host.now)
+                        .into_iter()
+                        .map(ProviderEvent::Out),
+                )
+                .collect()
+        } else {
+            found
+                .into_iter()
+                .map(|fact| match fact {
+                    Fact::Workspace(v) => ProviderEvent::Workspace(v),
+                    Fact::ConsentPending(v) => ProviderEvent::Consent(Some(v)),
+                    Fact::Session(v) => ProviderEvent::ClaudeSession(v),
+                    Fact::Folder(v) => ProviderEvent::Folder(v),
+                })
+                .collect()
+        };
+        for event in events {
+            k.drive_claude_event("alice", id, turn, event).unwrap();
+        }
+    }
 }
 
 fn init(cwd: Option<&str>) -> String {
@@ -80,13 +104,12 @@ fn stored_ask(k: &mut K, s: &str, id: &str) -> Value {
 #[test]
 fn adv_s36_escaped_unread_init_does_not_use_up_the_first_init() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
+    let (s, turn) = started(&mut k);
     // `\u0069` is `i`: the subtype reads `init`, but the line never holds the bytes `"init"`.
     let esc = format!("{}u0069nit", '\\');
     let dup = format!(r#"{{"type":"system","subtype":"{esc}","cwd":"/x","cwd":"/x"}}"#);
     assert!(!dup.contains("\"init\""));
-    feed(&mut k, &t, &mut n, &[dup, init(Some("/w"))]);
+    feed(&mut k, &s, turn, &[dup, init(Some("/w"))]);
     assert!(rec(&mut k, &s).init_seen, "the first init was not used up");
     assert_eq!(rec(&mut k, &s).folder, None);
 }
@@ -97,12 +120,11 @@ fn adv_s36_escaped_unread_init_does_not_use_up_the_first_init() {
 #[test]
 fn adv_s36_unparsable_init_does_not_use_up_the_first_init() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
+    let (s, turn) = started(&mut k);
     let bad = format!(
         r#"{{"type":"system","subtype":"init","session_id":"{UUID}","cwd":"/x","model":"\ud800"}}"#
     );
-    feed(&mut k, &t, &mut n, &[bad, init(Some("/w"))]);
+    feed(&mut k, &s, turn, &[bad, init(Some("/w"))]);
     assert!(rec(&mut k, &s).init_seen, "the first init was not used up");
     assert_eq!(rec(&mut k, &s).folder, None);
 }

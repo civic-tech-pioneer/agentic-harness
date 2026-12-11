@@ -10,6 +10,21 @@ type K = Kernel<MemState, FakeHost>;
 
 const IN: &str = r#"[{"type":"text","text":"load"}]"#;
 
+// The numbered host stream remains a native compatibility path. Direct drives
+// have no stream key, so install that seam explicitly for the P09 cost checks.
+fn legacy_provider(k: &mut K, id: &str) -> String {
+    let stream = "t1".to_string();
+    let key = format!("stream/{stream}");
+    let bytes = serde_json::to_vec(&json!({"session": id, "kind": "provider"})).unwrap();
+    k.state.put(&key, bytes.clone()).unwrap();
+    let mut r = Record::load(&mut k.state, id).unwrap();
+    r.add_stream(stream.clone()).unwrap();
+    r.bytes += (key.len() + bytes.len()) as u64;
+    r.save(&mut k.state).unwrap();
+    k.host.next_stream = 1;
+    stream
+}
+
 fn delta(n: u64) -> Vec<u8> {
     json!({"type":"stream_event","session_id":"fake","uuid":"u","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":format!("delta {n} ")}}})
         .to_string()
@@ -30,8 +45,8 @@ fn entry(n: u64) -> Vec<u8> {
 fn cost_after(n: u64) -> u64 {
     let mut k: K = Kernel::new(MemState::new(), FakeHost::default());
     let id = k.start("page", "k", "scratch", "{}", IN).unwrap().value;
+    let t = legacy_provider(&mut k, &id);
     k.attach("page", &id, 0).unwrap();
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
     let mut seq = 0;
     let mut feed = |k: &mut K, body: Vec<u8>| {
         seq += 1;
@@ -75,8 +90,8 @@ fn ac5_state_bytes_per_entry_at_10_and_10_000() {
 fn case56_a_text_delta_reads_no_record() {
     let mut k: K = Kernel::new(MemState::new(), FakeHost::default());
     let id = k.start("page", "k", "scratch", "{}", IN).unwrap().value;
+    let t = legacy_provider(&mut k, &id);
     k.attach("page", &id, 0).unwrap();
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
     k.provider_lines(&t, vec![(1, entry(1))]).unwrap();
     k.state.reset_counts();
     k.provider_lines(&t, vec![(2, delta(0))]).unwrap();
