@@ -5179,7 +5179,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                     let idle = Turn::Idle {
                         stop: match out.limit {
                             Some(limit) => Stop::Stopped { limit },
-                            None => Stop::Completed,
+                            None => match out.failure {
+                                Some(error) => Stop::Failed { error, cause: None },
+                                None => Stop::Completed,
+                            },
                         },
                         seconds: None,
                         tools: None,
