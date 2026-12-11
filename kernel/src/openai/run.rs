@@ -444,7 +444,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         turn: u64,
         json_bytes: &[u8],
     ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
-        self.driven_step(owner, session, turn, |this, rec, ls, cx| {
+        let mut result = self.driven_step(owner, session, turn, |this, rec, ls, cx| {
             let status = ls
                 .drive_status
                 .ok_or_else(|| KernelError::Backend("the response head is missing".into()))?;
@@ -503,7 +503,16 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             }
             Ok(())
-        })
+        })?;
+        if self
+            .loop_load(session)
+            .is_some_and(|ls| matches!(ls.phase, Phase::Ready { .. }))
+        {
+            let next = self.drive_openai_resume(owner, session, turn)?;
+            result.pushes.extend(next.pushes);
+            result.value = next.value;
+        }
+        Ok(result)
     }
 
     pub fn drive_openai_end(

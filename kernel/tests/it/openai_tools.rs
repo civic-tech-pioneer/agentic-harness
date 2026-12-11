@@ -278,6 +278,36 @@ fn ac1_driven_active_builtin_name_collision_refuses_description() {
 }
 
 #[test]
+fn ac1_driven_toolset_consent_refusal_ends_before_any_request_or_call() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let progress = k.toolset_progress("alice", &id, turn, "notes").unwrap();
+    assert!(progress
+        .pushes
+        .iter()
+        .any(|p| p.value["state"]["activity"]["what"] == "notes"));
+    let ended = k
+        .toolset_failed("alice", &id, turn, "consent-refused(notes)")
+        .unwrap();
+    assert_eq!(ended.value, Some(agent_kernel::openai::OpenAiNext::Done));
+    assert!(matches!(rec(&mut k, &id).turn,
+        Turn::Idle { stop: Stop::Failed { ref error, .. }, .. } if error == "consent-refused(notes)"));
+    assert_eq!(slots(&mut k).request, 0);
+    assert_eq!(
+        k.toolset_described("alice", &id, turn, vec![tool("notes_a", true, true)])
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert!(k
+        .host
+        .calls
+        .iter()
+        .all(|c| !matches!(c, HostCall::ToolsCall { .. } | HostCall::HttpsStart { .. })));
+}
+
+#[test]
 fn ac3_driven_restart_reissues_only_idempotent_call_under_same_key() {
     let mut k = kernel();
     let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
@@ -485,25 +515,29 @@ fn entries(k: &mut K, owner: &str, id: &str, kind: &str) -> Vec<Value> {
 fn ac1_the_first_request_opens_and_describes_the_toolsets_and_lists_the_tools() {
     let mut k = kernel();
     let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
-    let order: Vec<&HostCall> = k
-        .host
-        .calls
-        .iter()
-        .filter(|c| {
-            matches!(
-                c,
-                HostCall::ToolsOpen { .. }
-                    | HostCall::ToolsDescribe { .. }
-                    | HostCall::HttpsStart { .. }
-            )
-        })
-        .collect();
-    assert!(matches!(order[0], HostCall::ToolsOpen { toolsets } if toolsets == &["notes"])); // AGT-F-26 only the session's approved toolsets are opened
-    assert!(matches!(order[1], HostCall::ToolsDescribe { handle } if handle == "h1"));
-    assert!(matches!(order[2], HostCall::HttpsStart { .. }));
-    assert_eq!(order.len(), 3); // F-AGENT-7 the toolsets of the profile are all an agent reaches
-    assert_eq!(rec(&mut k, &id).handle.as_deref(), Some("h1"));
-    let b = body_of(&starts(&k)[0]);
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert!(intent.request.is_none());
+    assert_eq!(
+        k.toolset_begin("alice", &id, intent.turn).unwrap(),
+        Some(vec!["notes".into()])
+    );
+    let first = k
+        .toolset_described(
+            "alice",
+            &id,
+            intent.turn,
+            vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(first)) = first.value else {
+        panic!("expected model request")
+    };
+    assert!(k.host.calls.iter().all(|c| !matches!(
+        c,
+        HostCall::ToolsOpen { .. } | HostCall::ToolsDescribe { .. } | HostCall::HttpsStart { .. }
+    )));
+    assert_eq!(rec(&mut k, &id).handle, None);
+    let b = body_of(&serde_json::from_str::<Value>(&first).unwrap());
     assert_eq!(
         b["tools"],
         json!([
@@ -513,39 +547,39 @@ fn ac1_the_first_request_opens_and_describes_the_toolsets_and_lists_the_tools() 
              "parameters":{"type":"object","properties":{"q":{"type":"string"}}},"strict":false},
         ])
     );
-    let first = starts(&k)[0]["body"].as_str().unwrap().to_string();
+    let first_body = serde_json::from_str::<Value>(&first).unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let tools_bytes = |body: &str| {
         let a = body.find("\"tools\":").unwrap();
         let z = body.find(",\"tool_choice\"").unwrap();
         body[a..z].to_string()
     };
     // The same bytes in every later request, and nothing opened again.
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![sse_head(), completed(&[call_of("c1", "notes_a", "{}")])],
-    );
-    let j = jobs(&mut k, &id);
-    finish(&mut k, &j[0].1, json!(1));
-    let all = starts(&k);
-    assert_eq!(all.len(), 2);
-    assert_eq!(
-        tools_bytes(all[1]["body"].as_str().unwrap()),
-        tools_bytes(&first)
-    );
-    let opens = k
-        .host
-        .calls
-        .iter()
-        .filter(|c| {
-            matches!(
-                c,
-                HostCall::ToolsOpen { .. } | HostCall::ToolsDescribe { .. }
-            )
-        })
-        .count();
-    assert_eq!(opens, 2);
+    k.drive_openai_head("alice", &id, intent.turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        intent.turn,
+        &completed(&[call_of("c1", "notes_a", "{}")]),
+    )
+    .unwrap();
+    let calls = k.tool_calls_ready("alice", &id, intent.turn).unwrap();
+    assert_eq!(calls.value.len(), 1);
+    let next = k
+        .tool_call_end("alice", &id, intent.turn, "c1", Ok("1".into()))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(next)) = next.value else {
+        panic!("expected continuation")
+    };
+    let next_body = serde_json::from_str::<Value>(&next).unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(tools_bytes(&next_body), tools_bytes(&first_body));
+    assert!(starts(&k).is_empty());
 }
 
 #[test]
@@ -555,11 +589,13 @@ fn ac1_a_profile_with_no_toolsets_opens_nothing_and_sends_no_tools() {
         vec![tool("notes_a", true, true)],
     );
     let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(k.toolset_begin("alice", &id, intent.turn).unwrap(), None);
     assert!(!k.host.calls.iter().any(|c| matches!(
         c,
         HostCall::ToolsOpen { .. } | HostCall::ToolsDescribe { .. }
     )));
-    let b = body_of(&starts(&k)[0]);
+    let b = body_of(&serde_json::from_str::<Value>(intent.request.as_deref().unwrap()).unwrap());
     assert!(b.get("tools").is_none());
     assert_eq!(rec(&mut k, &id).handle, None);
 }
@@ -751,34 +787,43 @@ fn ac2_an_allowed_call_runs_at_once_a_denied_one_runs_nothing() {
         &profile(r#","allow":["notes_*"],"deny":["notes_b"]"#),
         vec![tool("notes_a", true, true), tool("notes_b", true, false)],
     );
-    let id = session_with_calls(
-        &mut k,
+    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described(
         "alice",
-        "k",
-        &[
+        &id,
+        turn,
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    )
+    .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        turn,
+        &completed(&[
             call_of("c1", "notes_a", r#"{"q":"x"}"#),
             call_of("c2", "notes_b", "{}"),
-        ],
-    );
-    let ran = calls_of(&k);
-    assert_eq!(ran.len(), 1);
-    assert_eq!(
-        ran[0],
-        (
-            "h1".into(),
-            format!("{id}/c1"),
-            "notes_a".into(),
-            r#"{"q":"x"}"#.into()
-        )
-    );
+        ]),
+    )
+    .unwrap();
+    let ran = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(ran.value.len(), 1);
+    assert_eq!(ran.value[0].key, format!("{id}/c1"));
+    assert_eq!(ran.value[0].tool, "notes_a");
+    assert_eq!(ran.value[0].args, r#"{"q":"x"}"#);
     assert_eq!(lp(&mut k, &id)["state"], "tools");
-    let j = jobs(&mut k, &id);
-    assert_eq!(j.len(), 1);
-    finish(&mut k, &j[0].1, json!("done"));
-    let reqs = starts(&k);
-    assert_eq!(reqs.len(), 2);
+    assert_eq!(slots(&mut k).job, 1);
+    let next = k
+        .tool_call_end("alice", &id, turn, "c1", Ok(r#""done""#.into()))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(next)) = next.value else {
+        panic!("expected continuation")
+    };
+    let next: Value = serde_json::from_str(&next).unwrap();
     assert_eq!(
-        outputs(&reqs[1]),
+        outputs(&next),
         [
             (
                 "c2".to_string(),
@@ -787,6 +832,7 @@ fn ac2_an_allowed_call_runs_at_once_a_denied_one_runs_nothing() {
             ("c1".to_string(), r#""done""#.to_string()),
         ]
     );
+    assert!(calls_of(&k).is_empty());
 }
 
 #[test]
@@ -860,15 +906,30 @@ fn ac2_dont_ask_denies_what_no_rule_allows() {
     );
     let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
     attached(&mut k, "alice", &id);
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![sse_head(), completed(&[call_of("c2", "notes_b", "{}")])],
-    );
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described(
+        "alice",
+        &id,
+        turn,
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    )
+    .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    let next = k
+        .drive_openai_event(
+            "alice",
+            &id,
+            turn,
+            &completed(&[call_of("c2", "notes_b", "{}")]),
+        )
+        .unwrap();
     assert!(rec(&mut k, &id).open.is_empty());
+    let Some(agent_kernel::openai::OpenAiNext::Request(next)) = next.value else {
+        panic!("expected continuation")
+    };
     assert_eq!(
-        outputs(&starts(&k)[1]),
+        outputs(&serde_json::from_str::<Value>(&next).unwrap()),
         [(
             "c2".to_string(),
             r#"{"error":"denied by the profile"}"#.to_string()

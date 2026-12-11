@@ -11,7 +11,7 @@ use crate::openai::run::{Cx, LoopState, OpenAiNext, Pending, Phase};
 use crate::openai::skill::{self, SKILL};
 use crate::openai::task::TASK;
 use crate::profile::PreToolCheck;
-use crate::record::{Deadline, OpenAsk, Record, Stop, Turn, DEADLINES, OPEN_ASKS};
+use crate::record::{Activity, Deadline, OpenAsk, Record, Stop, Turn, DEADLINES, OPEN_ASKS};
 use crate::rules::{glob, Rules, Verdict};
 use crate::sessions::{wire_update, Called, Host, Kernel, Push, StreamKey, Tool};
 use crate::state::State;
@@ -227,6 +227,37 @@ fn job_result(body: &[u8]) -> (String, bool) {
 impl<S: State, H: Host> Kernel<S, H> {
     // ---- opening the toolsets
 
+    pub fn toolset_progress(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        what: &str,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        self.driven_step(owner, session, turn, |_, rec, _, cx| {
+            if let Turn::Running { since, .. } = rec.turn {
+                cx.work.pushes.push(Push::of(
+                    &rec.id,
+                    crate::sessions::turn_push(&Turn::Running {
+                        since,
+                        activity: Some(Activity::Consent { what: what.into() }),
+                    }),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn toolset_failed(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        cause: &str,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        self.drive_openai_end(owner, session, turn, Some(cause))
+    }
+
     pub fn toolset_begin(
         &mut self,
         owner: &str,
@@ -269,7 +300,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 "this profile has no toolset to describe".into(),
             ));
         }
-        let result = self.driven_step(owner, session, turn, |_, rec, ls, _| {
+        let result = self.driven_step(owner, session, turn, |_, rec, ls, cx| {
             for tool in &tools {
                 if builtin_task(rec, ls, &tool.name) || builtin_skill(ls, &tool.name) {
                     return Err(KernelError::Backend(format!(
@@ -293,6 +324,11 @@ impl<S: State, H: Host> Kernel<S, H> {
                     .collect(),
             });
             ls.toolset_turn = Some(turn);
+            if matches!(rec.turn, Turn::Running { .. }) {
+                cx.work
+                    .pushes
+                    .push(Push::of(&rec.id, crate::sessions::turn_push(&rec.turn)));
+            }
             if ls.calls.iter().any(|c| c.st == CallState::Reissue) {
                 for call in &mut ls.calls {
                     if call.st == CallState::Reissue {
@@ -680,6 +716,12 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Ok(());
         }
         if rec.drive_active {
+            if ls.calls.is_empty() {
+                ls.phase = Phase::Ready {
+                    wait: None,
+                    attempt: 0,
+                };
+            }
             return Ok(());
         }
         self.settle_calls(rec, ls, cx, true)
