@@ -254,21 +254,31 @@ fn ac2_a_say_that_queues_or_uses_a_live_stream_is_never_refused() {
 }
 
 #[test]
-fn ac3_items_go_by_stream_id() {
+fn ac3_drive_events_require_the_owner_session_and_claimed_turn() {
     let mut k = kernel();
     let id = start(&mut k, "alice", "k1");
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     k.host.calls.clear();
-    // an unknown id changes nothing
+    // Unknown sessions and other owners cannot inject provider events.
     k.state.reset_counts();
     let snap = dump(&k);
-    let c = k.provider_item("nope", idle(Stop::Completed)).unwrap();
-    assert!(c.pushes.is_empty());
+    assert_eq!(
+        k.drive_claude_event("alice", "nope", turn, idle(Stop::Completed))
+            .unwrap_err(),
+        KernelError::UnknownSession("nope".into())
+    );
+    assert_eq!(
+        k.drive_claude_event("bob", &id, turn, idle(Stop::Completed))
+            .unwrap_err(),
+        KernelError::NotOwner
+    );
     assert_eq!(dump(&k), snap);
     assert!(k.host.calls.is_empty());
-    assert_eq!(k.state.get_keys(), ["stream/nope"]);
     assert_eq!(k.state.counts().puts, 0);
-    // a known id acts on its session
-    let c = k.provider_item("t1", idle(Stop::Completed)).unwrap();
+    // The owner with the claimed turn can commit the event.
+    let c = k
+        .drive_claude_event("alice", &id, turn, idle(Stop::Completed))
+        .unwrap();
     // the `turn` entry, then the turn item
     assert_eq!(c.pushes.len(), 2);
     assert_eq!(c.pushes[0].session, id);
@@ -305,19 +315,30 @@ fn ac4_counts_follow_opens_ends_deletes_and_cancels() {
 fn ac5_ended_frees_the_slot_and_keys() {
     let mut k = kernel();
     let id = start(&mut k, "alice", "k1");
-    k.provider(&id, ProviderEvent::Out(adapters::Out::default()))
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_claude_event(
+        "alice",
+        &id,
+        turn,
+        ProviderEvent::Out(adapters::Out::default()),
+    )
+    .unwrap();
+    k.drive_claude_event("alice", &id, turn, ProviderEvent::Ended)
         .unwrap();
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
-    assert!(k.state.get("stream/t1").is_none());
+    assert!(!rec(&mut k, &id).drive_active);
     assert!(rec(&mut k, &id).streams.is_empty());
     assert_eq!(Slots::load(&mut k.state).provider, 0);
     let u = usage(&mut k, "alice");
     assert_eq!(u.provider_at(1), 0);
-    // its later items find no key
+    // A stale event cannot publish or write after the drive ends.
     k.state.reset_counts();
     k.host.calls.clear();
-    let c = k.provider_item("t1", idle(Stop::Completed)).unwrap();
-    assert!(c.pushes.is_empty());
+    assert_eq!(
+        k.drive_claude_event("alice", &id, turn, idle(Stop::Completed))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
     assert_eq!(k.state.counts().puts, 0);
     assert!(k.host.calls.is_empty());
 }
