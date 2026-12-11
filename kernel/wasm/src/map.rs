@@ -638,6 +638,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_r2_aborted_role_step_keeps_the_role_error_case() {
+        let quota = role_step_error(KernelError::Quota("sessions at their limit".into()));
+        assert!(matches!(quota, wit::RoleError::Unavailable(_)), "{quota:?}");
+        let capacity = role_step_error(KernelError::Capacity("no session timer".into()));
+        assert!(matches!(capacity, wit::RoleError::Unavailable(_)), "{capacity:?}");
+        let key = role_step_error(KernelError::TooLarge(256));
+        assert!(matches!(key, wit::RoleError::Refused(_)), "{key:?}");
+        let state = role_step_error(KernelError::State(agent_kernel::state::StateError::Conflict));
+        assert!(matches!(state, wit::RoleError::Failed(_)), "{state:?}");
+    }
+
+    #[test]
     fn revoked_drive_uses_stable_access_cause() {
         let error = wit::Error::Refused(vec![wit::Refusal {
             field: "profile".into(),

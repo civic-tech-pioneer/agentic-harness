@@ -22,6 +22,32 @@ fn effects(k: &K) -> usize {
         .count()
 }
 
+#[test]
+fn review_r2_failed_finish_leaves_no_retry_that_never_resolves() {
+    let mut state = MemState::new();
+    state.put("profile/p", br#"{"backend":"claude","tools":[]}"#.to_vec()).unwrap();
+    crate::fixture_access::put(&mut state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    Slots { boot: 1, ..Slots::default() }.save(&mut state).unwrap();
+    let host = FakeHost { generation: 1, now: 1000, ..FakeHost::default() };
+    let (begin, state, host) = call::run(state, host, |k| k.role_turn_begin_step("alice", "key", "p", "hello"));
+    let RoleBegin::Pending { session, turn, .. } = begin.unwrap().unwrap() else { panic!() };
+    let (claim, state, host) = call::run(state, host, |k| k.role_drive_begin("alice", &session));
+    claim.unwrap();
+    let (end, state, host) = call::run(state, host, |k| k.drive_end("alice", &session, turn, DriveOutcome::Failed("x".into())));
+    end.unwrap();
+    let (finish, state, host) = call::run(state, host, |k| {
+        k.limits.account_bytes = 1;
+        k.limits.reserve_bytes = 0;
+        k.role_turn_finish_step("alice", "key", &session, turn, Err(RoleFailure::Failed("cancelled".into())))
+    });
+    assert!(finish.is_err(), "{finish:?}");
+    let (again, state, host) = call::run(state, host, |k| k.role_turn_begin_step("alice", "key", "p", "hello"));
+    let again = again.unwrap().unwrap();
+    let (claim, _, _) = call::run(state, host, |k| k.role_drive_begin("alice", &session));
+    assert!(matches!(again, RoleBegin::Replay(_)) || !matches!(claim, Err(KernelError::Busy(_))),
+        "retry hangs: {again:?} then {claim:?}");
+}
+
 fn kernel(profile: &str) -> K {
     let mut state = MemState::new();
     state.put("profile/p", profile.as_bytes().to_vec()).unwrap();
