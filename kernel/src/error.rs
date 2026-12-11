@@ -54,6 +54,7 @@ pub enum KernelError {
     Behind(u64),
     TooLarge(u64),
     Busy(String),
+    Capacity(String),
 }
 
 impl From<StateError> for KernelError {
@@ -78,6 +79,7 @@ impl KernelError {
             KernelError::Behind(_) => "behind",
             KernelError::TooLarge(_) => "too-large",
             KernelError::Busy(_) => "busy",
+            KernelError::Capacity(_) => "capacity",
         }
     }
 }
@@ -113,6 +115,7 @@ impl fmt::Display for KernelError {
             KernelError::Behind(n) => write!(f, "behind: {n} entries stored, page with read"),
             KernelError::TooLarge(n) => write!(f, "too-large: over the limit of {n} bytes"),
             KernelError::Busy(cap) => write!(f, "busy: {cap}"),
+            KernelError::Capacity(cap) => write!(f, "capacity: {cap}"),
         }
     }
 }

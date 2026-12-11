@@ -232,9 +232,10 @@ pub enum RoleFailure {
 impl RoleFailure {
     fn from_kernel(error: KernelError) -> Self {
         match error {
-            KernelError::Quota(_) | KernelError::Busy(_) | KernelError::Backend(_) => {
-                Self::Unavailable(error.to_string())
-            }
+            KernelError::Quota(_)
+            | KernelError::Busy(_)
+            | KernelError::Capacity(_)
+            | KernelError::Backend(_) => Self::Unavailable(error.to_string()),
             KernelError::Refused(_) | KernelError::TooLarge(_) | KernelError::QueueFull => {
                 Self::Refused(error.to_string())
             }
@@ -1175,6 +1176,13 @@ impl<S: State, H: Host> Kernel<S, H> {
             )));
         }
         Ok(())
+    }
+
+    fn drive_capacity(error: KernelError) -> KernelError {
+        match error {
+            KernelError::Busy(message) => KernelError::Capacity(message),
+            other => other,
+        }
     }
 
     /// The session's live provider stream and whether it is `direct`: the first of its `streams`
@@ -3077,22 +3085,25 @@ impl<S: State, H: Host> Kernel<S, H> {
             .parse::<Backend>()
             .map_err(KernelError::Backend)?;
         self.refuse_past(&acct)?;
-        Self::room(&rec)?;
-        active::check_room(&slots)?;
+        Self::room(&rec).map_err(Self::drive_capacity)?;
+        active::check_room(&slots).map_err(Self::drive_capacity)?;
         if backend == Backend::Claude {
-            self.check_provider(&slots, &acct)?;
+            self.check_provider(&slots, &acct)
+                .map_err(Self::drive_capacity)?;
         } else if slots.request >= self.limits.request
             || acct.owner.request_at(slots.boot) >= self.limits.owner_request
         {
-            return Err(KernelError::Busy("no OpenAI request slot is free".into()));
+            return Err(KernelError::Capacity(
+                "no OpenAI request slot is free".into(),
+            ));
         }
         if rec.deadlines.is_empty()
             && (slots.timers >= self.limits.timers || acct.owner.timers >= self.limits.owner_timers)
         {
-            return Err(KernelError::Busy("no session timer is free".into()));
+            return Err(KernelError::Capacity("no session timer is free".into()));
         }
         if rec.deadlines.len() >= crate::record::DEADLINES {
-            return Err(KernelError::Busy("no session deadline is free".into()));
+            return Err(KernelError::Capacity("no session deadline is free".into()));
         }
         let launch = if backend == Backend::Claude {
             let resume = rec.claude_uuid.is_some() && self.may_resume_provider(&rec);
