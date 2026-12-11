@@ -109,6 +109,7 @@ pub struct LoopState {
     pub turn_steps: u32,
     /// Original absolute turn deadline while a usage pause owns the only session timer.
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Remaining working milliseconds when a usage pause suspends the turn deadline.
     pub paused_turn_deadline: Option<u64>,
     /// Failed or denied calls in a row, for `max-tool-errors`; a success resets it.
     #[serde(skip_serializing_if = "is_zero32")]
@@ -588,18 +589,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             None => 0,
         };
         let now = self.host.now();
-        if ls.paused_turn_deadline.is_some_and(|at| now >= at) {
-            self.drive_end(
-                owner,
-                session,
-                turn,
-                crate::sessions::DriveOutcome::Limit("turn-deadline".into()),
-            )?;
-            return Ok(Called {
-                value: Some(OpenAiNext::Done),
-                pushes: Vec::new(),
-            });
-        }
         if now < at {
             return Ok(Called {
                 value: Some(OpenAiNext::WaitUntil(at)),
@@ -639,10 +628,10 @@ impl<S: State, H: Host> Kernel<S, H> {
         if let Some(deadline) = deadline {
             rec.deadlines.retain(|d| d.what != deadline);
         }
-        if let Some(at) = ls.paused_turn_deadline.take() {
+        if let Some(remaining) = ls.paused_turn_deadline.take() {
             rec.add_deadline(Deadline {
                 what: "turn-deadline".into(),
-                at,
+                at: now.saturating_add(remaining),
             })?;
         }
         ls.phase = Phase::Driving { turn, attempt };
@@ -1499,11 +1488,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         cx: &mut Cx,
         until: Option<u64>,
     ) -> Result<(), KernelError> {
+        // A usage pause suspends working-time accounting for this turn.
         ls.paused_turn_deadline = rec
             .deadlines
             .iter()
             .find(|d| d.what == "turn-deadline")
-            .map(|d| d.at);
+            .map(|d| d.at.saturating_sub(cx.now));
         rec.deadlines
             .retain(|d| d.what != RETRY && d.what != RESUME && d.what != "turn-deadline");
         let at = until

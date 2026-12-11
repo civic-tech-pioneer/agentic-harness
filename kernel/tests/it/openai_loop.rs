@@ -942,7 +942,7 @@ fn ac5_a_usage_limit_pauses_until_the_reset_and_resumes_by_itself() {
         rec(&mut k, &id).deadlines,
         [Deadline {
             what: "turn-deadline".into(),
-            at: 1_000_000 + 1_800_000
+            at: until + 1_800_000
         }]
     );
     assert_eq!(slots(&mut k).timers, 1);
