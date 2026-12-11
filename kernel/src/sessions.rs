@@ -1808,8 +1808,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(None)
     }
 
-    /// An item not stored past its quota ends an active turn `stopped {limit: quota}` and sends
-    /// `Request::Interrupt` (9.3 "Any call when past").
+    /// An item not stored past its quota closes every ask and ends the active drive once.
     fn stop_at_quota(
         &mut self,
         rec: &mut Record,
@@ -1818,6 +1817,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         work: &mut Work,
     ) -> Result<(), KernelError> {
         if matches!(rec.turn, Turn::Running { .. } | Turn::Waiting { .. }) {
+            self.close_all_with(rec, past, "quota", at, work, false)?;
             let stopped = Turn::Idle {
                 stop: Stop::Stopped {
                     limit: "quota".to_string(),
@@ -1827,6 +1827,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 tokens: None,
             };
             self.turn_to(rec, past, stopped, at, work)?;
+            rec.drive_active = false;
             self.send_interrupt(rec, work);
         }
         Ok(())
@@ -3584,7 +3585,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         .unwrap_or_else(|| key.last == 0 && key.consent.is_none())
                 });
         let mut plan = (false, false);
-        if replacement.is_some() {
+        if replacement.is_some() && rec.backend != "claude" {
             Self::room(&rec)?;
             if !was {
                 active::check_room(&slots)?;
@@ -3666,7 +3667,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         let (open, resume) = plan;
         if let Some(input) = replacement {
-            if rec.backend == "openai" {
+            if rec.backend == "openai" || rec.backend == "claude" {
                 let mut q = Queue::load(&mut self.state, session);
                 q.push(input.to_string())?;
                 q.save(&mut self.state, session)?;
