@@ -373,15 +373,21 @@ fn s148_delegate_skill_admission_state_bytes_at_limit() {
     }
     let root = k.start("alice", "load", "root", "{}", IN).unwrap().value;
     let before = k.state.counts();
-    reply(
-        &mut k,
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
         &root,
-        &[call_of(
+        turn,
+        &completed(&[call_of(
             "one",
             "task",
             r#"{"profile":"worker","input":"A"}"#,
-        )],
-    );
+        )]),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let after = k.state.counts();
     let read = after.bytes_read - before.bytes_read;
     let written = after.bytes_written - before.bytes_written;
