@@ -63,6 +63,7 @@ fn adv_s20_reused_id_of_a_pending_ask_takes_a_second_answer() {
     let mut k = kernel();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     let mut a = ClaudeAdapter::new();
     feed(&mut k, &mut a, &id, ask_line("a1", "/w/x"));
     k.answer("alice", &id, "k1", "a1", r#"{"deny":true}"#)
@@ -86,6 +87,7 @@ fn adv_s20_reused_id_of_a_pending_ask_gets_two_decisions() {
     let mut k = kernel();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     let mut a = ClaudeAdapter::new();
     feed(&mut k, &mut a, &id, ask_line("a1", "/w/x"));
     k.answer("alice", &id, "k1", "a1", r#"{"deny":true}"#)
