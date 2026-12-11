@@ -98,6 +98,27 @@ fn completed(i: u64, o: u64, output: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
+fn drive_feed(k: &mut K, id: &str, turn: u64, items: Vec<Vec<u8>>) -> Vec<Push> {
+    let mut pushes = Vec::new();
+    for (i, item) in items.into_iter().enumerate() {
+        let next = if i == 0 {
+            let h: Value = serde_json::from_slice(&item).unwrap();
+            k.drive_openai_head(
+                "alice",
+                id,
+                turn,
+                h["status"].as_u64().unwrap() as u16,
+                h["headers"]["content-type"].as_str().unwrap(),
+            )
+            .unwrap()
+        } else {
+            k.drive_openai_event("alice", id, turn, &item).unwrap()
+        };
+        pushes.extend(next.pushes);
+    }
+    pushes
+}
+
 #[test]
 fn ac1_driven_request_is_durable_and_single_claim() {
     let mut k = kernel();
@@ -291,12 +312,12 @@ fn timer_after(k: &K, id: &str) -> Vec<u64> {
 }
 
 #[test]
-fn ac1_start_sends_one_request_and_no_provider() {
+fn ac1_drive_begin_commits_one_request_and_no_provider() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let calls = starts(&k);
-    assert_eq!(calls.len(), 1);
-    let req = &calls[0];
+    assert!(starts(&k).is_empty());
+    let intent = k.drive_begin("alice", &id).unwrap();
+    let req: Value = serde_json::from_str(intent.request.as_deref().unwrap()).unwrap();
     let keys: Vec<&str> = req
         .as_object()
         .unwrap()
@@ -317,7 +338,7 @@ fn ac1_start_sends_one_request_and_no_provider() {
     );
     assert_eq!(req["account"], "openai");
     assert_eq!(req["idle-s"], 90);
-    let b = body_of(req);
+    let b = body_of(&req);
     assert_eq!(b["model"], "gpt-5");
     assert_eq!(b["instructions"], "You are Alice's helper.");
     assert_eq!(
@@ -332,25 +353,33 @@ fn ac1_start_sends_one_request_and_no_provider() {
         .calls
         .iter()
         .any(|c| matches!(c, HostCall::StartProvider { .. })));
-    let stream = stream_of(&mut k, &id);
-    let key: Value =
-        serde_json::from_slice(&k.state.get(&format!("stream/{stream}")).unwrap()).unwrap();
-    assert_eq!(key["kind"], "request");
-    assert_eq!(key["session"], id.as_str());
+    assert_eq!(intent.session, id);
+    assert_eq!(intent.turn, 1);
     assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
     assert_eq!(slots(&mut k).request, 1);
-    assert_eq!(lp(&mut k, &id)["state"], "requesting");
-    assert_eq!(rec(&mut k, &id).streams, [stream]);
+    assert_eq!(lp(&mut k, &id)["state"], "driving");
+    assert!(rec(&mut k, &id).streams.is_empty());
+    assert!(starts(&k).is_empty());
 }
 
 #[test]
-fn ac1_a_host_that_refuses_the_request_refuses_the_start_and_writes_nothing() {
+fn ac1_a_host_transport_error_does_not_run_during_prepare() {
     let mut k = kernel();
     k.host.https_error = Some("destination".into());
-    let before = k.state.len();
-    let e = k.start("alice", "k", "o", "{}", IN).unwrap_err();
-    assert_eq!(e, KernelError::Backend("destination".into()));
-    assert_eq!(k.state.len(), before);
+    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert!(intent.request.is_some());
+    let next = k
+        .drive_openai_end("alice", &id, intent.turn, Some("destination"))
+        .unwrap();
+    assert_eq!(next.value, Some(agent_kernel::openai::OpenAiNext::Done));
+    assert!(matches!(
+        turn(&mut k, &id),
+        Turn::Idle {
+            stop: Stop::Failed { .. },
+            ..
+        }
+    ));
     assert!(starts(&k).is_empty());
 }
 
@@ -359,12 +388,14 @@ fn ac2_the_reply_streams_is_stored_and_ends_the_turn() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
     k.attach("alice", &id, 0).unwrap();
-    let s = stream_of(&mut k, &id);
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert!(intent.request.is_some());
     k.host.calls.clear();
     let reply = message("hello");
-    let c = feed(
+    let pushes = drive_feed(
         &mut k,
-        &s,
+        &id,
+        intent.turn,
         vec![
             sse_head(),
             delta("hel"),
@@ -380,7 +411,7 @@ fn ac2_the_reply_streams_is_stored_and_ends_the_turn() {
             ),
         ],
     );
-    assert_eq!(c.value, SinkOutcome::Taken);
+    assert!(!pushes.is_empty());
     // The deltas, the whole message and the usage reached the owner stream.
     let pushed: Vec<Value> = k
         .host
@@ -416,12 +447,19 @@ fn ac2_the_reply_streams_is_stored_and_ends_the_turn() {
     assert_eq!(l["state"], "idle");
     assert_eq!(l["steps"], 1);
     assert_eq!(l["next"], 3);
-    // The slot is freed at the stream's ended.
-    assert_eq!(slots(&mut k).request, 1);
-    k.provider_ended_with(&s, None).unwrap();
+    // Completion frees the slot inside the drive transition.
     assert_eq!(slots(&mut k).request, 0);
-    assert!(k.state.get(&format!("stream/{s}")).is_none());
-    assert!(rec(&mut k, &id).streams.iter().all(|x| x != &s));
+    assert_eq!(
+        rec(&mut k, &id).streams.len(),
+        1,
+        "only the attached owner stream remains"
+    );
+    assert_eq!(
+        k.drive_openai_end("alice", &id, intent.turn, None)
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
 }
 
 #[test]
@@ -519,27 +557,31 @@ fn ac3_an_overlay_appends_to_the_instructions_once() {
         )
         .unwrap()
         .value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    let request: Value = serde_json::from_str(intent.request.as_deref().unwrap()).unwrap();
     assert_eq!(
         lp(&mut k, &id)["instructions"],
         "You are Alice's helper.\n\nBe brief."
     );
     assert_eq!(
-        body_of(&starts(&k)[0])["instructions"],
+        body_of(&request)["instructions"],
         "You are Alice's helper.\n\nBe brief."
     );
+    assert!(starts(&k).is_empty());
 }
 
 #[test]
 fn ac4_a_stream_that_closes_before_completing_fails_the_turn_and_stores_nothing() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
-    feed(
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    drive_feed(
         &mut k,
-        &s,
+        &id,
+        claim,
         vec![sse_head(), delta("par"), item_done(&message("partial"))],
     );
-    k.provider_ended_with(&s, None).unwrap();
+    k.drive_openai_end("alice", &id, claim, None).unwrap();
     assert_eq!(
         turn(&mut k, &id),
         idle(
@@ -764,11 +806,17 @@ fn ac6_retries_back_off_then_pause_with_the_error_kept() {
 fn ac6_a_400_ends_the_turn_with_the_error() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
     let body = json!({"error":{"message":"bad model"}})
         .to_string()
         .into_bytes();
-    feed(&mut k, &s, vec![head(400, "application/json"), body]);
+    drive_feed(
+        &mut k,
+        &id,
+        claim,
+        vec![head(400, "application/json"), body],
+    );
+    k.drive_openai_end("alice", &id, claim, None).unwrap();
     assert_eq!(
         turn(&mut k, &id),
         idle(
