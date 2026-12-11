@@ -384,7 +384,9 @@ queue. A live event is enqueued only after the entry's `state.commit` succeeds,
 in commit order. Thus replay, marker and live contain each committed index
 once even when a drive commits during attach. Dropping the stream removes
 only this attachment. A second attach closes its predecessor. Backpressure
-suspends the writer; no timer polls it.
+suspends the writer. In M2 the attachment writer checks for committed
+updates every 50 ms; reader-drop detection and bounded backpressure have
+the 9.4 known limit until Watane#626 lands.
 
 `role-turn` is one awaited C5-async call. It checks pinned access and rejects
 any profile with tools, shell, web, delegates or other interactive asks. The
@@ -442,8 +444,10 @@ larger than the host's pair allowance closes, and the producer treats closure
 as cancellation. A page attachment is a direct kernel stream. Its writer is
 spawned in the long-lived kernel instance, not a fresh call instance; it
 replays, sends `synced`, then drains the ordered live queue of 2.3 and 9.4.
-The host closes returned stream ends when the caller's call ends. The writer
-observes closure, removes the attachment, and never cancels the session.
+The host closes returned stream ends when the caller's call ends. In M2 the
+writer checks for committed updates every 50 ms and cannot promptly observe
+a quiet reader's drop; the 9.4 known limit covers its cleanup and bounded
+delivery. An attachment drop never cancels the session.
 Provider and account event readers await their input pipes and use the same
 cancellation branch as `caller.on-cancel`. The stream carries no authority
 beyond its call: every action still checks owner, origin, grant and consent.
@@ -815,6 +819,8 @@ in-instance broadcaster sees it. Host `session`, `toolset`, response future,
 body stream and attachment writer live only in reactor memory; no synthetic
 stream id or deferred host effect is persisted. The durable record keeps
 only session/turn number, keys, pending intent, transcript and deadlines.
+In M2 the attachment side checks committed state every 50 ms and has the
+reader-drop and backpressure limit of 9.4.
 It may also keep the provider's opaque `started.session` string with the
 host boot generation for adapter routing. That string is neither a WIT
 resource handle nor authority: it is invalid after a restart, is cleared by
@@ -920,6 +926,9 @@ Before a drive exists, the visible state and first turn entry are
 `running` before its first effect. A dropped drive consumes that input and
 commits `idle {interrupted}`; a repeated `drive` cannot rerun it. The owner
 may send a new input for a new numbered turn.
+The M2 attachment writer checks for committed updates every 50 ms; its
+reader-drop and bounded-delivery limits are in 9.4 and do not change who
+owns the drive.
 
 
 Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `backend`, `title`,
@@ -1364,6 +1373,12 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   tracks the reader-drop notice and bounded stream-write ABI. Once it lands,
   add the attachment watcher, bounded per-reader queue and served
   drop/backpressure tests; the public async client WIT need not change.
+  The unchecked provider has the same reader-drop gap: while its event host
+  is quiet, it cannot notice that the kernel dropped the reader, and retains
+  the provider session and its in-memory `SESSIONS` entry. Explicit Stop
+  interrupts that session. Once Watane#626 supplies a reader-drop notice,
+  watch the provider reader and release the session without waiting for its
+  next write (S424 r1 A1.1).
   This is the deputy's approved M2 deferral, which the human may veto.
 - **Chunk reads.** A `read` page (at most 256 entries and 2 MiB) reads at
   most one chunk per entry it returns, plus the partial chunk at each end:
@@ -1453,13 +1468,26 @@ own Stop even if a provider's native limit does not fire.
 A retryable error shows `paused` or `retrying` activity and awaits a bounded,
 cancellable backoff in the same drive task. A usage limit records
 `paused {until}` and its durable timer; the timer may resume only under the
-bound owner's origin (2.1, 7). The retry count is at most six and a seventh
+bound owner's origin (2.1, 7). A decided usage pause suspends the kernel's
+30-minute `turn-deadline`: remove the active deadline while paused, retain
+its unspent working time, and restore only that remainder when the reset
+lets the turn work again. The pause itself does not spend the turn's working
+time; at most 30 minutes of work in total may elapse before `turn-deadline`
+stops it (AGT-F-60). The retry count is at most six and a seventh
 failure ends with a named cause. A response without a complete final step
 ends `failed`. Stop, caller drop, consent withdrawal or a deadline drops the
 response and tool futures and commits one terminal turn. An owner may call
 `answer` during the drive's wait; it commits the decision, wakes the drive,
 and the drive performs only the allowed action. The kernel checks the pinned
 profile access again before each new model or tool operation.
+
+**M2 known limit (paused OpenAI root after restart).** A root paused for a
+usage limit can retain its old `drive-active` claim across a host restart.
+`drive_begin` then returns `busy` until its owner interrupts that session;
+the paused turn does not resume automatically. This is a liveness limit,
+requiring both a usage pause and a restart, not authority to start work in
+another owner's call. Undo: reconcile the old claim on restart and allow the
+owner's next drive to take the recorded pause when it is due (S424 r1 A1.4).
 
 At most eight model requests run across the kernel, four per origin client;
 a new drive beyond either cap returns `busy` naming the cap, without waiting.
@@ -1935,7 +1963,11 @@ below is an `unknown` entry, never an ask or a decision.
    While an ask has a pending answer it counts as decided: a second `answer`
    is refused `{field: "ask"}` (case 9), no session allow or
    restart step answers it again, and it is not counted as open for the
-   owner. The ask closes:
+   owner. If `provider::answer` refuses after the owner's answer was
+   committed, the record can later show `allow, by: owner` although Claude
+   never applied it; whether that answer took effect is not known. A native
+   `answer_failed` transition that reconciles the pending answer and any
+   session allow is the undo (S424 r1 A1.3). The ask closes:
    - at `answered` with an `outcome`: when it equals the pending answer's
      outcome, the decision entry is the pending answer (its `by`, `for`,
      `reason`); when it differs, the entry has the item's `outcome`, `by:
@@ -2323,6 +2355,14 @@ stage E).
 | The console has no power a client lacks | its code calls only `sessions` of 2.3, as the kernel's page identity (18.1); that identity holds no power over profiles or access: the profile manager in the same page reads and proposes only on a lease the participant opened in the app, bound to its page connection, and each change and each allowance takes effect only on the host's answer to a question about exactly it (9.10, "The manager's authority"), so a script in the page or a loopback client acting as it can raise questions, never answer one; its one first-run default, the built-in `scratch` profile for `page` while `access/page` is absent (9.1), grants less than any profile a participant makes (PLAN R-B4) | `wit/world.wit` (staged as `kernel/wasm/wit/world.wit`, 1), `mod.toml`, `kernel/src/lib.rs`, `kernel/src/manage.rs` (the lease check), `kernel/src/access.rs`, `kernel/src/offers.rs`, `kernel/wasm/src/lib.rs`, `kernel/wasm/src/component.rs` (`caller.connection()`, the `manage` export), `kernel/wasm/src/map.rs` (an awaited access question reaches only 9.10's answers), `kernel/src/call.rs` (the call's host passes the host's answers through), `console/`, `manager/`, `ui/` |
 | Only the participant gives a client a profile (S151) | one writer: `manage`, callable only by `page` on the participant's lease (9.10); a profile is stored, edited, restored, adopted or deleted only on the host's granted item of a `store` or `remove` question about that exact text, and an access entry only on a granted `allow` question whose words the app owns and which names the client and the installation as watane knows them, the profile and its reach (the host ends the question if that installation changes); a client is listed only by its own call; an entry pins the profile's version (its digest and the index's `rev`), and a changed, restored or stale profile allows no new input or launch until a new allow; capacity counts open questions, and a write past 64 entries writes nothing; absent or unreadable entries allow none; adopting an offer writes no entry; `withdraw` refuses new input at once, the kernel's own timer ends the running turns, children included, without the page, and until it completes no session it will end takes new work, a re-allow of the same version included (9.10, 9.7 "Revoking") | `kernel/src/manage.rs`, `kernel/src/access.rs` (pinned entries and profile index), `kernel/src/offers.rs` (adoption and stale state), `kernel/src/withdraw.rs` (grant removal and timer), `kernel/src/named.rs` (the pinned entries read by `start`, `check`, `profiles`), `kernel/src/sessions.rs` (`may_work`: the record's `profile-digest`; the `withdraw` timer), `kernel/wasm/src/lib.rs` (`manage`'s owner and lease check by `caller.identity()` and `caller.connection()`, the access stream's routing), `kernel/wasm/wit/world.wit`; watane `host/` (`agent-access`, `caller.connection`, planned), `app/` (its consent words) |
 | A profile or overlay cannot widen what the participant set | compilation and the refuse table (9.2, 11; AGT-F-3, AGT-F-4) | `kernel/src/profile.rs` (also the OpenAI rule names, 9.6), `kernel/src/overlay.rs`, `kernel/src/refuse.rs`, `kernel/src/check.rs`, `kernel/src/access.rs` (pinned versions), `kernel/src/named.rs` (`check` and `profiles` read `access/` first, 9.1), `kernel/src/error.rs` |
+
+Not protected (S424 r1 A1.2): if a host `state.put` refuses after an earlier
+put in the same async state step, that earlier write may remain staged; a
+later successful `state.commit` could make it durable. This requires a host
+state refusal mid-step. The older host's whole-invoke rollback promise does
+not establish that every refused async put poisons the transaction. Undo:
+poison or roll back the transaction on refusal, or ensure the kernel cannot
+commit after that refusal.
 
 Not protected: an OpenAI session started before S166 keeps its stored loop
 policy until its next start; an argument rule that the old check let through
