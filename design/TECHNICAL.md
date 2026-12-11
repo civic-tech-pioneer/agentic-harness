@@ -222,14 +222,24 @@ interface sessions {
 `watane:host/claude-types@0.2.0`. The provider keeps the host-owned
 `claude-session.session` resource in its long-lived instance and exposes an
 opaque session id to the kernel. `events` is a direct byte stream: a writer
-in the provider instance copies host event items in order. Dropping the
+in the provider instance copies host event items in order. Each item is one
+UTF-8 JSON object. A non-kernel caller receives exactly one
+`{"type":"error","code":"not-owner","message":"caller is not the kernel"}`
+item, then closure. An unknown or lost provider session uses the same
+shape with code `unknown-session` or `gone`. A normal host end sends one
+final `{"type":"provider-ended","cause":"<code>","message":"<detail>"}`
+item after all preceding events, then closes. The cause codes are fixed in
+10 and 12; the kernel commits that end before it reports the turn's terminal
+state. A pipe closed without this item is `provider-ended` with cause
+`unreadable` and cannot imply success. Dropping the
 kernel's event reader ends that writer and closes or interrupts the host
 session; it never grants another caller authority over the resource. The
 unchecked provider passes items through. The checked provider waits for
 its judge before first input, each input, tool call and ask (10) and commits
 its verdict before sending the approved action to Claude. The provider
 compares `caller.identity()` with the kernel's pinned identity on every
-method and returns the shared `not-owner` error. It does not expose a WIT
+method; methods other than `events` return the shared `not-owner` error.
+It does not expose a WIT
 resource across a mod link: Watane 0.2.0 does not pipe mod-defined resources.
 
 ### 2.3 Kernel (`mods:agent@0.2.0`)
@@ -2072,7 +2082,27 @@ changed proposal. A dropped page call cancels its question worker through
 
 Both providers implement the exact `mods:claude-code/sessions@0.2.0`
 interface of 2.2. Every method compares `caller.identity()` with the kernel's
-single pinned identity before an effect, and otherwise returns `not-owner`.
+single pinned identity before an effect, and otherwise refuses `not-owner`.
+For `events`, that refusal is the in-band error of 2.2. The provider reads
+the `future<result<_, end>>` returned by host `session.events()` after the
+event stream finishes. It maps `end` to the final `provider-ended` item:
+
+| Host `end` | `cause` | `message` |
+|---|---|---|
+| `closed` | `closed` | empty |
+| `cancelled` | `cancelled` | empty |
+| `gone` | `gone` | empty |
+| `mismatch(field)` | `mismatch` | the field |
+| `no-binary` | `no-binary` | empty |
+| `version(found, need)` | `version` | found and required versions |
+| `consent-refused(what)` | `consent-refused` | the withdrawn or refused scope |
+| `failed(detail)` | `failed` | the host detail |
+
+Only `closed` after a completed result is success. A consent withdrawal
+arrives as `consent-refused` or `gone` and the kernel ends the dependent
+turn, naming that cause (AGT-F-29). `cancelled` after a kernel Stop is not a
+second terminal turn. An event pipe lost without a final item is
+`unreadable`. The final item is never forged from a Claude stdout line.
 The unchecked provider selects `claude-code-shell.start` when the launch
 contains shell or web tools and `claude-code.start` otherwise. It awaits the
 host's `starting.session` future, retains the `claude-session.session`
@@ -2170,6 +2200,7 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 | `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` (9.10) uses the same codes: `not-owner` for any caller but `page` |
 | `not-page`, `no-mod`, `too-large`, `too-many` | agent-access (S151-H accepted; watane pending) | 2.1, 9.10 |
 | `not-owner`, `not-direct` | providers | 2.2, 10 (`not-owner`: the caller is not the kernel) |
+| `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused`, `failed` or `unreadable` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present |
 | `unknown-input`, `unknown-allow`, `behind {through}` (`through`: the high-water index) | kernel | 9.3, 9.6, 9.4 |
 | `too-large` | OpenAI loop outcome | 9.5, body budget |
 | `failed {timers}`, ask denial `timers` | kernel turn outcome, ask reason | 9.3 (no timer slot at the cap of 240, or at the owner's 120) |
