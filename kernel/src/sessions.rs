@@ -2873,31 +2873,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         let narrowing = parse_overlay(overlay).0;
         rec.overlay = (narrowing != Overlay::default()).then(|| narrowing.clone());
         let mut work = Work::default();
-        let mut queue = Queue::default();
-        queue.push(input.to_string())?;
-        queue.save(&mut self.state, &id)?;
-        self.append_live(
-            &mut rec,
-            NewEntry {
-                kind: "message".into(),
-                uuid: None,
-                body: json!({"role": "user", "content": user_content(input)}),
-            },
-            now,
-            &mut work,
-        )?;
-        self.turn_to(
-            &mut rec,
-            past,
-            Turn::Idle {
-                stop: Stop::AwaitingDrive,
-                seconds: None,
-                tools: None,
-                tokens: None,
-            },
-            now,
-            &mut work,
-        )?;
+        self.prepare_first_input(&mut rec, past, input, now, &mut work)?;
         page.push(id.clone());
         self.state
             .put(
@@ -2928,6 +2904,43 @@ impl<S: State, H: Host> Kernel<S, H> {
             value: id,
             pushes: self.flush(work, None),
         })
+    }
+
+    /// State-only first input shared by a new root and a delegated child. The drive later
+    /// claims the queued input and opens the backend after this call commits.
+    pub(crate) fn prepare_first_input(
+        &mut self,
+        rec: &mut Record,
+        past: Past,
+        input: &str,
+        now: u64,
+        work: &mut Work,
+    ) -> Result<(), KernelError> {
+        let mut queue = Queue::default();
+        queue.push(input.to_string())?;
+        queue.save(&mut self.state, &rec.id)?;
+        self.append_live(
+            rec,
+            NewEntry {
+                kind: "message".into(),
+                uuid: None,
+                body: json!({"role": "user", "content": user_content(input)}),
+            },
+            now,
+            work,
+        )?;
+        self.turn_to(
+            rec,
+            past,
+            Turn::Idle {
+                stop: Stop::AwaitingDrive,
+                seconds: None,
+                tools: None,
+                tokens: None,
+            },
+            now,
+            work,
+        )
     }
 
     pub fn say(
