@@ -138,6 +138,34 @@ fn ac1_start_prepares_without_backend_effect() {
 }
 
 #[test]
+fn ac1_start_in_folder_prepares_without_provider_effect() {
+    let mut k = kernel();
+    let id = k
+        .start_in_folder("alice", "folder", "p", "{}", IN, "/work")
+        .unwrap()
+        .value;
+    assert_eq!(rec(&mut k, &id).requested_folder.as_deref(), Some("/work"));
+    assert_eq!(k.drive_begin("alice", &id).unwrap().launch.is_some(), true);
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::StartProvider { .. })));
+}
+
+#[test]
+fn ac2_drive_rechecks_pinned_profile_before_consuming_input() {
+    let mut k = kernel();
+    let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
+    k.state
+        .put("profile/p", br#"{"mode":"manual","tools":[]}"#.to_vec())
+        .unwrap();
+    assert_eq!(k.drive_begin("alice", &id).unwrap_err().code(), "refused");
+    assert_eq!(Queue::load(&mut k.state, &id).inputs.len(), 1);
+    assert_eq!(rec(&mut k, &id).drive_turn, 0);
+}
+
+#[test]
 fn ac2_say_queues_and_drive_claims_once() {
     let mut k = kernel();
     let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
@@ -372,6 +400,7 @@ fn ac2_long_key_and_other_owner_and_failed_calls_keep_no_key() {
     let a = started(&mut k, "alice", "same");
     let b = started(&mut k, "bob", "same");
     assert_ne!(a, b);
+    k.drive_begin("alice", &a).unwrap();
     // a failed call stores no key: too-large input, then the retry succeeds
     let big = "x".repeat(262_145);
     assert_eq!(
@@ -388,7 +417,7 @@ fn ac2_long_key_and_other_owner_and_failed_calls_keep_no_key() {
         KernelError::QueueFull
     );
     assert!(k.state.get("key/alice/kk").is_none());
-    k.unqueue("alice", &a, 1).unwrap();
+    k.unqueue("alice", &a, 2).unwrap();
     assert!(k.say("alice", &a, "kk", "x").is_ok());
     // a refused start stores no key
     assert!(k.start("alice", "pk", "none", "{}", IN).is_err());
@@ -461,6 +490,7 @@ fn ac3_say_starts_on_idle_unknown_resume_lost_and_queues_while_active() {
 fn ac3_queue_limits() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     let big = "x".repeat(262_144);
     assert_eq!(
         k.say("alice", &id, "k8", &"x".repeat(262_145)).unwrap_err(),
@@ -478,7 +508,7 @@ fn ac3_queue_limits() {
         k.say("alice", &id, "over", "x").unwrap_err(),
         KernelError::QueueFull
     );
-    for i in 1..=8 {
+    for i in 2..=9 {
         k.unqueue("alice", &id, i).unwrap();
     }
     // AGT-F-11 32 inputs
@@ -591,54 +621,23 @@ fn ac4_ask_waits_and_turn_end_starts_the_next_queued_input() {
 #[test]
 fn ac5_active_index_follows_the_turn() {
     let mut k = kernel();
-    // no owner stream attached: the counted writes are the start's own
-    crate::fixture_access::put(&mut k.state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
-    k.state.reset_counts();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
-    let c = k.state.counts();
-    assert_eq!(
-        k.state.get_keys().iter().filter(|x| *x == "slots").count(),
-        1
-    );
-    assert_eq!(
-        k.state
-            .get_keys()
-            .iter()
-            .filter(|x| x.starts_with("active/"))
-            .count(),
-        1
-    );
-    assert!(c.puts >= 2);
-    // among active states: no page read or written
+    assert!(active::read_page(&mut k.state, 0).is_empty());
+    assert_eq!(rec(&mut k, &id).active_page, None);
     k.state.reset_counts();
-    k.provider(&id, ask("a1", "ask", 5)).unwrap();
-    assert!(
-        k.state
-            .get_keys()
-            .iter()
-            .all(|x| !x.starts_with("active/") && x != "slots"),
-        "{:?}",
-        k.state.get_keys()
-    );
-    // out: one get and one put of slots and the page
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    assert_eq!(rec(&mut k, &id).active_page, Some(0));
+    assert_eq!(Slots::load(&mut k.state).active, [1, 0, 0, 0]);
+    assert_eq!(page0(&mut k), [id.clone()]);
     k.state.reset_counts();
-    k.provider(&id, ProviderEvent::Turn(completed())).unwrap();
-    let keys = k.state.get_keys().to_vec();
-    assert_eq!(keys.iter().filter(|x| *x == "slots").count(), 1);
-    assert_eq!(keys.iter().filter(|x| *x == "active/0").count(), 1);
+    k.drive_end("alice", &id, turn, DriveOutcome::Completed)
+        .unwrap();
     assert_eq!(rec(&mut k, &id).active_page, None);
     assert_eq!(Slots::load(&mut k.state).active, [0; 4]);
     assert!(active::read_page(&mut k.state, 0).is_empty());
-    // a turn that ends and starts the next input writes no page
     k.say("alice", &id, "s", "go").unwrap();
-    k.say("alice", &id, "q", "next").unwrap();
-    k.state.reset_counts();
-    k.provider(&id, idle()).unwrap();
-    assert!(k
-        .state
-        .get_keys()
-        .iter()
-        .all(|x| !x.starts_with("active/") && x != "slots"));
+    assert_eq!(Slots::load(&mut k.state).active, [0; 4]);
+    k.drive_begin("alice", &id).unwrap();
     assert_eq!(Slots::load(&mut k.state).active, [1, 0, 0, 0]);
 }
 
@@ -646,38 +645,36 @@ fn ac5_active_index_follows_the_turn() {
 fn ac5_full_index_is_busy_and_writes_nothing() {
     let mut k = kernel();
     let first = started(&mut k, "alice", "k");
-    k.provider(&first, ProviderEvent::Turn(completed()))
-        .unwrap();
     let mut sl = Slots::load(&mut k.state);
     for i in 0..1024 {
         active::add(&mut k.state, &mut sl, &format!("x{i}"), 0).unwrap();
     }
+    let second = k.start("alice", "k2", "p", "{}", IN).unwrap().value;
     let keys = [
         "slots",
         "session/s1",
-        "owner/alice/0",
-        "key/alice/k2",
-        "entries/s1/0",
+        "session/s2",
+        "queue/s1",
+        "queue/s2",
         "active/0",
         "active/3",
     ];
     let before = snapshot(&mut k, &keys);
     let n = requests(&k).len();
-    let e = k.start("alice", "k2", "p", "{}", IN).unwrap_err();
+    let e = k.drive_begin("alice", &second).unwrap_err();
     assert!(
         matches!(&e, KernelError::Busy(m) if m.contains("1024")),
         "{e:?}"
     );
     assert!(matches!(
-        k.say("alice", &first, "k2", "x"),
+        k.drive_begin("alice", &first),
         Err(KernelError::Busy(_))
     ));
     assert_eq!(snapshot(&mut k, &keys), before);
     assert_eq!(requests(&k).len(), n);
-    // a leaving session frees room
     let mut sl = Slots::load(&mut k.state);
     active::remove(&mut k.state, &mut sl, "x0", 0).unwrap();
-    assert!(k.say("alice", &first, "k2", "x").is_ok());
+    assert!(k.drive_begin("alice", &first).is_ok());
 }
 
 #[test]
@@ -895,7 +892,7 @@ fn ac7_owner_checks_rename_read_delete_list() {
     // read is the transcript's read
     let p = k.read("alice", id, 0, None, 1).unwrap();
     assert_eq!(p.entries.len(), 1);
-    assert_eq!(p.last, 2);
+    assert_eq!(p.last, 3);
     assert!(k.read("alice", id, 0, None, 0).is_err());
     // list: the caller's only, writes nothing
     k.state.reset_counts();
@@ -909,7 +906,7 @@ fn ac7_owner_checks_rename_read_delete_list() {
     assert_eq!(l[0].backend, "claude");
     assert_eq!(
         serde_json::from_str::<Value>(&l[0].turn).unwrap()["state"],
-        "running"
+        "idle"
     );
     assert_eq!(k.list("bob", None, 10).unwrap()[0].id, b); // AGT-F-7 list is the owner's own
     let c = started(&mut k, "alice", "k3");
@@ -930,14 +927,8 @@ fn ac7_owner_checks_rename_read_delete_list() {
             .collect::<Vec<_>>(),
         std::slice::from_ref(&c)
     );
-    assert_eq!(
-        active::read_page(&mut k.state, 0)
-            .iter()
-            .map(|e| e.id.as_str())
-            .collect::<Vec<_>>(),
-        ["s2", "s3"]
-    );
-    assert_eq!(Slots::load(&mut k.state).active, [2, 0, 0, 0]);
+    assert!(active::read_page(&mut k.state, 0).is_empty());
+    assert_eq!(Slots::load(&mut k.state).active, [0, 0, 0, 0]);
     // the key still replays after the delete
     assert_eq!(k.start("alice", "k", "p", "{}", IN).unwrap().value, "s1"); // AGT-F-6 a deleted session's key stays used
 }
@@ -1069,32 +1060,38 @@ fn ac3_say_resumes_a_pause_with_no_time_and_queues_on_a_timed_one() {
 }
 
 #[test]
-fn ac2_say_on_idle_or_paused_with_a_full_queue_starts_the_oldest() {
+fn ac2_drive_on_idle_with_a_full_queue_takes_the_oldest() {
     for turn in [completed(), Turn::Paused { until: None }] {
         let mut k = kernel();
         let id = started(&mut k, "alice", "k");
-        for i in 0..32 {
+        for i in 0..31 {
             k.say("alice", &id, &format!("c{i}"), &format!("in{i}"))
                 .unwrap();
         }
         let mut r = rec(&mut k, &id);
         r.turn = turn;
         r.save(&mut k.state).unwrap();
-        let n0 = requests(&k).len();
+        assert_eq!(
+            k.say("alice", &id, "new", "fresh").unwrap_err(),
+            KernelError::QueueFull
+        );
+        let intent = k.drive_begin("alice", &id).unwrap();
+        assert_eq!(intent.input, IN);
         let c = k.say("alice", &id, "new", "fresh").unwrap();
         let q = k.queued("alice", &id).unwrap();
         assert_eq!(q.len(), 32);
-        assert_eq!(q[0].input, "in1");
+        assert_eq!(q[0].input, "in0");
         assert_eq!(q[31].input, "fresh");
         assert_eq!(c.value, q[31].n);
-        assert_eq!(requests(&k).len(), n0 + 1);
+        assert!(requests(&k).is_empty());
     }
 }
 
 #[test]
-fn ac3_oldest_out_and_new_in_still_over_the_bytes_is_queue_full_and_writes_nothing() {
+fn ac3_queued_input_over_the_bytes_is_queue_full_and_writes_nothing() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     k.say("alice", &id, "s", "x").unwrap();
     for i in 0..7 {
         k.say("alice", &id, &format!("b{i}"), &"x".repeat(262_144))
@@ -1120,7 +1117,7 @@ fn ac3_oldest_out_and_new_in_still_over_the_bytes_is_queue_full_and_writes_nothi
         k.unqueue("alice", &id, n).unwrap();
     }
     k.say("alice", &id, "over", &"x".repeat(262_144)).unwrap();
-    assert_eq!(requests(&k).len(), n0 + 1);
+    assert_eq!(requests(&k).len(), n0);
 }
 
 fn interrupted() -> Turn {
