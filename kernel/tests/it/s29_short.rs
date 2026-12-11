@@ -489,7 +489,13 @@ fn ac2_an_unreadable_decision_is_not_stored_and_stops_the_turn() {
         assert!(rec(&mut k, &id).open.is_empty(), "{bad}");
         assert!(rec(&mut k, &id).pending_answers.is_empty(), "{bad}");
         assert!(!rec(&mut k, &id).drive_active, "{bad}");
-        assert!(!k.host.calls.iter().any(|c| matches!(c, HostCall::Request(_))), "{bad}");
+        assert!(
+            !k.host
+                .calls
+                .iter()
+                .any(|c| matches!(c, HostCall::Request(_))),
+            "{bad}"
+        );
         assert!(
             matches!(
                 rec(&mut k, &id).turn,
@@ -532,7 +538,7 @@ fn ac2_below_quota_a_decided_ask_for_an_unknown_id_is_not_stored() {
     let n = entries(&mut k, &id).len();
     let turn = rec(&mut k, &id).turn;
     let d = json!({"outcome": "allow", "by": "host"});
-    k.provider_item("t1", decided_with("zz", d)).unwrap();
+    drive_event(&mut k, &id, decided_with("zz", d));
     assert_eq!(entries(&mut k, &id).len(), n);
     let r = rec(&mut k, &id);
     assert_eq!(r.turn, turn);
