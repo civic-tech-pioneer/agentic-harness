@@ -107,7 +107,9 @@ try {
   console.log("PASS S424 backend Stop cancels awaited OpenAI turn");
 
   ok(await call(manager, "manage.put-profile", { name: "stepcap", profile: '{"backend":"openai","model":"gpt-5","max-turns":1}' }), "store one-step profile");
+  await until("one-step profile stored", async () => ok(await call(manager, "manage.profiles", { after: null, max: 64 }), "profiles").some((profile) => profile.name === "stepcap"));
   ok(await call(manager, "manage.allow", { client: "local/c5client", profile: "stepcap" }), "allow one-step profile");
+  await until("one-step profile allowed", async () => (await api(clientPage, "profiles")).includes("stepcap"));
   const cappedId = ok(await api(clientPage, "start", { key: "backend-stepcap", profile: "stepcap", overlay: "{}", input: '[{"type":"text","text":"try one tool"}]' }), "start one-step session");
   await api(clientPage, "drive", { session: cappedId });
   const capped = ok(await api(clientPage, "read", { session: cappedId, after: 0, before: null, max: 256 }), "read one-step session");
