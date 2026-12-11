@@ -53,6 +53,12 @@ fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
+fn start(k: &mut K, profile: &str) -> String {
+    let id = k.start("alice", "k1", profile, "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
+    id
+}
+
 /// A turn that ended from `waiting` has no `since`, so no `seconds`.
 fn failed_waiting() -> Turn {
     match failed() {
@@ -103,30 +109,11 @@ fn turns(k: &mut K, id: &str) -> usize {
     kinds(k, id).iter().filter(|x| *x == "turn").count()
 }
 
-/// Each turn handed to the provider, with whether it resumes the Claude session: a new stream's
-/// `start` carries the input and a launch that names `session {resume}` (4.1, 10).
-fn turn_requests(k: &K) -> Vec<(String, bool)> {
-    k.host
-        .calls
-        .iter()
-        .filter_map(|c| match c {
-            HostCall::Request(Request::Turn { input, resume, .. }) => {
-                Some((input.clone(), *resume))
-            }
-            HostCall::StartProvider { launch, input } => {
-                let v: Value = serde_json::from_str(launch).unwrap();
-                Some((input.clone(), v["session"]["resume"].is_string()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Gives the session its Claude session id, as `system/init` does (9.8 "Adapter state").
+/// Gives the record the UUID that a prior provider `system/init` established.
 fn init(k: &mut K, id: &str) {
-    let t = rec(k, id).streams[0].clone();
-    let line = br#"{"type":"system","subtype":"init","session_id":"c0ffee00-0000-4000-8000-000000000001"}"#;
-    k.provider_lines(&t, vec![(1, line.to_vec())]).unwrap();
+    let mut r = rec(k, id);
+    r.claude_uuid = Some("c0ffee00-0000-4000-8000-000000000001".into());
+    r.save(&mut k.state).unwrap();
 }
 
 fn opens(k: &K) -> usize {
@@ -140,9 +127,9 @@ fn opens(k: &K) -> usize {
 #[test]
 fn ac1_ended_ends_the_turn() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let id = start(&mut k, "p");
     assert!(rec(&mut k, &id).active_page.is_some());
-    let c = k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    let c = k.provider(&id, ProviderEvent::Ended).unwrap();
     let r = rec(&mut k, &id);
     assert_eq!(r.turn, failed());
     let last = entries(&mut k, &id).pop().unwrap();
@@ -160,15 +147,15 @@ fn ac1_ended_ends_the_turn() {
 #[test]
 fn ac2_asks_first_then_one_turn_entry() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let id = start(&mut k, "p");
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
-    k.provider_item("t1", ask("a2")).unwrap();
+    k.provider(&id, ask("a1")).unwrap();
+    k.provider(&id, ask("a2")).unwrap();
     k.answer("alice", &id, "ans1", "a2", r#"{"allow":true}"#)
         .unwrap();
     assert!(matches!(rec(&mut k, &id).turn, Turn::Waiting { .. }));
     let n = entries(&mut k, &id).len();
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    k.provider(&id, ProviderEvent::Ended).unwrap();
     let new: Vec<Value> = entries(&mut k, &id).split_off(n);
     let ks: Vec<&str> = new.iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!(ks, ["ask", "ask", "turn"]);
@@ -179,12 +166,12 @@ fn ac2_asks_first_then_one_turn_entry() {
 #[test]
 fn ac3_past_quota_one_turn_entry_and_its_push() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let id = start(&mut k, "p");
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
+    k.provider(&id, ask("a1")).unwrap();
     k.limits.owner_bytes = Usage::load(&mut k.state, "quota/alice").bytes;
     let n = turns(&mut k, &id);
-    let c = k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    let c = k.provider(&id, ProviderEvent::Ended).unwrap();
     assert_eq!(rec(&mut k, &id).turn, failed_waiting());
     assert_eq!(turns(&mut k, &id), n + 1);
     assert!(c
@@ -197,34 +184,51 @@ fn ac3_past_quota_one_turn_entry_and_its_push() {
 fn ac4_the_queue_waits_for_a_person() {
     for (profile, resume) in [("p", true), ("np", false)] {
         let mut k = kernel();
-        let id = k.start("alice", "k1", profile, "{}", IN).unwrap().value;
+        let id = start(&mut k, profile);
         init(&mut k, &id);
         k.say("alice", &id, "s1", "one").unwrap();
         k.host.calls.clear();
-        k.provider_item("t1", ProviderEvent::Ended).unwrap();
+        k.provider(&id, ProviderEvent::Ended).unwrap();
         assert_eq!(rec(&mut k, &id).turn, failed());
-        assert!(turn_requests(&k).is_empty());
+        assert_eq!(opens(&k), 0, "an ended drive starts no next provider");
         assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
         k.say("alice", &id, "s2", "two").unwrap();
-        assert_eq!(turn_requests(&k), [("one".to_string(), resume)]);
+        let intent = k.drive_begin("alice", &id).unwrap();
+        assert_eq!(intent.input, "one");
+        let launch: Value = serde_json::from_str(intent.launch.as_deref().unwrap()).unwrap();
+        assert_eq!(launch["session"]["resume"].is_string(), resume);
         assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
         let q = k.queued("alice", &id).unwrap();
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].input, "two");
-        assert_eq!(opens(&k), 1);
+        assert_eq!(
+            opens(&k),
+            0,
+            "the native drive returns intent, not a host start"
+        );
     }
 }
 
 #[test]
 fn ac5_the_next_say_starts_a_turn() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let id = start(&mut k, "p");
     init(&mut k, &id);
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    k.provider(&id, ProviderEvent::Ended).unwrap();
     k.host.calls.clear();
     k.say("alice", &id, "s1", "again").unwrap();
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.input, "again");
+    let launch: Value = serde_json::from_str(intent.launch.as_deref().unwrap()).unwrap();
+    assert!(launch["session"]["resume"].is_string());
     assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
-    assert_eq!(turn_requests(&k), [("again".to_string(), true)]);
     assert!(k.queued("alice", &id).unwrap().is_empty());
     let last_msg = entries(&mut k, &id)
         .into_iter()
@@ -243,10 +247,10 @@ fn ac6_inactive_turns_are_unchanged() {
     };
     for t in [done, Turn::Unknown, Turn::ResumeLost] {
         let mut k = kernel();
-        let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+        let id = start(&mut k, "p");
         k.provider(&id, ProviderEvent::Turn(t.clone())).unwrap();
         let n = turns(&mut k, &id);
-        k.provider_item("t1", ProviderEvent::Ended).unwrap();
+        k.provider(&id, ProviderEvent::Ended).unwrap();
         let r = rec(&mut k, &id);
         assert_eq!(r.turn, t);
         assert_eq!(turns(&mut k, &id), n);
@@ -284,6 +288,8 @@ fn ac3_the_past_flag_is_per_call() {
     let a = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &a, 0).unwrap();
     let b = k.start("bob", "k2", "p", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &a).unwrap();
+    k.drive_begin("bob", &b).unwrap();
     for n in ["a1", "a2", "a3"] {
         k.provider(&a, ask(n)).unwrap();
     }
@@ -331,10 +337,12 @@ fn decisions(k: &mut K, id: &str) -> usize {
 #[test]
 fn ac2_ended_at_the_ceiling_closes_the_asks_and_charges_what_it_wrote() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
-    k.provider_item("t1", ask("a2")).unwrap();
+    let id = start(&mut k, "p");
+    let turn = rec(&mut k, &id).drive_turn;
+    k.drive_claude_event_with_owner("alice", &id, turn, ask("a1"), true)
+        .unwrap();
+    k.drive_claude_event_with_owner("alice", &id, turn, ask("a2"), true)
+        .unwrap();
     k.answer("alice", &id, "ans1", "a2", r#"{"allow":true}"#)
         .unwrap();
     let r = rec(&mut k, &id);
@@ -350,13 +358,20 @@ fn ac2_ended_at_the_ceiling_closes_the_asks_and_charges_what_it_wrote() {
         held(&k, true),
     );
     let (d0, t0) = (decisions(&mut k, &id), turns(&mut k, &id));
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    let turn = rec(&mut k, &id).drive_turn;
+    k.drive_end(
+        "alice",
+        &id,
+        turn,
+        DriveOutcome::Failed("provider-ended".into()),
+    )
+    .unwrap();
     let r = rec(&mut k, &id);
     assert_eq!(r.turn, failed_waiting());
     assert!(r.open.is_empty() && r.pending_answers.is_empty());
     assert_eq!(decisions(&mut k, &id), d0 + 2);
     assert_eq!(turns(&mut k, &id), t0 + 1);
-    assert!(k.state.get("stream/t1").is_none());
+    assert!(r.streams.is_empty(), "the ended provider holds no resource");
     assert_eq!(Slots::load(&mut k.state).provider, 0);
     let wrote = held(&k, false) - h0;
     assert!(wrote > 0);
@@ -372,12 +387,12 @@ fn ac2_ended_at_the_ceiling_closes_the_asks_and_charges_what_it_wrote() {
 #[test]
 fn ac3_ended_leaves_a_paused_turn() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let id = start(&mut k, "p");
     let mut r = rec(&mut k, &id);
     r.turn = Turn::Paused { until: None };
     r.save(&mut k.state).unwrap();
     let n = turns(&mut k, &id);
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    k.provider(&id, ProviderEvent::Ended).unwrap();
     assert_eq!(rec(&mut k, &id).turn, Turn::Paused { until: None });
     assert_eq!(turns(&mut k, &id), n);
     assert!(k.state.get("stream/t1").is_none());
@@ -387,7 +402,7 @@ fn ac3_ended_leaves_a_paused_turn() {
 #[test]
 fn ac4_an_ask_at_the_ceiling_is_denied_quota() {
     let mut k = kernel();
-    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let id = start(&mut k, "p");
     k.attach("alice", &id, 0).unwrap();
     k.limits.account_bytes = Usage::load(&mut k.state, "quota").bytes;
     k.limits.reserve_bytes = 0;
@@ -396,11 +411,16 @@ fn ac4_an_ask_at_the_ceiling_is_denied_quota() {
         held(&k, false),
     );
     let n = kinds(&mut k, &id).iter().filter(|x| *x == "ask").count();
-    k.provider_item("t1", ask("a1")).unwrap();
+    let turn = rec(&mut k, &id).drive_turn;
+    let answer = k.drive_claude_event("alice", &id, turn, ask("a1")).unwrap();
     assert!(rec(&mut k, &id).open.is_empty());
     assert_eq!(kinds(&mut k, &id).iter().filter(|x| *x == "ask").count(), n);
-    assert!(k.host.calls.iter().any(|c| matches!(c,
-        HostCall::Request(Request::Answer { decision, .. }) if decision["reason"] == "quota")));
+    assert_eq!(answer.value.len(), 1);
+    assert_eq!(answer.value[0].ask, "a1");
+    assert_eq!(
+        answer.value[0].decision,
+        AnswerDecision::Deny("quota".into())
+    );
     let wrote = held(&k, false) - h0;
     assert_eq!(Usage::load(&mut k.state, "quota").bytes as i64 - a0, wrote);
 }
