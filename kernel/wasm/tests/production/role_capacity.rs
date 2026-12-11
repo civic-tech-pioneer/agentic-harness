@@ -43,17 +43,21 @@ fn main() {
     let host = Host::open(home.path(), Mode::Preview, Limits::default()).unwrap();
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
-        let answer = host.call(
+        let role = || host.call(
             &Caller::Mod(LocalName::parse("echo").unwrap()),
             &LocalName::parse("agent").unwrap(),
             "sessions.role-turn",
             json!({"key":"capacity","profile":"fixture","text":"hello"}),
         );
-        let _ = send.send(answer);
+        let first = role();
+        let second = role();
+        let _ = send.send((first, second));
     });
-    let answer: Value = receive.recv_timeout(Duration::from_secs(5))
-        .expect("a full pool must refuse promptly")
-        .expect("role call result");
+    let (first, second) = receive.recv_timeout(Duration::from_secs(5))
+        .expect("a full pool must refuse promptly");
+    let answer: Value = first.expect("first role result");
+    let repeat: Value = second.expect("repeated role result");
     assert!(answer["err"]["unavailable"].is_string(), "{answer}");
+    assert_eq!(repeat, answer, "the refused key replays the same typed result");
     println!("F1.3 role capacity settles promptly: {answer}");
 }
