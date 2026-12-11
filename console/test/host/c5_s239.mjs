@@ -132,6 +132,8 @@ try {
           ? [{ do: "expect-user", contains: subject }, { do: "result", subtype: "error_max_turns" }, { do: "idle" }]
           : subject === "item-unreadable"
             ? [{ do: "expect-user", contains: subject }, { do: "result" }, { do: "idle" }]
+            : subject === "item-2"
+              ? [{ do: "expect-user", contains: subject }, { do: "message", text: "second" }, { do: "result" }, { do: "idle" }]
             : [{ do: "expect-user", contains: subject }, { do: "sleep", ms: 15_000 }, { do: "message", text: "late" }, { do: "result" }, { do: "idle" }];
         writeFileSync(fake, JSON.stringify({ steps }));
       };

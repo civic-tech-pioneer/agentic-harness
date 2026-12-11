@@ -33,7 +33,8 @@ async function capture(page) {
       if (message.type !== "stream" && message.type !== "stream-end") return;
       const items = window.__c5streams.get(message.stream) ?? [];
       if (message.type === "stream") {
-        items.push(JSON.parse(new TextDecoder().decode(new Uint8Array(message.value))));
+        const event = JSON.parse(new TextDecoder().decode(new Uint8Array(message.value)));
+        items.push(event._meta?.watane ?? event);
       } else {
         items.push({ type: "stream-end" });
       }
@@ -94,6 +95,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
       return items.some((item) => item.type === "synced") ? items : null;
     });
     assert.deepEqual(synced.filter((item) => item.type === "entry"), [], `${label}: no duplicate replay`);
+    await prepareCase("item-2");
     ok(await api(client, "say", { session: answer.session, key: "c5-live-2", input: "item-2" }), `${label}: second input`);
     ok(await api(client, "drive", { session: answer.session }), `${label}: drive second turn`);
     const live = await until(`${label}: live idle turn`, async () => {
