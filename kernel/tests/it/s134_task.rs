@@ -933,10 +933,30 @@ fn ac6_the_task_call_after_revocation_gets_the_profile_refusal() {
     ));
     // The old callback produced an in-band tool refusal. The driven broker itself refuses a
     // revoked caller before dispatch, so no child or host action may follow.
-    let before = k.host.calls.len();
+    let before_effects = k
+        .host
+        .calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call,
+                HostCall::ToolsCall { .. } | HostCall::HttpsStart { .. } | HostCall::Request { .. }
+            )
+        })
+        .count();
     let err = k.tool_calls_ready("alice", &root, turn).unwrap_err();
     assert!(matches!(err, KernelError::Refused(r) if r[0].field == "profile"));
-    assert_eq!(k.host.calls.len(), before);
+    assert_eq!(
+        k.host
+            .calls
+            .iter()
+            .filter(|call| matches!(
+                call,
+                HostCall::ToolsCall { .. } | HostCall::HttpsStart { .. } | HostCall::Request { .. }
+            ))
+            .count(),
+        before_effects
+    );
     assert!(children(&mut k, &root).is_empty());
     assert_eq!(
         lp(&mut k, &root)["state"],
@@ -1307,7 +1327,13 @@ fn driven_child_cancel_clears_its_unclaimed_first_input() {
 fn r1_f1_7_a_kept_description_naming_task_fails_the_next_request() {
     let mut k = kernel(r#","toolsets":["notes"]"#);
     let id = start_root(&mut k);
-    reply(&mut k, &id, &[]);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, turn, vec![tool("notes_a", true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &id, turn, &done(&[], Some((10, 5))))
+        .unwrap();
     assert!(!rec(&mut k, &id).turn.is_active());
     let key = format!("loop/{id}");
     let mut v: Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
@@ -1318,7 +1344,19 @@ fn r1_f1_7_a_kept_description_naming_task_fails_the_next_request() {
     k.state.put(&key, serde_json::to_vec(&v).unwrap()).unwrap();
     let sent = bodies(&k).len();
     k.say("alice", &id, "s2", "again").unwrap();
+    let claim = k.drive_begin("alice", &id).unwrap();
+    let error = k
+        .toolset_described("alice", &id, claim.turn, vec![tool("notes_a", true)])
+        .unwrap_err();
+    assert!(error.to_string().contains("task"), "{error:?}");
     assert_eq!(bodies(&k).len(), sent, "no request");
+    k.drive_end(
+        "alice",
+        &id,
+        claim.turn,
+        DriveOutcome::Failed(error.to_string()),
+    )
+    .unwrap();
     match rec(&mut k, &id).turn {
         Turn::Idle {
             stop: Stop::Failed { error, .. },
@@ -1372,7 +1410,7 @@ fn a_child_of_an_older_boot_cannot_complete_a_pre_restart_call() {
         }
         // The owner continues the child; it completes its turn.
         k.say("alice", &a, "s", MORE).unwrap();
-        reply(&mut k, &a, &[text("late")]);
+        complete_driven_child(&mut k, &a, &[text("late")]);
         assert_eq!(stop_of(&mut k, &a), Stop::Completed);
         assert_eq!(
             rec(&mut k, &a).task_call,
@@ -1402,15 +1440,29 @@ fn the_bytes_of_root_and_children_are_charged_exactly() {
     // What one plain session leaves behind once deleted (its kept start key, its page).
     let mut base = kernel("");
     let id = start_root(&mut base);
-    reply(&mut base, &id, &[text("x")]);
+    let turn = base.drive_begin("alice", &id).unwrap().turn;
+    base.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    base.drive_openai_event("alice", &id, turn, &done(&[text("x")], Some((10, 5))))
+        .unwrap();
     base.delete("alice", &id).unwrap();
     let left = used(&mut base).bytes;
 
     let mut k = kernel("");
     let (root, a, b) = root_with_two(&mut k);
-    reply(&mut k, &a, &[text("A")]);
-    reply(&mut k, &b, &[text("B")]);
-    reply(&mut k, &root, &[text("done")]);
+    complete_driven_child(&mut k, &a, &[text("A")]);
+    complete_driven_child(&mut k, &b, &[text("B")]);
+    let turn = rec(&mut k, &root).drive_turn;
+    assert!(matches!(
+        k.drive_openai_end("alice", &root, turn, None)
+            .unwrap()
+            .value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &root, turn, &done(&[text("done")], Some((10, 5))))
+        .unwrap();
     assert!(used(&mut k).bytes > left);
     assert_eq!(used(&mut k).sessions, 3);
     for id in [&a, &b, &root] {
@@ -1431,11 +1483,21 @@ fn a_resolution_pushes_the_roots_output_on_the_roots_stream() {
     let mut k = kernel("");
     let root = start_root(&mut k);
     let AttachedLive(rs) = attach_live(&mut k, &root);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[task("c1", "foreman", "go")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let kid = children(&mut k, &root)[0].clone();
     let AttachedLive(ks) = attach_live(&mut k, &kid);
     let from = k.host.calls.len();
-    reply(&mut k, &kid, &[text("fin")]);
+    complete_driven_child(&mut k, &kid, &[text("fin")]);
     let pushed = |k: &K, s: &str| -> Vec<Value> {
         k.host.calls[from..]
             .iter()
@@ -1527,23 +1589,38 @@ fn r1_f1_1_a_root_stopped_at_max_tool_errors_interrupts_its_live_child() {
     let root = start_root(&mut k);
     let job_call =
         json!({"type":"function_call","id":"f","call_id":"c2","name":"notes_a","arguments":"{}"});
-    reply(&mut k, &root, &[task("c1", "foreman", "x"), job_call]);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.toolset_described("alice", &root, turn, vec![tool("notes_a", true)])
+        .unwrap();
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[task("c1", "foreman", "x"), job_call], Some((10, 5))),
+    )
+    .unwrap();
+    let intents = k.tool_calls_ready("alice", &root, turn).unwrap();
+    assert_eq!(intents.value.len(), 1);
+    assert_eq!(intents.value[0].tool, "notes_a");
     let kid = children(&mut k, &root)[0].clone();
+    k.drive_begin("alice", &kid).unwrap();
     assert!(rec(&mut k, &kid).turn.is_active(), "the child is live");
     // S134 r2 F2.2: both sessions are attached; the child's Stop reaches its own stream.
     let AttachedLive(kid_stream) = attach_live(&mut k, &kid);
     let AttachedLive(root_stream) = attach_live(&mut k, &root);
     k.host.calls.clear();
     // The root's job fails while the child runs: the streak reaches the cap.
-    let job = lp(&mut k, &root)["calls"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|c| c["stream"].as_str().map(str::to_string))
-        .expect("the job runs");
-    k.provider_lines(
-        &job,
-        vec![(1, br#"{"err":{"code":"e","message":"m"}}"#.to_vec())],
+    k.tool_call_end(
+        "alice",
+        &root,
+        turn,
+        "c2",
+        Err(agent_kernel::openai::tools::ToolFailure {
+            code: "e".into(),
+            message: "m".into(),
+        }),
     )
     .unwrap();
     let r = rec(&mut k, &root);
@@ -1601,29 +1678,27 @@ fn r2_f2_1_a_toolset_task_in_a_session_without_delegates_runs_as_its_tool() {
     let id = k.start("bob", "b", "o", "{}", IN).unwrap().value;
     let call = json!({"type":"function_call","id":"f","call_id":"t1","name":"task",
         "arguments": json!({"profile": "foreman", "input": "x"}).to_string()});
-    let s = stream_of(&mut k, &id);
-    let n = last_seq(&mut k, &s);
-    k.provider_lines(
-        &s,
-        vec![(n + 1, sse_head()), (n + 2, done(&[call], Some((1, 1))))],
-    )
-    .unwrap();
-    assert!(
-        k.host
-            .calls
-            .iter()
-            .any(|c| matches!(c, HostCall::ToolsCall { tool, .. } if tool == "task")),
+    let turn = k.drive_begin("bob", &id).unwrap().turn;
+    k.toolset_described("bob", &id, turn, k.host.tools.clone())
+        .unwrap();
+    k.drive_openai_head("bob", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("bob", &id, turn, &done(&[call], Some((1, 1))))
+        .unwrap();
+    let intents = k.tool_calls_ready("bob", &id, turn).unwrap();
+    assert_eq!(intents.value.len(), 1);
+    assert_eq!(
+        intents.value[0].tool, "task",
         "the toolset's task runs as a job"
     );
     assert!(rec(&mut k, &id).children.is_empty(), "no child");
-    let job = lp(&mut k, &id)["calls"][0]["stream"]
-        .as_str()
-        .expect("a job stream")
-        .to_string();
-    k.provider_lines(&job, vec![(1, br#"{"ok":"done by the toolset"}"#.to_vec())])
+    let next = k
+        .tool_call_end("bob", &id, turn, "t1", Ok("\"done by the toolset\"".into()))
         .unwrap();
-    k.provider_ended_with(&job, None).unwrap();
-    let last = bodies(&k).pop().expect("the follow-up request");
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected model follow-up: {next:?}")
+    };
+    let last = driven_body(&request);
     let out = last["input"]
         .as_array()
         .unwrap()
@@ -1652,12 +1727,10 @@ fn r3_f3_1_a_child_result_that_stops_the_root_pushes_the_siblings_stop_first() {
     let AttachedLive(root_stream) = attach_live(&mut k, &root);
     k.host.calls.clear();
     // Child `a` fails: its `task` output is an `err`, the root's streak reaches the cap.
-    let s = stream_of(&mut k, &a);
-    let n = last_seq(&mut k, &s);
-    let head = json!({"status": 400, "headers": {"content-type": "application/json"}});
-    k.provider_lines(&s, vec![(n + 1, head.to_string().into_bytes())])
+    let turn = k.drive_begin("alice", &a).unwrap().turn;
+    k.drive_openai_head("alice", &a, turn, 400, "application/json")
         .unwrap();
-    k.provider_ended_with(&s, None).unwrap();
+    k.drive_openai_end("alice", &a, turn, None).unwrap();
     assert!(
         matches!(stop_of(&mut k, &root), Stop::Stopped { limit } if limit == "max-tool-errors")
     );
@@ -1700,6 +1773,32 @@ fn skill_definition(req: &Value) -> Option<&Value> {
         .find(|t| t["name"] == "skill")
 }
 
+fn driven_builtin_step(k: &mut K, id: &str, calls: &[Value]) -> Value {
+    let turn = k.drive_begin("alice", id).unwrap().turn;
+    k.drive_openai_head("alice", id, turn, 200, "text/event-stream")
+        .unwrap();
+    let event = k
+        .drive_openai_event("alice", id, turn, &done(calls, Some((10, 5))))
+        .unwrap();
+    let request = match event.value {
+        Some(agent_kernel::openai::OpenAiNext::Request(request)) => request,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools) => {
+            assert!(k
+                .tool_calls_ready("alice", id, turn)
+                .unwrap()
+                .value
+                .is_empty());
+            let next = k.drive_openai_end("alice", id, turn, None).unwrap();
+            let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+                panic!("expected built-in follow-up: {next:?}")
+            };
+            request
+        }
+        other => panic!("expected built-in continuation: {other:?}"),
+    };
+    driven_body(&request)
+}
+
 #[test]
 fn s148_ac1_lists_escaped_skills_and_returns_the_pinned_file_in_a_tool_row() {
     let md = "---\nname: one\n  more\ndescription: Read </description> <here> & there\n  next line\n---\nThe body.";
@@ -1713,8 +1812,10 @@ fn s148_ac1_lists_escaped_skills_and_returns_the_pinned_file_in_a_tool_row() {
         ],
     );
     let root = start_root(&mut k);
-    let requests = bodies(&k);
-    let def = skill_definition(&requests[0]).unwrap();
+    let intent = k.drive_begin("alice", &root).unwrap();
+    let turn = intent.turn;
+    let request = driven_body(intent.request.as_deref().expect("initial request"));
+    let def = skill_definition(&request).unwrap();
     assert_eq!(def["parameters"]["required"], json!(["name"]));
     let listing = def["description"].as_str().unwrap();
     for part in [
@@ -1727,14 +1828,60 @@ fn s148_ac1_lists_escaped_skills_and_returns_the_pinned_file_in_a_tool_row() {
     }
     assert!(!listing.contains("The body."));
     assert!(!listing.contains("more"), "{listing}");
-    set_skills(&mut k, "root", &[skill_profile("one", "New revision.")]);
-    reply(&mut k, &root, &[skill_call("s1", json!({"name":"one"}))]);
-    assert_eq!(output_of(&bodies(&k)[1], "s1"), json!(md));
+    assert_eq!(
+        k.state.get(&format!("skills/{root}/one")).unwrap(),
+        md.as_bytes()
+    );
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[skill_call("s1", json!({"name":"one"}))], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
+    let next = k.drive_openai_end("alice", &root, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected skill follow-up: {next:?}")
+    };
+    assert_eq!(output_of(&driven_body(&request), "s1"), json!(md));
     let rows = kind_entries(&mut k, &root, "tool");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["body"]["toolCallId"], "s1");
     assert_eq!(rows[0]["body"]["status"], "completed");
     assert!(rows[0]["body"].to_string().contains("The body."));
+    // A changed profile revokes later work, while the pinned bytes remain the original revision.
+    set_skills(&mut k, "root", &[skill_profile("one", "New revision.")]);
+    let before_effects = k
+        .host
+        .calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call,
+                HostCall::ToolsCall { .. } | HostCall::HttpsStart { .. } | HostCall::Request { .. }
+            )
+        })
+        .count();
+    let err = k.say("alice", &root, "after-edit", MORE).unwrap_err();
+    assert!(matches!(err, KernelError::Refused(r) if r[0].field == "profile"));
+    assert_eq!(
+        k.host
+            .calls
+            .iter()
+            .filter(|call| matches!(
+                call,
+                HostCall::ToolsCall { .. } | HostCall::HttpsStart { .. } | HostCall::Request { .. }
+            ))
+            .count(),
+        before_effects
+    );
+    assert_eq!(
+        k.state.get(&format!("skills/{root}/one")).unwrap(),
+        md.as_bytes()
+    );
     assert!(!k
         .host
         .calls
@@ -1760,7 +1907,7 @@ fn s148_ac2_refuses_invalid_calls_and_extra_or_missing_files() {
     set_skills(&mut k, "root", &[skill_profile("one", "Body")]);
     let root = start_root(&mut k);
     k.attach("alice", &root, 0).unwrap();
-    reply(
+    let req = driven_builtin_step(
         &mut k,
         &root,
         &[
@@ -1770,13 +1917,9 @@ fn s148_ac2_refuses_invalid_calls_and_extra_or_missing_files() {
         ],
     );
     assert!(kind_entries(&mut k, &root, "ask").is_empty());
-    let reqs = bodies(&k);
-    let req = reqs
-        .get(1)
-        .expect("invalid calls close without a broker ask");
-    assert!(output_of(req, "unknown").to_string().contains("not in"));
-    assert!(output_of(req, "extra").to_string().contains("name"));
-    assert!(output_of(req, "array").to_string().contains("name"));
+    assert!(output_of(&req, "unknown").to_string().contains("not in"));
+    assert!(output_of(&req, "extra").to_string().contains("name"));
+    assert!(output_of(&req, "array").to_string().contains("name"));
     let rows = kind_entries(&mut k, &root, "tool");
     assert_eq!(rows.len(), 3, "{rows:?}");
     for id in ["unknown", "extra", "array"] {
@@ -1859,14 +2002,40 @@ fn s148_ac2_the_broker_can_deny_a_named_skill() {
     let mut k = kernel(r#","deny":["skill"],"allow":["task","skill"]"#);
     set_skills(&mut k, "root", &[skill_profile("one", "Body")]);
     let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
     k.state.reset_counts();
-    reply(
-        &mut k,
-        &root,
-        &[skill_call("denied", json!({"name":"one"}))],
-    );
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    let event = k
+        .drive_openai_event(
+            "alice",
+            &root,
+            turn,
+            &done(
+                &[skill_call("denied", json!({"name":"one"}))],
+                Some((10, 5)),
+            ),
+        )
+        .unwrap();
+    let request = match event.value {
+        Some(agent_kernel::openai::OpenAiNext::Request(request)) => request,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools) => {
+            assert!(k
+                .tool_calls_ready("alice", &root, turn)
+                .unwrap()
+                .value
+                .is_empty());
+            let next = k.drive_openai_end("alice", &root, turn, None).unwrap();
+            let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+                panic!("expected denied skill follow-up: {next:?}")
+            };
+            request
+        }
+        other => panic!("expected denied skill result: {other:?}"),
+    };
+    let req = driven_body(&request);
     assert_eq!(
-        output_of(&bodies(&k)[1], "denied"),
+        output_of(&req, "denied"),
         json!({"error":"denied by the profile"})
     );
     assert!(!k.state.get_keys().contains(&format!("skills/{root}/one")));
@@ -1961,29 +2130,32 @@ fn s148_skill_and_both_parallel_jobs_start_in_the_same_step() {
     let mut k = kernel(r#","toolsets":["notes"],"allow":["task","skill","notes_a"]"#);
     set_skills(&mut k, "root", &[skill_profile("one", "Pinned body")]);
     let root = start_root(&mut k);
-    reply(
-        &mut k,
-        &root,
-        &[
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.toolset_described("alice", &root, turn, vec![tool("notes_a", true)])
+        .unwrap();
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice", &root, turn,
+        &done(&[
             skill_call("s", json!({"name":"one"})),
             json!({"type":"function_call","id":"j1","call_id":"j1","name":"notes_a","arguments":"{}"}),
             json!({"type":"function_call","id":"j2","call_id":"j2","name":"notes_a","arguments":"{}"}),
-        ],
-    );
+        ], Some((10,5))),
+    ).unwrap();
+    let intents = k.tool_calls_ready("alice", &root, turn).unwrap();
 
     let rows = kind_entries(&mut k, &root, "tool");
     assert!(rows
         .iter()
         .any(|row| row["body"]["toolCallId"] == "s" && row["body"]["status"] == "completed"));
     assert_eq!(
-        k.host
-            .calls
+        intents
+            .value
             .iter()
-            .filter(|call| matches!(
-                call, HostCall::ToolsCall { tool, .. } if tool == "notes_a"
-            ))
-            .count(),
-        2
+            .map(|call| call.tool.as_str())
+            .collect::<Vec<_>>(),
+        ["notes_a", "notes_a"]
     );
 }
 
@@ -1993,15 +2165,24 @@ fn s148_unavailable_snapshot_fails_closed_and_stops_at_the_error_limit() {
         kernel(r#","toolsets":["notes"],"allow":["task","skill","notes_a"],"max-tool-errors":1"#);
     set_skills(&mut k, "root", &[skill_profile("one", "Pinned body")]);
     let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.toolset_described("alice", &root, turn, vec![tool("notes_a", true)])
+        .unwrap();
     k.state.delete(&format!("skills/{root}/one"));
-    reply(
-        &mut k,
-        &root,
-        &[
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice", &root, turn,
+        &done(&[
             skill_call("s", json!({"name":"one"})),
             json!({"type":"function_call","id":"j","call_id":"j","name":"notes_a","arguments":"{}"}),
-        ],
-    );
+        ], Some((10,5))),
+    ).unwrap();
+    assert!(k
+        .tool_calls_ready("alice", &root, turn)
+        .unwrap()
+        .value
+        .is_empty());
     assert!(
         matches!(stop_of(&mut k, &root), Stop::Stopped { limit } if limit == "max-tool-errors")
     );
@@ -2018,6 +2199,7 @@ fn s148_snapshot_is_session_charged_and_removed_without_a_body_read() {
     let md = "a".repeat(1000 * 1024);
     set_skills(&mut k, "root", &[skill_profile("one", &md)]);
     let root = start_root(&mut k);
+    k.drive_begin("alice", &root).unwrap();
     let index = format!("skill-revisions/{root}");
     let file = format!("skills/{root}/one");
     assert_eq!(k.state.get(&file).unwrap(), md.as_bytes());
@@ -2062,9 +2244,10 @@ fn regress_s148_description_bytes_per_step() {
 #[test]
 fn s169_ac1_a_child_task_call_with_a_missing_root_is_refused_as_revoked() {
     let mut k = kernel("");
-    let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
-    let kid = children(&mut k, &root)[0].clone();
+    let (root, kid) = one_driven_child(&mut k);
+    let turn = k.drive_begin("alice", &kid).unwrap().turn;
+    k.drive_openai_head("alice", &kid, turn, 200, "text/event-stream")
+        .unwrap();
     // The owner holds an entry for the child's own profile: a fallback to it would not say revoked.
     crate::fixture_access::put(
         &mut k.state,
@@ -2073,14 +2256,18 @@ fn s169_ac1_a_child_task_call_with_a_missing_root_is_refused_as_revoked() {
     )
     .unwrap();
     k.state.delete(&Record::key_of(&root));
-    reply(&mut k, &kid, &[task("g1", "validator", "deeper")]);
-    let last = bodies(&k).last().unwrap().clone();
-    let out = output_of(&last, "g1");
-    assert_eq!(first_refusals(&out), ["profile"]);
-    assert_eq!(
-        out["err"]["refusals"][0]["reason"], "this client may not use this profile",
-        "{out}"
-    );
+    k.drive_openai_event(
+        "alice",
+        &kid,
+        turn,
+        &done(&[task("g1", "validator", "deeper")], Some((10, 5))),
+    )
+    .unwrap();
+    // The old callback emitted an in-band refusal. The driven broker rejects the missing root
+    // before dispatch, even if the child profile is separately allowed.
+    let err = k.tool_calls_ready("alice", &kid, turn).unwrap_err();
+    assert!(matches!(err, KernelError::Refused(r)
+        if r[0].field == "profile" && r[0].reason == "this client may not use this profile"));
     assert!(children(&mut k, &kid).is_empty());
 }
 
@@ -2095,9 +2282,7 @@ fn adv_s169_refusal_reason_passes_the_tool_output_bound() {
     k.state
         .put("profile/foreman", foreman.into_bytes())
         .unwrap();
-    let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
-    let last = bodies(&k).last().unwrap().clone();
+    let (root, last) = refused_driven(&mut k, &[task("c1", "foreman", "go")]);
     let out = output_of(&last, "c1");
     assert!(children(&mut k, &root).is_empty());
     assert!(
@@ -2121,11 +2306,9 @@ fn adv_s169_refusal_cut_stalls_the_kernel() {
     k.state
         .put("profile/foreman", foreman.into_bytes())
         .unwrap();
-    let root = start_root(&mut k);
     let t = std::time::Instant::now();
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let (_root, last) = refused_driven(&mut k, &[task("c1", "foreman", "go")]);
     let took = t.elapsed();
-    let last = bodies(&k).last().unwrap().clone();
     let out = output_of(&last, "c1");
     assert_eq!(out["err"]["code"], "refused", "{out}");
     assert!(out.to_string().len() <= 64 * 1024);
