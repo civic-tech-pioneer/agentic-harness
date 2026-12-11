@@ -219,6 +219,9 @@ pub fn run<S: State + TryState, H: Host, T>(
         unreachable!("the kernel is dropped")
     };
     let b = cell.into_inner();
+    if let Err(error) = b.check() {
+        return (Err(KernelError::State(error)), b.discard(), host);
+    }
     if let Some(error) = state_error.borrow_mut().take() {
         return (Err(KernelError::State(error)), b.discard(), host);
     }
@@ -245,7 +248,131 @@ mod fallible_tests {
     use crate::state::{MemState, StateError, TryState};
 
     #[derive(Default)]
+    struct LatchedRead {
+        inner: MemState,
+        error: Option<StateError>,
+    }
+    impl State for LatchedRead {
+        fn get(&mut self, _key: &str) -> Option<Vec<u8>> {
+            self.error = Some(StateError::Refused("read".into()));
+            None
+        }
+        fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), TooLarge> {
+            self.inner.put(key, value)
+        }
+        fn delete(&mut self, key: &str) {
+            self.inner.delete(key);
+        }
+    }
+    impl TryState for LatchedRead {
+        fn check(&self) -> Result<(), StateError> {
+            self.error.clone().map_or(Ok(()), Err)
+        }
+        fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+            let _ = self.get(key);
+            self.check().map(|()| None)
+        }
+        fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+            self.check()?;
+            self.put(key, value)
+                .map_err(|error| StateError::TooLarge(error.0))
+        }
+        fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+            self.check()?;
+            self.delete(key);
+            Ok(())
+        }
+        fn try_commit(&mut self) -> Result<(), StateError> {
+            self.check()
+        }
+    }
+
+    #[test]
+    fn ac1_real_start_read_refusal_fails_closed_before_effect() {
+        let (result, _, host) = run(LatchedRead::default(), FakeHost::default(), |kernel| {
+            kernel
+                .start("alice", "k1", "p", "{}", "hello")
+                .map(|call| call.value)
+        });
+        assert!(
+            matches!(result, Err(KernelError::State(StateError::Refused(ref cause))) if cause == "read")
+        );
+        assert!(!host.calls.iter().any(|call| matches!(
+            call,
+            crate::sessions::HostCall::StartProvider { .. } | crate::sessions::HostCall::Request(_)
+        )));
+    }
+
+    #[test]
+    fn ac1_void_host_effect_is_suppressed_after_read_refusal() {
+        let (result, _, host) = run(LatchedRead::default(), FakeHost::default(), |kernel| {
+            let _ = kernel.state.get("profile/p");
+            kernel.host.request(Request::Cancel {
+                session: "s".into(),
+                stream: "p".into(),
+            });
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(KernelError::State(StateError::Refused(_)))
+        ));
+        assert!(host.calls.is_empty());
+    }
+
+    #[derive(Default)]
     struct RejectCommit(MemState);
+
+    #[derive(Default)]
+    struct RejectWrite(MemState);
+    impl State for RejectWrite {
+        fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+            self.0.get(key)
+        }
+        fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), TooLarge> {
+            self.0.put(key, value)
+        }
+        fn delete(&mut self, key: &str) {
+            self.0.delete(key)
+        }
+    }
+    impl TryState for RejectWrite {
+        fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+            Ok(self.get(key))
+        }
+        fn try_put(&mut self, _key: &str, _value: Vec<u8>) -> Result<(), StateError> {
+            Err(StateError::Refused("write".into()))
+        }
+        fn try_delete(&mut self, _key: &str) -> Result<(), StateError> {
+            Err(StateError::Refused("delete".into()))
+        }
+        fn try_commit(&mut self) -> Result<(), StateError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ac1_put_and_delete_refusals_suppress_void_effects() {
+        for deleting in [false, true] {
+            let (result, _, host) = run(RejectWrite::default(), FakeHost::default(), |kernel| {
+                if deleting {
+                    kernel.state.delete("intent");
+                } else {
+                    kernel.state.put("intent", b"effect".to_vec()).unwrap();
+                }
+                kernel.host.request(Request::Cancel {
+                    session: "s".into(),
+                    stream: "p".into(),
+                });
+                Ok(())
+            });
+            let cause = if deleting { "delete" } else { "write" };
+            assert!(
+                matches!(result, Err(KernelError::State(StateError::Refused(ref found))) if found == cause)
+            );
+            assert!(host.calls.is_empty());
+        }
+    }
 
     #[derive(Default)]
     struct RejectRead(MemState);

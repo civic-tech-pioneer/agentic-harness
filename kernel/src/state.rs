@@ -20,6 +20,10 @@ pub enum StateError {
 /// Fallible host-state operations used while the native callers migrate to the 0.2.0 seam.
 /// A `commit` is the durable point; adapters must keep staged writes invisible until it succeeds.
 pub trait TryState {
+    /// Return a prior host refusal before any staged write or external effect.
+    fn check(&self) -> Result<(), StateError> {
+        Ok(())
+    }
     fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError>;
     fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError>;
     fn try_delete(&mut self, key: &str) -> Result<(), StateError>;
@@ -194,6 +198,7 @@ impl<S: State> Buffered<S> {
 impl<S: State + TryState> Buffered<S> {
     /// Flush staged writes at a durable fence before a host effect.
     pub fn flush(&mut self) -> Result<(), StateError> {
+        self.inner.check()?;
         for (key, value) in std::mem::take(&mut self.writes) {
             let result = match value {
                 Some(value) => self.inner.try_put(&key, value),
@@ -216,6 +221,9 @@ impl<S: State + TryState> Buffered<S> {
 }
 
 impl<S: State + TryState> TryState for Buffered<S> {
+    fn check(&self) -> Result<(), StateError> {
+        self.inner.check()
+    }
     fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
         match self.last.get(key) {
             Some(&index) => Ok(self.writes[index].1.clone()),
@@ -273,6 +281,7 @@ mod fallible_tests {
         log: Vec<String>,
         read_error: Option<StateError>,
         commit_error: Option<StateError>,
+        reject_put_at: Option<usize>,
     }
     impl State for Transaction {
         fn get(&mut self, key: &str) -> Option<Vec<u8>> {
@@ -299,6 +308,16 @@ mod fallible_tests {
         }
         fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
             self.log.push(format!("put:{key}"));
+            if self.reject_put_at
+                == Some(
+                    self.log
+                        .iter()
+                        .filter(|entry| entry.starts_with("put:"))
+                        .count(),
+                )
+            {
+                return Err(StateError::Refused("limit-state-size".into()));
+            }
             self.put(key, value).map_err(|e| StateError::TooLarge(e.0))
         }
         fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
@@ -337,6 +356,21 @@ mod fallible_tests {
         assert_eq!(error, StateError::Refused("storage".into()));
         assert!(!inner.stored.contains_key("intent"));
         assert_eq!(inner.log, ["put:intent", "commit"]);
+    }
+
+    #[test]
+    fn ac1_second_put_refusal_does_not_commit_earlier_staged_write() {
+        let inner = Transaction {
+            reject_put_at: Some(2),
+            ..Default::default()
+        };
+        let mut buffered = Buffered::new(inner);
+        buffered.put("first", b"ok".to_vec()).unwrap();
+        buffered.put("second", b"refused".to_vec()).unwrap();
+        let (error, inner) = buffered.commit_fallible().unwrap_err();
+        assert_eq!(error, StateError::Refused("limit-state-size".into()));
+        assert!(inner.stored.is_empty());
+        assert_eq!(inner.log, ["put:first", "put:second"]);
     }
 
     #[test]

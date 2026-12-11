@@ -6,9 +6,10 @@ use crate::exports::watane::host::{stream_producer, stream_sink, timer_sink};
 use crate::map;
 use crate::mods::claude_code::sessions as provider;
 use crate::watane::host::{
-    agent_tools, caller, claude_session, host_info, https_stream, state, streams, timers,
+    agent_tools, caller, claude_session, host_info, https_stream, refusal, state, streams, timers,
 };
 use agent_kernel::call::{self, CallKernel};
+use agent_kernel::state::{StateError, TryState};
 use agent_kernel::{
     Attached, Host, KernelError, Outcome, Request, Started, State, StreamError, TooLarge, Tool,
     MAX_VALUE,
@@ -20,21 +21,92 @@ struct Export;
 crate::export!(Export with_types_in crate);
 
 /// `watane:host/state`.
-struct WitState;
+#[derive(Default)]
+struct WitState {
+    first_error: Option<StateError>,
+}
+
+fn refusal_name(code: refusal::Code) -> &'static str {
+    use refusal::Code as C;
+    match code {
+        C::BadRequest => "bad-request",
+        C::NoMod => "no-mod",
+        C::NoFunction => "no-function",
+        C::Disabled => "disabled",
+        C::NotGranted => "not-granted",
+        C::Conflict => "conflict",
+        C::Cancelled => "cancelled",
+        C::Trap => "trap",
+        C::Internal => "internal",
+        C::LimitMemory => "limit-memory",
+        C::LimitHandles => "limit-handles",
+        C::LimitInbound => "limit-inbound",
+        C::LimitDepth => "limit-depth",
+        C::LimitStateSize => "limit-state-size",
+        C::LimitStateQuota => "limit-state-quota",
+        C::LimitCallBuffer => "limit-call-buffer",
+        C::LimitToolCalls => "limit-tool-calls",
+    }
+}
+
+fn state_error(error: state::StateError) -> StateError {
+    match error {
+        state::StateError::Conflict => StateError::Conflict,
+        state::StateError::Refused(code) => StateError::Refused(refusal_name(code).into()),
+    }
+}
+
+impl WitState {
+    fn latch(&mut self, error: StateError) -> StateError {
+        if self.first_error.is_none() {
+            self.first_error = Some(error.clone());
+        }
+        error
+    }
+}
 
 impl State for WitState {
     fn get(&mut self, key: &str) -> Option<Vec<u8>> {
-        state::get(key)
+        self.try_get(key).ok().flatten()
     }
     fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), TooLarge> {
         if value.len() > MAX_VALUE {
             return Err(TooLarge(MAX_VALUE));
         }
-        state::put(key, &value);
+        if let Err(error) = self.try_put(key, value) {
+            if let StateError::TooLarge(limit) = error {
+                return Err(TooLarge(limit));
+            }
+        }
         Ok(())
     }
     fn delete(&mut self, key: &str) {
-        state::delete(key)
+        let _ = self.try_delete(key);
+    }
+}
+
+impl TryState for WitState {
+    fn check(&self) -> Result<(), StateError> {
+        self.first_error.clone().map_or(Ok(()), Err)
+    }
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+        self.check()?;
+        state::get(key).map_err(|error| self.latch(state_error(error)))
+    }
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+        self.check()?;
+        if value.len() > MAX_VALUE {
+            return Err(StateError::TooLarge(MAX_VALUE));
+        }
+        state::put(key, &value).map_err(|error| self.latch(state_error(error)))
+    }
+    fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+        self.check()?;
+        state::delete(key).map_err(|error| self.latch(state_error(error)))
+    }
+    fn try_commit(&mut self) -> Result<(), StateError> {
+        self.check()?;
+        state::commit().map_err(|error| self.latch(state_error(error)))
     }
 }
 
@@ -212,7 +284,7 @@ impl Host for WitHost {
 fn run<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
-    call::run(WitState, WitHost, f).0
+    call::run(WitState::default(), WitHost, f).0
 }
 
 /// 2.3: the owner is `caller.identity()`, never `who()`.
