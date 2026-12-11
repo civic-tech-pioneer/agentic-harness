@@ -5158,6 +5158,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             return self.unknown_entry(rec, past, body, now, work);
         }
         let id = body.get("id").and_then(Value::as_str);
+        let driven_turn = rec.drive_active.then_some(rec.drive_turn);
         // An ask decision is stored as ever; any other entry is not past the quota (9.3).
         let stored = if decided {
             // The decision is stored when the ask is open or pending, else not; past its quota
@@ -5200,7 +5201,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         let Some(i) = stored else {
             // A new ask that is not stored is denied at once.
             if let (true, Some(id)) = (is_ask, id) {
-                self.send_answer(rec, work, id, json!({"deny": true, "reason": "quota"}));
+                if let Some(turn) = driven_turn {
+                    work.answer_intents.push(AnswerIntent {
+                        session: rec.id.clone(),
+                        turn,
+                        ask: id.to_string(),
+                        decision: AnswerDecision::Deny("quota".into()),
+                    });
+                } else {
+                    self.send_answer(rec, work, id, json!({"deny": true, "reason": "quota"}));
+                }
             }
             return Ok(());
         };
