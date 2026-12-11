@@ -465,7 +465,13 @@ impl<S: State, H: Host> Kernel<S, H> {
                     let tool = item["name"].as_str().unwrap_or_default().to_string();
                     let args = item["arguments"].as_str().unwrap_or_default().to_string();
                     if ls.tools.as_ref().and_then(|set| set.info(&tool)).is_none() {
-                        i += 1;
+                        // A reissued call whose tool the reopened toolset no longer has.
+                        let call = ls.calls.remove(i);
+                        let out = error_text("unknown tool");
+                        this.put_output(rec, ls, cx, &call.item, out, false)?;
+                        if !rec.turn.is_active() || this.stop_on_errors(rec, ls, cx)? {
+                            break;
+                        }
                         continue;
                     }
                     intents.push(ToolCallIntent {
