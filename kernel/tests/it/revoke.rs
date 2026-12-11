@@ -41,6 +41,7 @@ fn revoke(k: &mut K, value: &[u8]) {
 fn queued(k: &mut K) -> String {
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     k.say("alice", &id, "q", "later").unwrap();
     id
 }
@@ -111,6 +112,7 @@ fn case74_each_call_that_gives_more_work_is_refused_and_writes_nothing() {
 fn case74_continue_on_an_unknown_session_is_refused() {
     let mut k = kernel();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
     k.host.generation = 2;
     k.read("alice", &id, 0, None, 1).unwrap();
     assert_eq!(rec(&mut k, &id).turn, Turn::Unknown);
@@ -145,7 +147,7 @@ fn case74_a_turn_end_starts_no_queued_input_and_keeps_the_queue() {
     assert_eq!(requests(&k), sent);
     assert!(rec(&mut k, &id).active_page.is_none());
     // The queue stays for `unqueue`.
-    k.unqueue("alice", &id, 1).unwrap();
+    k.unqueue("alice", &id, 2).unwrap();
     assert!(k.queued("alice", &id).unwrap().is_empty());
 }
 
@@ -153,8 +155,10 @@ fn case74_a_turn_end_starts_no_queued_input_and_keeps_the_queue() {
 fn case74_a_profile_still_listed_starts_the_queued_input() {
     let mut k = kernel();
     let id = queued(&mut k);
-    k.provider(&id, ProviderEvent::Turn(Turn::default()))
+    let turn = rec(&mut k, &id).drive_turn;
+    k.drive_end("alice", &id, turn, DriveOutcome::Completed)
         .unwrap();
+    k.drive_begin("alice", &id).unwrap();
     assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
     assert!(k.queued("alice", &id).unwrap().is_empty());
 }
@@ -189,6 +193,7 @@ fn case74_the_calls_that_only_read_or_take_power_away_still_work() {
     k.rename("alice", &id, "new").unwrap();
     k.answer("alice", &id, "k3", "a1", r#"{"deny":true}"#)
         .unwrap();
+    k.unqueue("alice", &id, 2).unwrap();
     k.interrupt("alice", &id, None).unwrap();
     assert_eq!(
         rec(&mut k, &id).turn,
@@ -199,7 +204,6 @@ fn case74_the_calls_that_only_read_or_take_power_away_still_work() {
             tokens: None
         }
     );
-    k.unqueue("alice", &id, 1).unwrap();
     k.cancel("alice", &id).unwrap();
     k.delete("alice", &id).unwrap();
     assert!(Record::load(&mut k.state, &id).is_none());
