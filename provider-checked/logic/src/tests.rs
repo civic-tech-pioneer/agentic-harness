@@ -153,8 +153,10 @@ fn ac2_a_launch_that_is_not_an_object_is_bad_launch() {
 fn ac2_a_host_start_error_passes_and_a_failed_open_cancels_claude() {
     // The 0.2 host start has a typed future, and the direct stream has no
     // separate fallible open. A failed host future propagates unchanged.
-    let result: Result<(), StartError> =
-        test_block_on(await_started(std::future::ready(Err(StartError::NoBinary))));
+    let result: Result<StartWait<()>, StartError> = test_block_on(await_started(
+        std::future::ready(Err(StartError::NoBinary)),
+        std::future::pending(),
+    ));
     assert!(matches!(result, Err(StartError::NoBinary)));
     assert!(matches!(
         checked_launch("not json"),

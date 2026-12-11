@@ -25,6 +25,70 @@ const EXCERPT_MAX: usize = 2048;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 thread_local! { static SESSIONS: RefCell<BTreeMap<String, Rc<RefCell<Running>>>> = const { RefCell::new(BTreeMap::new()) }; }
+thread_local! { static START_WATCHES: RefCell<BTreeMap<String, Rc<RefCell<StartDisarm>>>> = const { RefCell::new(BTreeMap::new()) }; }
+
+#[derive(Default)]
+struct StartDisarm {
+    done: bool,
+    waker: Option<Waker>,
+}
+
+async fn wait_start_disarm(disarm: Rc<RefCell<StartDisarm>>) {
+    std::future::poll_fn(|cx| {
+        let mut state = disarm.borrow_mut();
+        if state.done {
+            Poll::Ready(())
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+fn disarm_start_watch(id: &str) {
+    let disarm = START_WATCHES.with(|w| w.borrow_mut().remove(id));
+    if let Some(disarm) = disarm {
+        let mut state = disarm.borrow_mut();
+        state.done = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+fn watch_start(id: String, run: Rc<RefCell<Running>>) {
+    let disarm = Rc::new(RefCell::new(StartDisarm::default()));
+    START_WATCHES.with(|w| {
+        w.borrow_mut().insert(id.clone(), disarm.clone());
+    });
+    drop(spawn_local(async move {
+        let mut cancelled = Box::pin(watane::host::caller::on_cancel());
+        let mut disarmed = Box::pin(wait_start_disarm(disarm));
+        let was_cancelled = std::future::poll_fn(|cx| {
+            if disarmed.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(false);
+            }
+            if cancelled.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(true);
+            }
+            Poll::Pending
+        })
+        .await;
+        if was_cancelled {
+            START_WATCHES.with(|w| {
+                w.borrow_mut().remove(&id);
+            });
+            SESSIONS.with(|s| {
+                s.borrow_mut().remove(&id);
+            });
+            STREAMS.with(|s| {
+                s.borrow_mut().remove(&id);
+            });
+            reader_dropped(run).await;
+        }
+    }));
+}
 
 struct Running {
     host: Rc<dyn Host>,
@@ -275,10 +339,26 @@ fn checked_launch(launch: &str) -> Result<String, StartError> {
     }
     Ok(Value::Object(doc).to_string())
 }
+enum StartWait<T> {
+    Ready(T),
+    Cancelled,
+}
 async fn await_started<T>(
     session: impl Future<Output = Result<T, StartError>>,
-) -> Result<T, StartError> {
-    session.await
+    cancel: impl Future<Output = ()>,
+) -> Result<StartWait<T>, StartError> {
+    let mut session = Box::pin(session);
+    let mut cancel = Box::pin(cancel);
+    std::future::poll_fn(|cx| {
+        if cancel.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(StartWait::Cancelled));
+        }
+        session
+            .as_mut()
+            .poll(cx)
+            .map(|result| result.map(StartWait::Ready))
+    })
+    .await
 }
 fn get(id: &str) -> Result<Rc<RefCell<Running>>, SessionError> {
     SESSIONS
@@ -511,6 +591,7 @@ async fn host_events(id: String, run: Rc<RefCell<Running>>, claude: Rc<ClaudeSes
     let Ok((mut stream, ending)) = event_result else {
         stop_pending(&run);
         emit_bytes(&run, events_error("gone"));
+        disarm_start_watch(&id);
         SESSIONS.with(|s| {
             s.borrow_mut().remove(&id);
         });
@@ -533,6 +614,7 @@ async fn host_events(id: String, run: Rc<RefCell<Running>>, claude: Rc<ClaudeSes
     } else {
         publish_end(&run, &end_cause(&end), &end_message(&end));
     }
+    disarm_start_watch(&id);
     SESSIONS.with(|s| {
         s.borrow_mut().remove(&id);
     });
@@ -610,7 +692,19 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
                 let mut progress = starting.progress;
                 while progress.next().await.is_some() {}
             }));
-            let claude = Rc::new(await_started(starting.session.into_future()).await?);
+            let claude = match await_started(
+                starting.session.into_future(),
+                watane::host::caller::on_cancel(),
+            )
+            .await?
+            {
+                StartWait::Ready(claude) => Rc::new(claude),
+                StartWait::Cancelled => return Err(StartError::Gone),
+            };
+            if watane::host::caller::cancelled() {
+                let _ = claude.interrupt().await;
+                return Err(StartError::Gone);
+            }
             let id = format!("checked-{}", NEXT.fetch_add(1, Ordering::Relaxed));
             let (writer, reader) = wit_stream::new::<Vec<u8>>();
             let host = Rc::new(RealHost {
@@ -636,10 +730,23 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
             SESSIONS.with(|s| {
                 s.borrow_mut().insert(id.clone(), run.clone());
             });
-            drop(spawn_local(host_events(id.clone(), run, claude)));
             STREAMS.with(|s| {
                 s.borrow_mut().insert(id.clone(), reader);
             });
+            watch_start(id.clone(), run.clone());
+            if watane::host::caller::cancelled() {
+                disarm_start_watch(&id);
+                stop_pending(&run);
+                SESSIONS.with(|s| {
+                    s.borrow_mut().remove(&id);
+                });
+                STREAMS.with(|s| {
+                    s.borrow_mut().remove(&id);
+                });
+                let _ = claude.interrupt().await;
+                return Err(StartError::Gone);
+            }
+            drop(spawn_local(host_events(id.clone(), run, claude)));
             Ok(Started {
                 session: id,
                 direct: false,
@@ -651,6 +758,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
         if owner()
             && let Some(reader) = STREAMS.with(|s| s.borrow_mut().remove(&session))
         {
+            disarm_start_watch(&session);
             return reader;
         }
         let (mut writer, reader) = wit_stream::new::<Vec<u8>>();
@@ -699,6 +807,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
         let who = watane::host::caller::identity().unwrap_or_default();
         dispatch_command::<SessionError, _>(&who, || async move {
             let run = get(&session)?;
+            disarm_start_watch(&session);
             stop_pending(&run);
             let host = run.borrow().host.clone();
             host.interrupt().await

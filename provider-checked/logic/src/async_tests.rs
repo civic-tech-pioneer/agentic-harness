@@ -201,6 +201,21 @@ pub(super) fn f1_1_live_start_can_receive_its_host_session() {
     ));
     assert!(matches!(result, Ok(StartWait::Ready(7))));
 }
+
+#[test]
+pub(super) fn f1_1_start_watch_disarms_when_events_take_the_session() {
+    let id = "f1-1-test-watch";
+    let disarm = Rc::new(RefCell::new(StartDisarm::default()));
+    START_WATCHES.with(|w| {
+        w.borrow_mut().insert(id.into(), disarm.clone());
+    });
+    let mut wait = Box::pin(wait_start_disarm(disarm));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Pending));
+    disarm_start_watch(id);
+    assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(())));
+    assert!(START_WATCHES.with(|w| !w.borrow().contains_key(id)));
+}
 #[test]
 pub(super) fn ac2_safe_launch_input_is_judged_before_say() {
     let fake = Fake::with_answers(&[&body(0.1, 0.2)]);
