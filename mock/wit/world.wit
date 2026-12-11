@@ -41,7 +41,9 @@ interface script {
 world mock {
   import watane:host/state@0.2.0;
   import watane:host/caller@0.2.0;
+  import watane:host/timers@0.2.0;
   import wasi:clocks/monotonic-clock@0.3.0;
   export sessions;
   export script;
+  export watane:host/timer-sink@0.2.0;
 }

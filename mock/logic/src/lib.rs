@@ -7,15 +7,19 @@ use exports::mods::agent::sessions::{
 #[cfg(test)]
 use fake::{caller, state};
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use std::future::Future;
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    future::{poll_fn, Future},
+    future::poll_fn,
     rc::Rc,
     task::{Poll, Waker},
 };
 #[cfg(not(test))]
 use wasi::clocks::monotonic_clock;
+#[cfg(all(target_arch = "wasm32", not(test)))]
+use watane::host::timers;
 #[cfg(not(test))]
 use watane::host::{caller, state};
 use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
@@ -27,6 +31,8 @@ struct Data {
     allowed: Vec<Allowed>,
     #[serde(default)]
     holds: Vec<Hold>,
+    #[serde(default)]
+    pending: Vec<PendingRole>,
     sessions: Vec<Session>,
     #[serde(default)]
     keys: Vec<Kept>,
@@ -41,6 +47,13 @@ struct Allowed {
 struct Hold {
     profile: String,
     subject: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct PendingRole {
+    id: String,
+    owner: String,
+    key: String,
+    beat_ms: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Kept {
@@ -142,6 +155,44 @@ fn held(d: &Data, profile: &str, subject: &str) -> bool {
         .iter()
         .any(|h| h.profile == profile && h.subject == subject)
 }
+
+/// Called from a fresh timer task, never from the cancelled role task.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn settle_stale_role(d: &mut Data, id: &str, now_ms: u64) -> bool {
+    let Some(pos) = d.pending.iter().position(|p| p.id == id) else {
+        return false;
+    };
+    if now_ms.saturating_sub(d.pending[pos].beat_ms) < 2_000 {
+        return false;
+    }
+    let pending = d.pending.remove(pos);
+    if let Some(s) = d
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == id && s.owner == pending.owner)
+    {
+        if serde_json::from_str::<serde_json::Value>(&s.turn)
+            .is_ok_and(|turn| turn["state"] == "running")
+        {
+            let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
+            s.turn = turn.to_string();
+            entry(s, "turn", turn);
+        }
+    }
+    if kept(d, &pending.owner, &pending.key).is_none() {
+        d.keys.push(Kept {
+            owner: pending.owner,
+            key: pending.key,
+            call: "role-turn".into(),
+            session: Some(id.into()),
+            value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                "cancelled: caller dropped role turn".into(),
+            )))
+            .unwrap(),
+        });
+    }
+    true
+}
 fn get_for<'a>(d: &'a Data, id: &str, who: &str) -> Result<&'a Session, Error> {
     let s = d
         .sessions
@@ -176,6 +227,13 @@ fn entry(s: &mut Session, kind: &str, body: serde_json::Value) {
     s.entries
         .push(serde_json::json!({"v":1,"i":i,"kind":kind,"at":at,"body":body}).to_string());
     s.updated = at;
+}
+#[cfg(all(target_arch = "wasm32", not(test)))]
+fn clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 fn answer(d: &Data, profile: &str, subject: &str) -> Result<Script, Error> {
     if !d.scripts.iter().any(|s| s.profile == profile) {
@@ -360,7 +418,9 @@ fn page(s: &Session, after: u64, before: Option<u64>, max: u32) -> Result<Page, 
 struct Mock;
 struct RoleCancel {
     id: String,
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     who: String,
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     key: String,
     active: bool,
 }
@@ -370,34 +430,59 @@ impl Drop for RoleCancel {
         if !self.active {
             return;
         }
-        let mut d = load();
-        if let Some(s) = d
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == self.id && s.owner == self.who)
+        // A cancelled Watane call has lost storage authority. Its pre-armed
+        // timer settles the turn from a fresh call frame instead.
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        return;
+        #[cfg(any(test, not(target_arch = "wasm32")))]
         {
-            let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
-            s.turn = turn.to_string();
-            entry(s, "turn", turn);
+            let mut d = load();
+            if let Some(s) = d
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == self.id && s.owner == self.who)
+            {
+                let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
+                s.turn = turn.to_string();
+                entry(s, "turn", turn);
+            }
+            if kept(&d, &self.who, &self.key).is_none() {
+                d.keys.push(Kept {
+                    owner: self.who.clone(),
+                    key: self.key.clone(),
+                    call: "role-turn".into(),
+                    session: Some(self.id.clone()),
+                    value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                        "cancelled: caller dropped role turn".into(),
+                    )))
+                    .unwrap(),
+                });
+            }
+            save(&d);
+            let _ = state::commit();
         }
-        if kept(&d, &self.who, &self.key).is_none() {
-            d.keys.push(Kept {
-                owner: self.who.clone(),
-                key: self.key.clone(),
-                call: "role-turn".into(),
-                session: Some(self.id.clone()),
-                value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
-                    "cancelled: caller dropped role turn".into(),
-                )))
-                .unwrap(),
-            });
-        }
-        save(&d);
-        let _ = state::commit();
     }
 }
 #[cfg(target_arch = "wasm32")]
 export!(Mock);
+#[cfg(all(target_arch = "wasm32", not(test)))]
+impl exports::watane::host::timer_sink::Guest for Mock {
+    async fn fired(id: String) {
+        let mut d = load();
+        if !d.pending.iter().any(|p| p.id == id) {
+            return;
+        }
+        if settle_stale_role(&mut d, &id, clock_ms()) {
+            save(&d);
+        } else {
+            let _ = timers::after(&id, 1_000);
+        }
+    }
+}
+#[cfg(all(target_arch = "wasm32", test))]
+impl exports::watane::host::timer_sink::Guest for Mock {
+    async fn fired(_id: String) {}
+}
 impl ScriptGuest for Mock {
     fn install(
         profile: String,
@@ -591,12 +676,26 @@ impl Guest for Mock {
         };
         user_turn(&mut s, &text);
         d.sessions.push(s);
+        let is_held = held(&d, &profile, &text);
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            d.pending.push(PendingRole {
+                id: id.clone(),
+                owner: who.clone(),
+                key: key.clone(),
+                beat_ms: clock_ms(),
+            });
+            timers::after(&id, 1_000)
+                .map_err(|e| RoleError::Unavailable(format!("timer: {e:?}")))?;
+        }
         save(&d);
         state::commit()
             .map_err(|_| RoleError::Unavailable("state: could not commit pending turn".into()))?;
         let mut guard = RoleCancel {
             id: id.clone(),
+            #[cfg(any(test, not(target_arch = "wasm32")))]
             who: who.clone(),
+            #[cfg(any(test, not(target_arch = "wasm32")))]
             key: key.clone(),
             active: true,
         };
@@ -611,7 +710,8 @@ impl Guest for Mock {
             }
         })
         .await;
-        if held(&load(), &profile, &text) {
+        #[cfg(any(test, not(target_arch = "wasm32")))]
+        if is_held {
             let mut cancelled = Box::pin(caller::on_cancel());
             let dropped = poll_fn(|cx| {
                 if !held(&load(), &profile, &text) {
@@ -636,6 +736,29 @@ impl Guest for Mock {
                 return Err(RoleError::Failed(
                     "cancelled: caller dropped role turn".into(),
                 ));
+            }
+        }
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            loop {
+                monotonic_clock::wait_for(100_000_000).await;
+                if state::commit().is_err() {
+                    return Err(RoleError::Failed(
+                        "cancelled: caller dropped role turn".into(),
+                    ));
+                }
+                let mut d = load();
+                if !held(&d, &profile, &text) {
+                    break;
+                }
+                let Some(p) = d.pending.iter_mut().find(|p| p.id == id) else {
+                    return Err(RoleError::Failed("cancelled: pending role expired".into()));
+                };
+                p.beat_ms = clock_ms();
+                save(&d);
+                // A concurrent script release can conflict on the fixture's
+                // single state key. The next tick rereads the new snapshot.
+                let _ = state::commit();
             }
         }
         if caller::cancelled() {
@@ -689,6 +812,11 @@ impl Guest for Mock {
             session: Some(id.clone()),
             value: serde_json::to_string(&stored).unwrap(),
         });
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            d.pending.retain(|p| p.id != id);
+            let _ = timers::cancel(&id);
+        }
         save(&d);
         emit_live(
             &id,
@@ -1003,6 +1131,26 @@ impl Guest for Mock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_role_timer_records_one_interruption_and_one_key() {
+        let mut d = Data::default();
+        let mut s = session();
+        user_turn(&mut s, "held");
+        d.sessions.push(s);
+        d.pending.push(PendingRole {
+            id: "mock-1".into(),
+            owner: "local/rating".into(),
+            key: "k".into(),
+            beat_ms: 100,
+        });
+        assert!(!settle_stale_role(&mut d, "mock-1", 2_099));
+        assert_eq!(d.sessions[0].entries.len(), 2);
+        assert!(settle_stale_role(&mut d, "mock-1", 2_100));
+        assert!(!settle_stale_role(&mut d, "mock-1", 4_100));
+        assert_eq!(d.sessions[0].entries.len(), 3);
+        assert_eq!(d.keys.len(), 1);
+        assert!(d.sessions[0].turn.contains("interrupted"));
+    }
     fn session() -> Session {
         Session {
             id: "mock-1".into(),
