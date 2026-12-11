@@ -10,15 +10,15 @@ use crate::wasi::http::types::{Fields, Method, Request as HttpRequest, Response,
 use crate::watane::host::{
     accounts, agent_access, agent_tools, caller, host_info, refusal, state, timers,
 };
-use agent_kernel::adapters::claude::{Fact, facts};
+use agent_kernel::adapters::claude::{facts, unread_init, Fact};
 use agent_kernel::call::{self, CallKernel};
-use agent_kernel::openai::{OpenAiNext, tools::ToolFailure};
+use agent_kernel::openai::{tools::ToolFailure, OpenAiNext};
 use agent_kernel::state::{StateError, TryState};
 use agent_kernel::{
-    Backend, DriveOutcome, DrivePermit, Host, KernelError, MAX_VALUE, Outcome, ProviderEvent,
-    Request, Started, State, Stop, StreamError, TooLarge, Tool,
+    Backend, DriveOutcome, DrivePermit, Host, KernelError, Outcome, ProviderEvent, Request,
+    Started, State, Stop, StreamError, TooLarge, Tool, MAX_VALUE,
 };
-use futures::future::{AbortHandle, Abortable, Either, select};
+use futures::future::{select, AbortHandle, Abortable, Either};
 use futures::pin_mut;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
+use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
 
 struct Export;
 
@@ -541,7 +541,11 @@ fn me() -> String {
 fn run_client<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
-    run_client_with_page_origin(f)
+    run_client_with_page_origin(|k| {
+        let value = f(k)?;
+        k.drain_owed();
+        Ok(value)
+    })
 }
 
 fn run_client_with_page_origin<T>(
@@ -749,17 +753,30 @@ async fn drive_claude(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let facts = facts(&bytes).into_iter().map(|fact| match fact {
-            Fact::Workspace(workspace) => ProviderEvent::Workspace(workspace),
-            Fact::ConsentPending(what) => ProviderEvent::Consent(Some(what)),
-            Fact::Session(uuid) => ProviderEvent::ClaudeSession(uuid),
-            Fact::Folder(folder) => ProviderEvent::Folder(folder),
-        });
-        let outs = adapter
-            .line(&bytes, now)
-            .into_iter()
-            .map(ProviderEvent::Out);
-        for event in facts.chain(outs) {
+        let facts = facts(&bytes);
+        let events: Vec<ProviderEvent> = if facts.is_empty() {
+            unread_init(&bytes)
+                .then_some(ProviderEvent::Folder(None))
+                .into_iter()
+                .chain(
+                    adapter
+                        .line(&bytes, now)
+                        .into_iter()
+                        .map(ProviderEvent::Out),
+                )
+                .collect()
+        } else {
+            facts
+                .into_iter()
+                .map(|fact| match fact {
+                    Fact::Workspace(workspace) => ProviderEvent::Workspace(workspace),
+                    Fact::ConsentPending(what) => ProviderEvent::Consent(Some(what)),
+                    Fact::Session(uuid) => ProviderEvent::ClaudeSession(uuid),
+                    Fact::Folder(folder) => ProviderEvent::Folder(folder),
+                })
+                .collect()
+        };
+        for event in events {
             let called =
                 run_client(|k| k.drive_claude_event_with_owner(owner, session, turn, event, false))
                     .map_err(map::error)?;

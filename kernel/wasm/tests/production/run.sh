@@ -44,5 +44,5 @@ for name in ("dev", "host"):
     print(f"watane-{name} = {{ path = {json.dumps(str(watane / name))} }}")
 PY
 cp "$watane/Cargo.lock" "$tmp/check/Cargo.lock"
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$watane/target}" cargo run --manifest-path "$tmp/check/Cargo.toml" -- \
+CARGO_TARGET_DIR="${WATANE_CHECK_TARGET_DIR:-$watane/target}" cargo run --manifest-path "$tmp/check/Cargo.toml" -- \
     "$tmp/agent" "$tmp/claude-code" "$watane/host/tests/fixtures/mods/echo"
