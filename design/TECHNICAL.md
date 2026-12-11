@@ -74,7 +74,8 @@ in the same commit):
   the wrapper exports `manage` and routes an access stream's items and end to
   9.10's answers (`kernel/wasm/src/map.rs`). World `agent` links against host 19 with
   watane F-P2 (S172, `094804b8`): 2.1's `agent-access` and `caller.connection`, and the
-  `offers` collect
+  `offers` collect in the earlier ABI; M2 omits that import until Watane
+  provides the error-bearing own-slug outlet (9.10)
 - planned: `kernel/src/broker.rs` (9.6, session allows) and
   `kernel/src/delegation.rs` (9.7: delegates, limits, counters)
 - built (S40): `kernel/src/openai/` (9.5: `wire.rs` the wire history,
@@ -210,7 +211,7 @@ interface sessions {
   use watane:host/claude-types@0.2.0.{start-error, session-error, decision};
   record started { session: string, direct: bool }
   start: async func(launch: string, input: string) -> result<started, start-error>;
-  events: func(session: string) -> stream<list<u8>>;
+  events: async func(session: string) -> stream<list<u8>>;
   say: async func(session: string, content: string) -> result<_, session-error>;
   answer: async func(session: string, ask: string, d: decision) -> result<_, session-error>;
   interrupt: async func(session: string) -> result<_, session-error>;
@@ -234,7 +235,11 @@ state. A pipe closed without this item is `provider-ended` with cause
 `unreadable` and cannot imply success. Dropping the
 kernel's event reader ends that writer and closes or interrupts the host
 session; it never grants another caller authority over the resource. The
-unchecked provider passes items through. The checked provider waits for
+`events` export is async so its `spawn_local` writer remains within that
+export's live computation after the direct stream reader is returned; a
+sync export cannot host that writer. Watane's `async-provider` fixture uses
+the same `async func() -> stream<list<u8>>` form.
+The unchecked provider passes items through. The checked provider waits for
 its judge before first input, each input, tool call and ask (10) and commits
 its verdict before sending the approved action to Claude. The provider
 compares `caller.identity()` with the kernel's pinned identity on every
@@ -258,30 +263,30 @@ interface sessions {
   record refusal { field: string, backend: string, model: string, reason: string }
   variant error { not-owner, unknown-session, refused(list<refusal>), queue-full, quota, paused(u64), backend(string), unknown-input, unknown-allow, behind(u64), too-large(u64), busy }
 
-  start: func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
-  start-in-folder: func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
+  start: async func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
+  start-in-folder: async func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
   role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
   record profile-info { name: string, backend: string, model: option<string> }
-  profiles: func() -> list<profile-info>;
-  check: func(profile: string, overlay: string) -> list<refusal>;
-  attach: func(session: string, after: u64, caps: string) -> stream<list<u8>>;
+  profiles: async func() -> list<profile-info>;
+  check: async func(profile: string, overlay: string) -> list<refusal>;
+  attach: async func(session: string, after: u64, caps: string) -> stream<list<u8>>;
   drive: async func(session: string) -> result<_, error>;
-  read: func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
-  say: func(session: string, key: string, input: string) -> result<u64, error>;
-  answer: func(session: string, key: string, ask: string, decision: string) -> result<_, error>;
-  interrupt: func(session: string, replacement: option<string>) -> result<_, error>;
-  cancel: func(session: string);
-  %list: func(after: option<string>, max: u32) -> result<list<session-info>, error>;
-  rename: func(session: string, title: string) -> result<_, error>;
-  delete: func(session: string) -> result<_, error>;
-  queued: func(session: string) -> result<list<queued-input>, error>;
-  unqueue: func(session: string, n: u64) -> result<_, error>;
-  take-back: func(session: string, allow: string) -> result<_, error>;
+  read: async func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
+  say: async func(session: string, key: string, input: string) -> result<u64, error>;
+  answer: async func(session: string, key: string, ask: string, decision: string) -> result<_, error>;
+  interrupt: async func(session: string, replacement: option<string>) -> result<_, error>;
+  cancel: async func(session: string);
+  %list: async func(after: option<string>, max: u32) -> result<list<session-info>, error>;
+  rename: async func(session: string, title: string) -> result<_, error>;
+  delete: async func(session: string) -> result<_, error>;
+  queued: async func(session: string) -> result<list<queued-input>, error>;
+  unqueue: async func(session: string, n: u64) -> result<_, error>;
+  take-back: async func(session: string, allow: string) -> result<_, error>;
 }
 
-interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
+interface offers {                                   // a collect (W34): future kernel import after Watane's own-slug outlet
   record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
   profiles: func() -> list<offered-profile>;
 }
@@ -293,19 +298,19 @@ interface manage {                                   // the kernel's page, on th
   record allowed { profile: string, digest: string, standing: standing }
   record client-info { identity: string, allowed: list<allowed>, asking: list<string> }
   record offer-info { name: string, description: string, digest: string, bytes: u32, adopted-as: list<string> }
-  open: func() -> result<string, error>;
-  close: func() -> result<_, error>;
-  profiles: func(after: option<string>, max: u32) -> result<list<stored-profile>, error>;
-  profile: func(name: string) -> result<string, error>;
-  put-profile: func(name: string, profile: string) -> result<string, error>;
-  delete-profile: func(name: string) -> result<_, error>;
-  clients: func(after: option<string>, max: u32) -> result<list<client-info>, error>;
-  forget: func(client: string) -> result<_, error>;
-  allow: func(client: string, profile: string) -> result<_, error>;
-  withdraw: func(client: string, profile: string) -> result<u32, error>;
-  offers: func(after: u32, max: u32) -> result<list<offer-info>, error>;
-  offer-text: func(offer: string, digest: string) -> result<string, error>;
-  adopt: func(offer: string, digest: string, %as: string) -> result<string, error>;
+  open: async func() -> result<string, error>;
+  close: async func() -> result<_, error>;
+  profiles: async func(after: option<string>, max: u32) -> result<list<stored-profile>, error>;
+  profile: async func(name: string) -> result<string, error>;
+  put-profile: async func(name: string, profile: string) -> result<string, error>;
+  delete-profile: async func(name: string) -> result<_, error>;
+  clients: async func(after: option<string>, max: u32) -> result<list<client-info>, error>;
+  forget: async func(client: string) -> result<_, error>;
+  allow: async func(client: string, profile: string) -> result<_, error>;
+  withdraw: async func(client: string, profile: string) -> result<u32, error>;
+  offers: async func(after: u32, max: u32) -> result<list<offer-info>, error>;
+  offer-text: async func(offer: string, digest: string) -> result<string, error>;
+  adopt: async func(offer: string, digest: string, %as: string) -> result<string, error>;
 }
 
 world agent {
@@ -317,17 +322,22 @@ world agent {
   import watane:host/agent-tools@0.2.0;
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
-  import offers;
   export sessions;
   export manage;
   export watane:host/timer-sink@0.2.0;
 }
 ```
 
+Every `sessions` and `manage` export is `async func`, including
+state-only reads and writes, so one world uses wit-bindgen 0.63's async
+export bindings and no sync export attempts to retain a spawned task.
+The `offers` collect interface declaration remains synchronous as a future
+contract, but the M2 `agent` world does not import it on Watane rc.5 (9.10).
+
 The `agent` world imports `watane:host/state@0.2.0`,
 `caller@0.2.0`, `timers@0.2.0`, `host-info@0.2.0`,
 `agent-tools@0.2.0`, `agent-access@0.2.0`, `accounts@0.2.0`,
-`mods:claude-code/sessions@0.2.0` and the `offers` collect. It exports
+`mods:claude-code/sessions@0.2.0`. It exports
 `sessions`, `manage` and `watane:host/timer-sink@0.2.0`. It does not import
 `claude-session`: providers own those host resources. The provider world
 imports `state`, `caller`, `claude-code` (or `claude-code-shell`),
@@ -337,7 +347,7 @@ it exports `mods:claude-code/sessions@0.2.0`. The mock exports the exact
 stream and awaited role turn against scripted answers. The WIT files of the
 kernel, providers and mock copy these declarations verbatim (S424-2 to -16).
 
-`sessions` retains its other signatures; S151 changes what `start`,
+`sessions` retains its other parameters and result types; S151 changes what `start`,
 `start-in-folder`, `check` and `profiles` read (the pinned entries of 9.10)
 and lets `profiles` and `check` add the caller to `clients`. `digest` is the
 SHA-256 of a profile's stored bytes, 64 lowercase hex. Every `manage`
@@ -365,6 +375,9 @@ or page pipes with this payload. Its first item on a refusal is
 `{"type":"error","code":"<fixed code>","message":"<cause>"}` and the
 stream then closes. Otherwise a writer spawned in the kernel instance sends
 stored entries after `after`, one `synced` marker, then live events. The writer
+belongs to the async `attach` export's computation after it returns the
+reader; `spawn_local` cannot carry this writer out of a sync export.
+Watane's `async-page` fixture uses this exact direct stream form. The writer
 registers its cursor under the same state and in-memory order gate as the
 replay snapshot; commits between snapshot and registration enter its pending
 queue. A live event is enqueued only after the entry's `state.commit` succeeds,
@@ -1739,7 +1752,7 @@ the `child` entry immediately upon commit.
 A started call has exactly one terminal output: `{"ok":{"session":"<id>",
 "message":"<final assistant text>"}}` when the child completes with text;
 otherwise `{"err":{"code":"<cause>","session":"<id>"}}`. Use the named
-stop limit for a limit stop (`max-turns`, `max-tool-errors`, `max-tokens`,
+stop limit for a limit stop (`model-steps`, `max-tool-errors`, `max-tokens`,
 `busy`, `quota`: a child request that stops `busy` after start gives
 `busy`), `backend` for a failed turn, `interrupted` when the owner
 interrupts the child's first turn, and `no-result` for an empty
@@ -1801,18 +1814,20 @@ At `max-tool-errors`, stop with that limit, aborting other open calls
 and pending work by the interrupt cleanup of 9.5. Those cleanup aborts
 do not count. `max-turns` caps the completed model steps of one turn (FUNCTIONAL 1,
 "model step"); the name is the profile field's of 4.1, where Claude's
-`--max-turns` counts the same thing. When a response reaches `max-turns` and would otherwise
+`--max-turns` counts the same thing. The terminal machine code is
+`model-steps` on both backends; `max-turns` remains only the profile field
+and Claude flag. When a response reaches `max-turns` and would otherwise
 call tools, close its calls with aborted outputs and send at most one
 summary request with no tools, under the usual request and origin rules.
 Mark that request as the summary so retry or pause preserves its
-tool-free mode and it can complete only once. After that step end `stopped {limit: max-turns}`, unless another limit
+tool-free mode and it can complete only once. After that step end `stopped {limit: model-steps}`, unless another limit
 or a request failure ends it first. A final text response at the step cap
 needs no extra step and completes normally. The token cap takes
 precedence when a response reaches both limits.
 
 For Claude the kernel passes `max-turns` as the native flag. When a
 current turn's `result` reports `subtype: "error_max_turns"`, its ensuing idle
-ends the turn `stopped {limit: max-turns}` without an extra step.
+ends the turn `stopped {limit: model-steps}` without an extra step.
 A Claude profile with `max-tokens` or `max-tool-errors` is refused
 (11), as is an overlay that sets either on a Claude session. Its
 result reports turn totals, and its own process controls native tool
@@ -2027,6 +2042,20 @@ section, and its code).
 
 ### 9.10 Profiles, access and offers
 
+**M2 known limit (AGT-F-2).** Watane rc.5 does not expose an error-bearing
+collect outlet for a mod's own slug. The M2 kernel world therefore omits
+`import offers`; it does not collect dynamic profile offers. Its async
+`manage.offers`, `manage.offer-text` and `manage.adopt` return
+`backend("offers-unavailable: Watane own-slug collect outlet is pending")`
+without changing state or asking the app. A stored profile created or
+edited through `put-profile` still works, and pinned `access/<client>`
+entries still gate `start`, `say`, `drive`, `role-turn` and delegation. The
+other manager methods and their participant confirmations remain available.
+The synchronous `offers` interface declaration in 2.3 is a future contract;
+its import, collection, adoption and stale-offer tests wait for Watane's
+error-bearing outlet. AGT-F-2 remains a product requirement and this is an
+explicit partial implementation, not permission to use unadopted content.
+
 Only the kernel's page may invoke `manage`; every method checks
 `caller.identity() == "page"`. The page itself has no authority to write a
 profile or access entry. `manage.open` derives the first six upper-case
@@ -2035,6 +2064,15 @@ commits a pending manager intent, and spawns an in-instance async worker for
 `agent-access.ask(manage)`. The app derives the same code from the host-bound
 connection and asks the participant. Until its granted stream item arrives,
 no manager method other than `open` and `close` may read or write profiles.
+`open`, `close`, `allow`, `put-profile`, `delete-profile` and `adopt` are
+async exports even though their result types are unchanged: wit-bindgen
+`spawn_local` workers run only within an async export computation. Each
+proposal export returns its receipt after its intent commit while its
+worker awaits the host question in that computation. `close` signals the
+worker's in-instance cancellation token, drops its question stream and
+waits for that worker's cleanup before it returns. A sync export cannot
+start or retain any of these workers. Watane's `s448-agent` fixture shows
+`agent-access.ask` within an async export.
 The lease belongs to that connection and ends on the stream's closure,
 page connection close, 30-minute host limit or a newer granted lease. A
 second page connection cannot borrow it. `close` drops the question or lease
@@ -2043,7 +2081,7 @@ manager read. At most four access questions are open per kernel mod; the
 latest manager opener replaces an older pending question so one page cannot
 hold the slot against the participant.
 
-`put-profile`, `adopt`, `delete-profile` and `allow` propose exact text to
+`put-profile`, `delete-profile` and `allow` propose exact text to
 the host's `agent-access.ask` and return a proposal receipt; the action is
 not applied then. An in-instance async worker awaits the question's direct
 `stream<list<u8>>`. Only its one host-produced granted item, bound to the
@@ -2055,7 +2093,8 @@ effect. The host ends an open allow question when that client installation
 changes. Each stored profile is pinned by digest and revision in
 `access/<client>`; any changed or restored version needs a new participant
 allow, and an offer's adoption alone gives no access. Offers are collected
-without a source name. A changed offer is stale until adopted again.
+without a source name once the deferred outlet exists. A changed offer
+will be stale until adopted again; neither occurs in M2.
 
 The `allow` question's reach text names client, backend, toolsets,
 delegates, shell and web reach, automatic permissions and who answers asks;
@@ -2069,8 +2108,8 @@ interrupting each drive and stopping its children before it reports done.
 Neither an agent, an offers collector nor a timer can create a profile or
 access entry. Only the manager's lease and a host-granted question can.
 
-The manager's `profiles`, `profile`, `clients`, `offers` and `offer-text`
-retain their bounded pages and metadata-only responses of 2.3. The manager
+The manager's `profiles`, `profile` and `clients` retain their bounded pages
+and metadata-only responses of 2.3. The manager
 shows client access and pending questions; it never infers an app answer
 from a closed question. Its in-instance question workers write a durable
 question intent and call `state.commit()` before awaiting the host. A
@@ -2157,7 +2196,7 @@ cancellation branch; no callback, stream hand-off or timer polls a verdict.
 | `delegates`, `subagent-limits` | refused | stage F, `task` and root limits (9.7) |
 | `sandbox`, `workspace` | settings, cwd; with a shell tool (`Bash`, `WebFetch`, `WebSearch`) refused when the sandbox is absent or not the record of 4.2 (field `sandbox`), with `ask: true` (field `ask`) or with a `WebFetch` allow (field `allow`), as host 19.3 refuses them; without a shell tool a sandbox is refused (field `sandbox`, 4.1), and an overlay whose `tools-` takes every shell tool away drops it (S221) | refused unless absent |
 | `json-schema` | flag; the kernel checks the answer; a missing `structured_output` fails | `text.format`; a schema outside the strict subset refused; the kernel checks the answer |
-| `max-turns` | native flag and result (9.7) | stage F, completed model steps |
+| `max-turns` | native flag; terminal code `model-steps` (9.7) | stage F, completed model steps |
 | `max-tool-errors`, `max-tokens` | refused | stage F, per-turn counters |
 | `max-budget-usd` | flag | refused |
 | `ask-expiry` | refused unless 600 (seconds) or absent | an `ask` deadline of the session timer (9.3) |
@@ -2447,11 +2486,12 @@ of `spec/VISION.md`.
     resolves the firing to its bound owner. A missing, kernel fallback or
     foreign origin stops locally, including for a timer armed through a
     front mod. No model request, toolset operation or consent follows.
-23. On OpenAI a step at `max-turns` that calls tools gets one tool-free
-    summary, a step at `max-tokens` dispatches no calls, and the tool-error
+23. On OpenAI a step at the profile field `max-turns` that calls tools gets
+    one tool-free summary and reports `model-steps` when the cap stops the
+    turn. A step at `max-tokens` dispatches no calls, and the tool-error
     cap aborts remaining work. Verify streak reset on success and all
     counters reset on new input. On Claude a native max-turns result and
-    idle report that limit without a summary; `max-tokens` and
+    idle report `model-steps` without a summary; `max-tokens` and
     `max-tool-errors` are refused. Verify stage D's OpenAI usage sample
     and stage F's Claude end-of-turn sample or meter clear. A profile
     with `max-tokens` whose response lacks token counts fails the turn
@@ -2799,8 +2839,10 @@ of `spec/VISION.md`.
     code. Across every `sessions` call, timer firing and stream item but a
     question's answer, no write touches
     `profile/`, `profiles`, `access/`, `access-fields/`, `access-ask/` or
-    `manage-lease`; `offers` collect may update an adopted profile's `stale`
-    flag in `profiles`, never its text or a grant; `profiles` and `check` by `local/c` add it to `clients`
+    `manage-lease`; the deferred `offers` collect may later update an adopted
+    profile's `stale` flag in `profiles`, never its text or a grant; in M2
+    the three offer methods return `offers-unavailable` and write nothing;
+    `profiles` and `check` by `local/c` add it to `clients`
     once, by `page` and `agent:h` never, and not past 64.
 79. (9.10 "Profiles", "The answers") Kernel crate, lease held:
     `put-profile` stores nothing and raises one `store` question whose
@@ -2883,29 +2925,15 @@ of `spec/VISION.md`.
     live children first in its batch ends with all 21 in that batch.
     `delete-profile(p)` is refused while an entry, a question or a
     `withdrawing` item names it and asks after.
-83. (9.10 "Offers") Kernel crate with two fake offering mods: both offer
-    `implementer` with different text; `offers()` returns both, metadata
-    only, with digests and no source; `adopt` raises a `store` question
-    saying "Adopted from an offer"; its answer writes `profile/<as>` and its
-    link and no entry; `adopt` with a digest no longer offered is refused
-    `offer`. With one offering mod: when its offer's text changes, the next
-    `offers()` marks the adoption stale, and `start`, `check`, `allow`, a
-    `task` naming it and new input on its root sessions are refused, a running
-    turn finishes; adopting again gives a new digest that each client's
-    entry must be answered for. An offer that disappears marks `gone` and
-    stops nothing; a same-name offer beside the adopted digest marks nothing;
-    an adoption the participant edited is not marked by a later change.
-    Stale persists: after the change marks it stale, a collect where the
-    offer is gone and then one where it offers the adopted digest again
-    leave it stale, and after each `start`, `check`, `allow` and `say` on
-    its root sessions stay refused; only an `adopt` again or an edit clears it.
-    Re-adopting it at the identical digest asks a `store` question; its
-    granted answer clears stale and raises `rev`, and `start` stays refused
-    until a new `allow` is granted.
-    Bounds: an answer with a name over 64 bytes or outside the profile name
-    form, or a description over 256 bytes, is dropped; two answers with the
-    same name and digest are one offer; `offers(0, 16)`, `offers(16, 16)`
-    page through 64 kept offers in the collect's order.
+83. (9.10, AGT-F-2 partial) On Watane rc.5 `manage.offers`,
+    `offer-text` and `adopt` each return the named `offers-unavailable`
+    backend error, make no collect call or app question, and change no
+    profile, offer, access or stale state. A stored profile made by
+    `put-profile`, pinned with `allow`, still starts and drives; a client
+    without that pinned access stays refused. The two-mod offer collection,
+    adoption, changed-offer and stale-mark cases wait for Watane's
+    error-bearing own-slug collect outlet and its import in the kernel
+    world; they are not M2 pass criteria.
 84. (9.10 "Reach") Kernel crate, golden: the reach text of a Claude profile
     with file and shell tools and three allow rules, of the factory's
     reviewer (OpenAI, no tools), the ask line for a client, for `page`, for
@@ -2913,9 +2941,10 @@ of `spec/VISION.md`.
     domains, the "Changed since" and "Changed" lines, a rule with a bidi
     control (shown escaped); a profile whose reach passes 4 KiB makes
     `allow` and `put-profile` refuse "too wide to show" and ask nothing;
-    plain text, the same bytes each run. Bounds: `profiles`, `clients` (16 clients of 128-byte identities with
-    64 entries each) and `offers` (16 offers, 256 stored profiles adopted
-    from them) at their caps answer at most 256 KiB, serialized; each call
+    plain text, the same bytes each run. Bounds: `profiles` and `clients`
+    (16 clients of 128-byte identities with 64 entries each) at their caps
+    answer at most 256 KiB, serialized; the deferred `offers` bounds are
+    16 offers and 256 stored profiles adopted from them; each available call
     reads only the keys of its row in 9.10 "Bounds" (the fake host counts
     the keys read); `profile` and
     `offer-text` one text.
@@ -3225,6 +3254,11 @@ say (layout, spacing, words).
   profiles, and the manager works only on the lease the participant opens
   in the app, for its own connection, each change answered there (9.10,
   "The manager's authority").
+- The manager awaits the `manage` async exports. On M2 it can create and
+  edit stored profiles and pin client access; its dynamic Offers action
+  shows the named `offers-unavailable` cause returned by `offers`,
+  `offer-text` or `adopt` (9.10). It never presents an unavailable offer as
+  adopted or starts a session from it.
 
 ### 18.2 Stack
 
