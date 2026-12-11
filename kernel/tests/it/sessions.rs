@@ -429,52 +429,60 @@ fn ac2_long_key_and_other_owner_and_failed_calls_keep_no_key() {
 fn ac3_say_starts_on_idle_unknown_resume_lost_and_queues_while_active() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     // running: queues
     let c = k.say("alice", &id, "a", "one").unwrap();
-    assert_eq!(c.value, 1);
+    assert_eq!(c.value, 2);
+    assert_eq!(c.pushes[0].value["entry"]["kind"], "message");
     assert_eq!(
-        c.pushes.iter().map(|p| p.value.clone()).collect::<Vec<_>>(),
-        [json!({"type": "queue", "inputs": [{"n": 1, "input": "one"}]})]
+        c.pushes[0].value["entry"]["body"]["content"][0]["text"],
+        "one"
     );
-    assert_eq!(k.say("alice", &id, "b", "two").unwrap().value, 2);
+    assert_eq!(
+        c.pushes[1].value,
+        json!({"type": "queue", "inputs": [{"n": 2, "input": "one"}]})
+    );
+    assert_eq!(k.say("alice", &id, "b", "two").unwrap().value, 3);
     // S35: the start sent no turn request, and queueing sends none.
     assert_eq!(requests(&k).len(), 0);
     assert_eq!(
         k.queued("alice", &id).unwrap(), // AGT-F-41 the owner sees the queued inputs
         [
             Queued {
-                n: 1,
+                n: 2,
                 input: "one".into()
             },
             Queued {
-                n: 2,
+                n: 3,
                 input: "two".into()
             }
         ]
     );
-    let c = k.unqueue("alice", &id, 1).unwrap();
+    let c = k.unqueue("alice", &id, 2).unwrap();
     assert_eq!(
         c.pushes.iter().map(|p| p.value.clone()).collect::<Vec<_>>(),
-        [json!({"type": "queue", "inputs": [{"n": 2, "input": "two"}]})]
+        [json!({"type": "queue", "inputs": [{"n": 3, "input": "two"}]})]
     );
     assert_eq!(
-        k.unqueue("alice", &id, 1).unwrap_err(),
-        KernelError::UnknownInput(1) // AGT-F-41 an input taken out is gone
+        k.unqueue("alice", &id, 2).unwrap_err(),
+        KernelError::UnknownInput(2) // AGT-F-41 an input taken out is gone
     );
-    k.unqueue("alice", &id, 2).unwrap();
+    k.unqueue("alice", &id, 3).unwrap();
     for t in [completed(), Turn::Unknown, Turn::ResumeLost] {
+        let mut k = kernel();
+        let id = started(&mut k, "alice", "k");
+        let first = k.drive_begin("alice", &id).unwrap().turn;
+        k.drive_end("alice", &id, first, DriveOutcome::Completed)
+            .unwrap();
         let mut r = rec(&mut k, &id);
-        let was = r.turn.is_active();
         r.turn = t;
-        if was {
-            let mut sl = Slots::load(&mut k.state);
-            active::remove(&mut k.state, &mut sl, &id, 0).unwrap();
-            r.active_page = None;
-        }
         r.save(&mut k.state).unwrap();
         let n0 = requests(&k).len();
-        let c = k.say("alice", &id, &format!("s{}", n0), "go").unwrap();
-        assert_eq!(requests(&k).len(), n0 + 1);
+        let c = k.say("alice", &id, "s", "go").unwrap();
+        assert_eq!(requests(&k).len(), n0);
+        assert_eq!(k.queued("alice", &id).unwrap()[0].n, c.value);
+        let intent = k.drive_begin("alice", &id).unwrap();
+        assert_eq!(intent.input, "go");
         assert_eq!(
             rec(&mut k, &id).turn,
             Turn::Running {
@@ -482,8 +490,8 @@ fn ac3_say_starts_on_idle_unknown_resume_lost_and_queues_while_active() {
                 activity: None
             }
         );
-        assert_eq!(c.value, rec(&mut k, &id).next_index - 2);
-        k.provider(&id, idle()).unwrap();
+        k.drive_end("alice", &id, intent.turn, DriveOutcome::Completed)
+            .unwrap();
     }
 }
 
@@ -526,6 +534,7 @@ fn ac3_queue_limits() {
 fn ac4_ask_waits_and_turn_end_starts_the_next_queued_input() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     let c = k.provider(&id, ask("a1", "ask", 9000)).unwrap();
     assert_eq!(
         c.pushes
@@ -564,33 +573,19 @@ fn ac4_ask_waits_and_turn_end_starts_the_next_queued_input() {
     k.say("alice", &id, "q", "next").unwrap();
     let n0 = requests(&k).len();
     let c = k.provider(&id, ProviderEvent::Turn(completed())).unwrap();
-    assert_eq!(requests(&k).len(), n0 + 1);
-    assert_eq!(
-        requests(&k).last().unwrap(),
-        &Request::Turn {
-            session: id.clone(),
-            stream: "t1".into(),
-            direct: true,
-            input: "next".into(),
-            resume: false
-        }
-    );
-    // each `turn` entry goes out before its turn item (S35-fix1)
-    assert_eq!(c.pushes.len(), 6);
+    assert_eq!(requests(&k).len(), n0);
+    assert_eq!(k.queued("alice", &id).unwrap()[0].input, "next");
+    // The completed turn is published; the queued input waits for the next drive.
+    assert_eq!(c.pushes.len(), 2);
     assert_eq!(c.pushes[0].value["type"], "entry");
     assert_eq!(c.pushes[1].value["state"]["state"], "idle");
-    assert_eq!(c.pushes[2].value["entry"]["kind"], "message");
-    assert_eq!(c.pushes[3].value["type"], "entry");
-    assert_eq!(c.pushes[4].value["state"]["state"], "running");
-    assert_eq!(c.pushes[5].value, json!({"type": "queue", "inputs": []}));
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.input, "next");
     let es = entries(&mut k, "alice", &id);
-    let kinds: Vec<_> = es
+    assert!(es
         .iter()
-        .rev()
-        .take(3)
-        .map(|e| e["kind"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(kinds, ["turn", "message", "turn"]);
+        .any(|e| e["kind"] == "message" && e["body"]["content"][0]["text"] == "next"));
+    assert_eq!(es.last().unwrap()["body"]["state"], "running");
     assert_eq!(k.queued("alice", &id).unwrap(), []);
     // idle: true ends the turn
     let c = k.provider(&id, idle()).unwrap();
@@ -606,6 +601,7 @@ fn ac4_ask_waits_and_turn_end_starts_the_next_queued_input() {
     );
     // activity is live only: pushed, never stored
     k.say("alice", &id, "again", "go").unwrap();
+    k.drive_begin("alice", &id).unwrap();
     let t = Turn::Running {
         since: 1000,
         activity: Some(Activity::Compacting),
@@ -682,6 +678,7 @@ fn ac5_full_index_is_busy_and_writes_nothing() {
 fn ac6_answer_shapes_and_effects() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     in_workspace(&mut k, &id);
     k.provider(&id, ask("a1", "ask", 5000)).unwrap();
     k.provider(&id, ask("a2", "ask", 6000)).unwrap();
@@ -715,7 +712,7 @@ fn ac6_answer_shapes_and_effects() {
     assert!(k.state.get("key/alice/kb").is_none());
     let n = requests(&k).len();
     let c = k
-        .answer(
+        .answer_begin(
             "alice",
             &id,
             "k1",
@@ -723,17 +720,13 @@ fn ac6_answer_shapes_and_effects() {
             r#"{"allow":true,"for":"session"}"#,
         )
         .unwrap();
-    assert_eq!(requests(&k).len(), n + 1);
+    assert_eq!(requests(&k).len(), n);
+    let intent = c.value.as_ref().expect("direct drive answer intent");
     assert_eq!(
-        requests(&k).last().unwrap(),
-        &Request::Answer {
-            session: id.clone(),
-            stream: "t1".into(),
-            direct: true,
-            ask: "a1".into(),
-            decision: json!({"allow": true})
-        }
+        (intent.session.as_str(), intent.ask.as_str()),
+        (id.as_str(), "a1")
     );
+    assert!(matches!(intent.decision, AnswerDecision::Allow(_)));
     let r = rec(&mut k, &id);
     let es = entries(&mut k, "alice", &id);
     let at = es.iter().find(|e| e["kind"] == "allow").unwrap();
@@ -1032,6 +1025,9 @@ fn ac2_a_key_of_another_call_kind_or_owner_is_refused_and_kept() {
 fn ac3_say_resumes_a_pause_with_no_time_and_queues_on_a_timed_one() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    let first = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_end("alice", &id, first, DriveOutcome::Completed)
+        .unwrap();
     let mut r = rec(&mut k, &id);
     r.turn = Turn::Paused { until: None };
     r.save(&mut k.state).unwrap();
@@ -1042,7 +1038,10 @@ fn ac3_say_resumes_a_pause_with_no_time_and_queues_on_a_timed_one() {
     let c = k.say("alice", &id, "s1", "go").unwrap();
     assert!(k.state.get_keys().iter().all(|x| !x.starts_with("active/")));
     assert_eq!(snapshot(&mut k, &["slots", "active/0"]), listed);
-    assert_eq!(c.value, rec(&mut k, &id).next_index - 2);
+    assert_eq!(k.queued("alice", &id).unwrap()[0].n, c.value);
+    assert_eq!(rec(&mut k, &id).turn, Turn::Paused { until: None });
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.input, "go");
     assert_eq!(
         rec(&mut k, &id).turn,
         Turn::Running {
@@ -1050,20 +1049,25 @@ fn ac3_say_resumes_a_pause_with_no_time_and_queues_on_a_timed_one() {
             activity: None
         }
     );
-    assert_eq!(requests(&k).len(), n0 + 1);
+    assert_eq!(requests(&k).len(), n0);
     assert!(k.queued("alice", &id).unwrap().is_empty());
     // paused until a time: the input waits in the queue
     let mut r = rec(&mut k, &id);
     r.turn = Turn::Paused { until: Some(9000) };
     r.save(&mut k.state).unwrap();
     let c = k.say("alice", &id, "s2", "later").unwrap();
-    assert_eq!(c.value, 1);
+    assert_eq!(c.value, 3);
+    assert_eq!(c.pushes[0].value["entry"]["kind"], "message");
     assert_eq!(
-        c.pushes.iter().map(|p| p.value.clone()).collect::<Vec<_>>(),
-        [json!({"type": "queue", "inputs": [{"n": 1, "input": "later"}]})]
+        c.pushes[0].value["entry"]["body"]["content"][0]["text"],
+        "later"
+    );
+    assert_eq!(
+        c.pushes[1].value,
+        json!({"type": "queue", "inputs": [{"n": 3, "input": "later"}]})
     );
     assert_eq!(rec(&mut k, &id).turn, Turn::Paused { until: Some(9000) });
-    assert_eq!(requests(&k).len(), n0 + 1);
+    assert_eq!(requests(&k).len(), n0);
 }
 
 #[test]
@@ -1155,6 +1159,7 @@ fn ac1_interrupt_without_a_replacement_ends_an_active_turn() {
     ] {
         let mut k = kernel();
         let id = started(&mut k, "alice", "k");
+        k.drive_begin("alice", &id).unwrap();
         super::initialized(&mut k, "t1");
         k.provider(&id, ask("a1", "ask", 0)).unwrap();
         k.say("alice", &id, "q", "later").unwrap();
@@ -1168,27 +1173,34 @@ fn ac1_interrupt_without_a_replacement_ends_an_active_turn() {
         let c = k.interrupt("alice", &id, None).unwrap();
         let r = rec(&mut k, &id);
         assert_eq!(r.turn, interrupted());
-        assert_eq!(r.open.len(), 1, "open asks are left to the host");
+        assert!(r.open.is_empty(), "direct interruption closes the ask");
         assert_eq!(r.active_page, None);
         assert!(page0(&mut k).is_empty());
         assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
         let es = entries(&mut k, "alice", &id);
-        assert_eq!(es.len(), n + 1);
-        assert_eq!(es[n]["kind"], "turn");
+        assert_eq!(es.len(), n + 2);
+        assert_eq!(es[n]["kind"], "ask");
+        assert_eq!(es[n]["body"]["decision"]["outcome"], "deny");
+        assert_eq!(es[n + 1]["kind"], "turn");
         assert_eq!(
-            es[n]["body"],
+            es[n + 1]["body"],
             json!({"state": "idle", "stop": {"kind": "interrupted"}})
         );
-        assert_eq!(c.pushes.len(), 2);
-        assert_eq!(c.pushes[0].value["type"], "entry");
-        assert_eq!(c.pushes[1].value["type"], "turn");
-        assert_eq!(
-            requests(&k)[sent..],
-            [Request::Interrupt {
-                session: id.clone(),
-                stream: "t1".into(),
-                direct: true
-            }]
+        assert!(c
+            .pushes
+            .iter()
+            .any(|p| p.value["type"] == "entry" && p.value["entry"]["kind"] == "ask"));
+        assert!(c
+            .pushes
+            .iter()
+            .any(|p| p.value["type"] == "entry" && p.value["entry"]["kind"] == "turn"));
+        assert!(c
+            .pushes
+            .iter()
+            .any(|p| p.value["type"] == "turn" && p.value["state"]["state"] == "idle"));
+        assert!(
+            requests(&k)[sent..].is_empty(),
+            "direct interrupt does not target a host stream"
         );
     }
 }
@@ -1214,50 +1226,55 @@ fn ac1_interrupt_on_an_inactive_session_changes_nothing() {
 fn ac1_interrupt_with_a_replacement_starts_it_and_the_session_stays_active() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     super::initialized(&mut k, "t1");
     k.say("alice", &id, "q", "later").unwrap();
     let sent = requests(&k).len();
     let c = k.interrupt("alice", &id, Some("instead")).unwrap();
     let r = rec(&mut k, &id);
-    assert!(matches!(r.turn, Turn::Running { .. }));
-    assert_eq!(r.active_page, Some(0));
-    assert_eq!(page0(&mut k), std::slice::from_ref(&id));
-    assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
-    let kinds: Vec<(String, String)> = entries(&mut k, "alice", &id)
-        .iter()
-        .skip(2)
-        .map(|e| (e["kind"].to_string(), e["body"]["state"].to_string()))
-        .collect();
-    assert_eq!(kinds.len(), 3);
-    assert_eq!(kinds[0].1, "\"idle\"");
-    assert_eq!(kinds[1].0, "\"message\"");
-    // AGT-F-11 interrupt with a replacement input ends the turn and starts the next
-    assert_eq!(kinds[2].1, "\"running\"");
-    // two turn entries and the two turn items (S35-fix1)
-    assert_eq!(c.pushes.len(), 5);
+    assert!(matches!(
+        r.turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    assert_eq!(r.active_page, None);
+    assert!(page0(&mut k).is_empty());
     assert_eq!(
-        requests(&k)[sent..],
-        [
-            Request::Interrupt {
-                session: id.clone(),
-                stream: "t1".into(),
-                direct: true
-            },
-            Request::Turn {
-                session: id.clone(),
-                stream: "t1".into(),
-                direct: true,
-                input: "instead".into(),
-                resume: false
-            }
-        ]
+        k.queued("alice", &id)
+            .unwrap()
+            .iter()
+            .map(|q| q.input.as_str())
+            .collect::<Vec<_>>(),
+        ["later", "instead"]
     );
-    // On an idle session the replacement starts a turn and the session joins `active/`.
-    k.provider(&id, ProviderEvent::Turn(completed())).unwrap();
-    let mut r = rec(&mut k, &id);
-    r.turn = completed();
-    r.save(&mut k.state).unwrap();
+    let es = entries(&mut k, "alice", &id);
+    assert_eq!(es[es.len() - 3]["body"]["stop"]["kind"], "interrupted");
+    assert_eq!(es[es.len() - 2]["body"]["content"][0]["text"], "instead");
+    assert_eq!(es[es.len() - 1]["body"]["stop"]["kind"], "awaiting-drive");
+    assert!(c.pushes.iter().any(|p| p.value["type"] == "queue"));
+    assert!(requests(&k)[sent..].is_empty());
+    // The existing queued input retains its place. Each replacement starts on a drive.
+    let first = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(first.input, "later");
+    assert_eq!(page0(&mut k), std::slice::from_ref(&id));
+    k.drive_end("alice", &id, first.turn, DriveOutcome::Completed)
+        .unwrap();
+    let second = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(second.input, "instead");
+    k.drive_end("alice", &id, second.turn, DriveOutcome::Completed)
+        .unwrap();
     k.interrupt("alice", &id, Some("again")).unwrap();
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    assert!(page0(&mut k).is_empty());
+    assert_eq!(k.drive_begin("alice", &id).unwrap().input, "again");
     assert_eq!(rec(&mut k, &id).active_page, Some(0));
 }
 
@@ -1295,6 +1312,7 @@ fn ac2_cancel_closes_asks_ends_the_turn_and_keeps_the_queue() {
     ] {
         let mut k = kernel();
         let id = started(&mut k, "alice", "k");
+        k.drive_begin("alice", &id).unwrap();
         k.provider(&id, ask("a1", "ask", 0)).unwrap();
         k.provider(&id, ask("a2", "ask", 0)).unwrap();
         k.answer("alice", &id, "ka", "a2", r#"{"allow":true}"#)
@@ -1321,12 +1339,9 @@ fn ac2_cancel_closes_asks_ends_the_turn_and_keeps_the_queue() {
         assert_eq!(decided.len(), 2); // AGT-F-12 every open ask denied
         assert_eq!(r.active_page, None);
         assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
-        assert_eq!(
-            requests(&k)[sent..],
-            [Request::Cancel {
-                session: id.clone(),
-                stream: "t1".into()
-            }]
+        assert!(
+            requests(&k)[sent..].is_empty(),
+            "direct cancel does not target a host stream"
         );
         if inactive {
             assert_ne!(r.turn, interrupted());
@@ -1373,24 +1388,29 @@ fn ac1_interrupt_with_a_replacement_on_an_inactive_session_only_starts_the_turn(
     ] {
         let mut k = kernel();
         let id = started(&mut k, "alice", "k");
-        k.provider(&id, idle()).unwrap();
+        let first = k.drive_begin("alice", &id).unwrap().turn;
+        k.drive_end("alice", &id, first, DriveOutcome::Completed)
+            .unwrap();
         assert!(page0(&mut k).is_empty());
         let mut r = rec(&mut k, &id);
         r.turn = t;
+        r.claude_uuid = resume.then(|| "model-uuid".into());
         r.save(&mut k.state).unwrap();
         let sent = requests(&k).len();
         k.interrupt("alice", &id, Some("instead")).unwrap();
-        // No turn to end: no `Request::Interrupt`; `unknown` resumes as R5 Continue does.
-        assert_eq!(
-            requests(&k)[sent..],
-            [Request::Turn {
-                session: id.clone(),
-                stream: "t1".into(),
-                direct: true,
-                input: "instead".into(),
-                resume
-            }]
-        );
+        assert!(requests(&k)[sent..].is_empty());
+        assert!(matches!(
+            rec(&mut k, &id).turn,
+            Turn::Idle {
+                stop: Stop::AwaitingDrive,
+                ..
+            }
+        ));
+        assert!(page0(&mut k).is_empty());
+        let intent = k.drive_begin("alice", &id).unwrap();
+        assert_eq!(intent.input, "instead");
+        let launch: Value = serde_json::from_str(intent.launch.as_deref().unwrap()).unwrap();
+        assert_eq!(launch.get("session").is_some(), resume);
         assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
         assert_eq!(page0(&mut k), std::slice::from_ref(&id));
     }
@@ -1425,14 +1445,8 @@ fn ac1_ac2_interrupt_and_cancel_do_the_r6_step_first() {
         .map(|e| &e["body"]["decision"]["reason"])
         .collect();
     assert_eq!(reasons, [&json!("restart")]);
-    // The restart step released the stream: the cancel names none.
-    assert_eq!(
-        requests(&k)[sent..],
-        [Request::Cancel {
-            session: id,
-            stream: String::new()
-        }]
-    );
+    // The restart step released the drive: no empty-stream host request is sent.
+    assert!(requests(&k)[sent..].is_empty());
 }
 
 /// S35-fix1 AC2, AC3: an ask entry, its decision when the host resolves it and a `say`'s `turn` entry go
@@ -1454,6 +1468,7 @@ fn s35_fix1_an_ask_its_decision_and_a_say_go_out_as_entry_items() {
     };
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    k.drive_begin("alice", &id).unwrap();
     let c = k.provider(&id, ask("a1", "ask", 9000)).unwrap();
     let es = entries(&mut k, "alice", &id);
     let i = es.iter().find(|e| e["kind"] == "ask").unwrap()["i"]
