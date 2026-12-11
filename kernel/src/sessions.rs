@@ -3992,6 +3992,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut jobs = Vec::new();
         let mut provider = String::new();
         if rec.boot == slots.boot {
+            if rec.backend == "claude" && rec.drive_active && self.live_provider(&rec).is_none() {
+                slots.provider = slots.provider.saturating_sub(1);
+                acct.owner.close_provider(slots.boot);
+                slot_freed = true;
+            }
             if rec.backend == "openai"
                 && rec.drive_active
                 && self
