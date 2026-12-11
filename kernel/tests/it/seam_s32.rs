@@ -156,15 +156,13 @@ fn ac2_an_owner_stream_that_cannot_open_changes_nothing() {
 }
 
 #[test]
-fn ac3_no_provider_refuses_a_claude_start_and_writes_nothing() {
+fn ac3_a_missing_host_provider_does_not_change_the_native_launch_intent() {
     let mut k = kernel();
     k.host.no_provider = true;
-    let before = dump(&k);
-    assert_eq!(
-        k.start("alice", "k1", "p", "{}", IN).unwrap_err(),
-        KernelError::Backend("no Claude Code provider is linked".into())
-    );
-    assert_eq!(dump(&k), before);
+    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.input, IN);
+    assert!(intent.launch.is_some());
     assert!(k
         .host
         .calls
@@ -173,23 +171,20 @@ fn ac3_no_provider_refuses_a_claude_start_and_writes_nothing() {
 }
 
 #[test]
-fn ac3_a_provider_start_gives_the_provider_stream() {
+fn ac3_a_drive_begin_gives_the_provider_launch() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     // S35: the launch is the document of 4.1, not the profile as stored.
-    let launch = k.host.calls.iter().find_map(|c| match c {
-        HostCall::StartProvider { launch, input } => {
-            assert_eq!(input, IN);
-            Some(serde_json::from_str::<Value>(launch).unwrap())
-        }
-        _ => None,
-    });
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.input, IN);
+    let launch = serde_json::from_str::<Value>(intent.launch.as_deref().unwrap()).unwrap();
     assert_eq!(
-        launch.unwrap(),
+        launch,
         json!({"version":1,"profile":"p","workspace":"scratch","mode":"manual","tools":["Read"],"max-turns":20})
     );
-    assert_eq!(rec(&mut k, &id).streams, ["t1"]);
-    assert!(k.state.get("stream/t1").is_some());
+    assert!(rec(&mut k, &id).drive_active);
+    assert!(rec(&mut k, &id).streams.is_empty());
+    assert!(k.state.get("stream/t1").is_none());
 }
 
 fn gone_scenario(err: Option<StreamError>) {
@@ -216,6 +211,8 @@ fn gone_scenario(err: Option<StreamError>) {
         },
     );
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    legacy_provider(&mut k.state, &id);
+    k.host.inner.next_stream = 1;
     let last = rec(&mut k, &id).next_index - 1;
     let o = attached(&mut k, &id, last);
     k.host.push_error = err;
@@ -263,10 +260,13 @@ fn ac4_a_push_to_an_ended_owner_stream_drops_it_without_a_close() {
 fn ac4_a_fake_gone_stream_is_dropped_in_an_item_call() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let o = attached(&mut k, &id, 0);
     k.host.gone.insert(o.clone());
-    let c = k.provider_item("t1", msg("one")).unwrap();
-    assert_eq!(c.value, SinkOutcome::Taken);
+    let c = k
+        .drive_claude_event("alice", &id, turn, msg("one"))
+        .unwrap();
+    assert!(c.value.is_empty());
     assert!(k.state.get(&format!("stream/{o}")).is_none());
     assert!(k.state.get(&format!("live/{id}")).is_none());
     assert!(k
@@ -364,7 +364,21 @@ fn ac6_a_deadline_over_30_days_out_is_armed_at_30_days_and_hopped() {
 fn batch_kernel() -> (K, String) {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    legacy_provider(&mut k.state, &id);
+    k.host.next_stream = 1;
     (k, id)
+}
+
+// Numbered batches remain a supported native compatibility path for a host-opened
+// provider stream. Direct drives have no stream key, so install that old seam
+// explicitly rather than relying on start to open one.
+fn legacy_provider<S: State>(state: &mut S, id: &str) {
+    let bytes = serde_json::to_vec(&json!({"session": id, "kind": "provider"})).unwrap();
+    state.put("stream/t1", bytes.clone()).unwrap();
+    let mut r = Record::load(state, id).unwrap();
+    r.add_stream("t1".into()).unwrap();
+    r.bytes += ("stream/t1".len() + bytes.len()) as u64;
+    r.save(state).unwrap();
 }
 
 fn seq_of(k: &mut K, stream: &str) -> u64 {
@@ -452,6 +466,7 @@ fn ac7_the_last_seq_is_one_write_per_batch_and_the_bytes_stay_exact() {
     };
     let mut k = Kernel::new(st, host);
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    legacy_provider(&mut k.state, &id);
     k.state.puts.clear();
     let items: Vec<_> = (1..=3).map(|n| (n, msg("x"))).collect();
     k.provider_batch("t1", items).unwrap();
