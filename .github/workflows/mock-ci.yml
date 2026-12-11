@@ -27,6 +27,8 @@ jobs:
           gh release download v0.1.5-rc.5 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
+          # rc.5's async contract runner compiles its guest on stable WASIp3.
+          rustup target add wasm32-wasip3 --toolchain stable
       - name: Build Watane dev and scripted fixtures from pinned source
         run: |
           git init "$RUNNER_TEMP/watane-source"
