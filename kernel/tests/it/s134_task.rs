@@ -83,6 +83,11 @@ fn bodies(k: &K) -> Vec<Value> {
         .collect()
 }
 
+fn driven_body(request: &str) -> Value {
+    let request: Value = serde_json::from_str(request).unwrap();
+    serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
+}
+
 fn sse_head() -> Vec<u8> {
     json!({"status": 200, "headers": {"content-type": "text/event-stream"}})
         .to_string()
@@ -223,8 +228,10 @@ fn pushed_entries(k: &K, stream: &str, kind: &str) -> Vec<Value> {
 #[test]
 fn ac1_a_root_with_delegates_advertises_task_last() {
     let mut k = kernel("");
-    let _ = start_root(&mut k);
-    let b = &bodies(&k)[0];
+    let root = start_root(&mut k);
+    assert!(bodies(&k).is_empty(), "start prepares but does not send");
+    let request = k.drive_begin("alice", &root).unwrap().request.unwrap();
+    let b = driven_body(&request);
     let tools = b["tools"].as_array().unwrap();
     let t = tools.last().unwrap();
     assert_eq!(t["name"], "task");
@@ -247,8 +254,21 @@ fn ac1_the_toolsets_tools_come_before_task() {
                 .into_bytes(),
         )
         .unwrap();
-    let _ = start_root(&mut k);
-    let names: Vec<String> = bodies(&k)[0]["tools"]
+    let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    let next = k
+        .toolset_described(
+            "alice",
+            &root,
+            turn,
+            vec![tool("notes_a", true), tool("notes_b", false)],
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected driven request")
+    };
+    let body = driven_body(&request);
+    let names: Vec<String> = body["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -871,22 +891,25 @@ fn ac8_manual_mode_asks_and_the_child_starts_after_the_allow() {
 
 #[test]
 fn ac9_a_toolset_function_named_task_fails_a_delegating_root_before_any_request() {
-    let failed = |k: &mut K, id: &str| match rec(k, id).turn {
-        Turn::Idle {
-            stop: Stop::Failed { error, .. },
-            ..
-        } => assert!(
-            error.contains("toolsets") && error.contains("task"),
-            "{error}"
-        ),
-        t => panic!("{t:?}"),
-    };
     // A root that names delegates advertises `task`: a toolset function of that name collides.
     let mut k = kernel(r#","toolsets":["notes"]"#);
     k.host.tools = vec![tool("notes_a", true), tool("task", true)];
     let id = start_root(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let error = k
+        .toolset_described("alice", &id, turn, k.host.tools.clone())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("collides") && error.to_string().contains("task"),
+        "{error:?}"
+    );
     assert!(bodies(&k).is_empty(), "no request");
-    failed(&mut k, &id);
+    k.drive_end("alice", &id, turn, DriveOutcome::Failed(error.to_string()))
+        .unwrap();
+    assert!(
+        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Failed { error, .. }, .. }
+        if error.contains("toolsets") && error.contains("task"))
+    );
     // S134 r1 F1.7: only active built-ins collide. `o` names no delegates, so `task` is free
     // there, and `skill` is free where the profile has no skills.
     for name in ["task", "skill"] {
@@ -894,13 +917,29 @@ fn ac9_a_toolset_function_named_task_fails_a_delegating_root_before_any_request(
         k.host.tools = vec![tool("notes_a", true), tool(name, true)];
         crate::fixture_access::put(&mut k.state, "access/bob", br#"["o"]"#.to_vec()).unwrap();
         let id = k.start("bob", "b", "o", "{}", IN).unwrap().value;
-        assert_eq!(bodies(&k).len(), 1, "{name}: the request is sent");
+        let turn = k.drive_begin("bob", &id).unwrap().turn;
+        let request = k
+            .toolset_described("bob", &id, turn, k.host.tools.clone())
+            .unwrap()
+            .value;
+        assert!(
+            matches!(request, Some(agent_kernel::openai::OpenAiNext::Request(_))),
+            "{name}: the request is prepared"
+        );
         assert!(rec(&mut k, &id).turn.is_active(), "{name}");
     }
     let mut k = kernel(r#","toolsets":["notes"]"#);
     k.host.tools = vec![tool("notes_a", true), tool("skill", true)];
-    start_root(&mut k);
-    assert_eq!(bodies(&k).len(), 1, "skill is no active built-in");
+    let id = start_root(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let request = k
+        .toolset_described("alice", &id, turn, k.host.tools.clone())
+        .unwrap()
+        .value;
+    assert!(
+        matches!(request, Some(agent_kernel::openai::OpenAiNext::Request(_))),
+        "skill is no active built-in"
+    );
 }
 
 /// S134 r1 F1.7: a description kept from an earlier request is checked as a fresh one is.
