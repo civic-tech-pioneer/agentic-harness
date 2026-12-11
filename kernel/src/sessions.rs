@@ -1547,6 +1547,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             self.sync_active(rec, slots, true)?;
         } else if rec.backend == "openai" && rec.turn.is_active() {
             self.openai_restart(rec, a, slots, work, now)?;
+            rec.drive_active = false;
             if !rec.turn.is_active() {
                 self.sync_active(rec, slots, true)?;
             }
@@ -2509,11 +2510,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         } else {
             None
         };
-        let request = if backend == Backend::Openai {
-            Some(self.openai_drive_request(&rec, Some(&next.input))?)
-        } else {
-            None
-        };
+        let request =
+            if backend == Backend::Openai && self.loop_for(&rec).policy.toolsets.is_empty() {
+                Some(self.openai_drive_request(&rec, Some(&next.input))?)
+            } else {
+                None
+            };
         q.take_oldest();
         q.save(&mut self.state, session)?;
         let now = self.host.now();

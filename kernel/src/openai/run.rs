@@ -127,6 +127,8 @@ pub struct LoopState {
     /// The session's handle on `agent-tools` and its described tools (9.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset_turn: Option<u64>,
     /// The calls of the step that have no output yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<Call>,
@@ -336,7 +338,7 @@ fn failed(error: impl Into<String>) -> Stop {
 impl<S: State, H: Host> Kernel<S, H> {
     // ---- the loop state
 
-    fn driven_step(
+    pub(crate) fn driven_step(
         &mut self,
         owner: &str,
         session: &str,
@@ -535,7 +537,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         })
     }
 
-    fn drive_openai_resume(
+    pub(crate) fn drive_openai_resume(
         &mut self,
         owner: &str,
         session: &str,
@@ -555,16 +557,20 @@ impl<S: State, H: Host> Kernel<S, H> {
             .loop_load(session)
             .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
         let (attempt, deadline) = match ls.phase {
-            Phase::Retrying { attempt } => (attempt, RETRY),
-            Phase::Paused => (0, RESUME),
+            Phase::Retrying { attempt } => (attempt, Some(RETRY)),
+            Phase::Paused => (0, Some(RESUME)),
+            Phase::Ready { attempt, .. } => (attempt, None),
             _ => return Err(KernelError::Busy("the OpenAI drive is not waiting".into())),
         };
-        let at = rec
-            .deadlines
-            .iter()
-            .find(|d| d.what == deadline)
-            .map(|d| d.at)
-            .ok_or_else(|| KernelError::Busy("the OpenAI drive has no reset time".into()))?;
+        let at = match deadline {
+            Some(deadline) => rec
+                .deadlines
+                .iter()
+                .find(|d| d.what == deadline)
+                .map(|d| d.at)
+                .ok_or_else(|| KernelError::Busy("the OpenAI drive has no reset time".into()))?,
+            None => 0,
+        };
         let now = self.host.now();
         if now < at {
             return Ok(Called {
@@ -580,7 +586,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         let request = self.openai_drive_request(&rec, None)?;
         let before = rec.deadlines.clone();
-        rec.deadlines.retain(|d| d.what != deadline);
+        if let Some(deadline) = deadline {
+            rec.deadlines.retain(|d| d.what != deadline);
+        }
         ls.phase = Phase::Driving { turn, attempt };
         ls.drive_status = None;
         ls.drive_sse = false;
@@ -691,26 +699,16 @@ impl<S: State, H: Host> Kernel<S, H> {
             );
         }
         ls.turn_calls += calls.len() as u64;
-        for call in &calls {
-            if stop.is_some() || ls.policy.max_turns.is_some_and(|m| ls.turn_steps >= m) {
-                self.put_aborted(rec, ls, cx, call)?;
-            } else {
-                ls.calls.push(Call {
-                    item: call.clone(),
-                    st: CallState::Pending,
-                });
-            }
-        }
         if let Some(stop) = stop {
+            for call in &calls {
+                self.put_aborted(rec, ls, cx, call)?;
+            }
             return self.end_turn(rec, ls, cx, stop);
         }
         if ls.policy.max_turns.is_some_and(|m| ls.turn_steps >= m) {
             ls.summary = true;
-            ls.phase = Phase::Tools { wait: None };
-            return Ok(());
         }
-        ls.phase = Phase::Tools { wait: None };
-        Ok(())
+        self.openai_calls(rec, ls, calls, cx)
     }
 
     pub(crate) fn openai_drive_start(

@@ -7,13 +7,13 @@
 
 use crate::adapters::responses;
 use crate::error::KernelError;
-use crate::openai::run::{Cx, LoopState, Pending, Phase};
+use crate::openai::run::{Cx, LoopState, OpenAiNext, Pending, Phase};
 use crate::openai::skill::{self, SKILL};
 use crate::openai::task::TASK;
 use crate::profile::PreToolCheck;
 use crate::record::{Deadline, OpenAsk, Record, Stop, Turn, DEADLINES, OPEN_ASKS};
 use crate::rules::{glob, Rules, Verdict};
-use crate::sessions::{wire_update, Host, Kernel, Push, StreamKey, Tool};
+use crate::sessions::{wire_update, Called, Host, Kernel, Push, StreamKey, Tool};
 use crate::state::State;
 use crate::transcript::NewEntry;
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,22 @@ pub struct ToolInfo {
     pub idempotent: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolFailure {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallIntent {
+    pub session: String,
+    pub turn: u64,
+    pub call_id: String,
+    pub key: String,
+    pub tool: String,
+    pub args: String,
+}
+
 /// The session's handle on `agent-tools` and the tools it described: `defs` is the request's
 /// `tools`, kept so that every request of the session sends the same bytes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -109,6 +125,8 @@ pub enum CallState {
     Pending,
     /// Running as a job on this stream.
     Job { stream: String },
+    /// A native drive reserved the job slot; its host resource is held by the wrapper.
+    Running { turn: u64, boot: u64 },
     /// A `task` call whose delegated first turn runs in this child session (9.7): the call holds
     /// no stream and no slot.
     Child { session: String },
@@ -209,6 +227,243 @@ fn job_result(body: &[u8]) -> (String, bool) {
 impl<S: State, H: Host> Kernel<S, H> {
     // ---- opening the toolsets
 
+    pub fn toolset_begin(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<Option<Vec<String>>, KernelError> {
+        let rec = self.load_owned(owner, session)?;
+        if !self.may_work(owner, &rec) {
+            return Err(self.work_access_error(owner, &rec));
+        }
+        let ls = self
+            .loop_load(session)
+            .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        if !rec.drive_active
+            || rec.drive_turn != turn
+            || !matches!(ls.phase, Phase::Driving { turn: t, .. } if t == turn)
+        {
+            return Err(KernelError::Busy(
+                "the toolset drive no longer owns this turn".into(),
+            ));
+        }
+        if ls.toolset_turn == Some(turn) {
+            return Err(KernelError::Busy(
+                "the toolset was already described".into(),
+            ));
+        }
+        Ok((!ls.policy.toolsets.is_empty()).then_some(ls.policy.toolsets))
+    }
+
+    pub fn toolset_described(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        tools: Vec<Tool>,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        let names = self.toolset_begin(owner, session, turn)?;
+        if names.is_none() {
+            return Err(KernelError::Busy(
+                "this profile has no toolset to describe".into(),
+            ));
+        }
+        let result = self.driven_step(owner, session, turn, |_, rec, ls, _| {
+            for tool in &tools {
+                if builtin_task(rec, ls, &tool.name) || builtin_skill(ls, &tool.name) {
+                    return Err(KernelError::Backend(format!(
+                        "toolsets: the function {} collides with a built-in of the kernel",
+                        tool.name
+                    )));
+                }
+            }
+            ls.tools = Some(ToolSet {
+                handle: String::new(),
+                boot: rec.boot,
+                described: true,
+                defs: tools.iter().map(definition).collect(),
+                info: tools
+                    .iter()
+                    .map(|t| ToolInfo {
+                        name: t.name.clone(),
+                        parallel: t.parallel,
+                        idempotent: t.idempotent,
+                    })
+                    .collect(),
+            });
+            ls.toolset_turn = Some(turn);
+            if ls.calls.iter().any(|c| c.st == CallState::Reissue) {
+                for call in &mut ls.calls {
+                    if call.st == CallState::Reissue {
+                        call.st = CallState::Pending;
+                    }
+                }
+                ls.phase = Phase::Tools { wait: None };
+            }
+            Ok(())
+        })?;
+        if result.value == Some(OpenAiNext::AwaitTools) {
+            return Ok(result);
+        }
+        let rec = self.load_owned(owner, session)?;
+        let request = self.openai_drive_request(&rec, None)?;
+        Ok(Called {
+            value: Some(OpenAiNext::Request(request)),
+            pushes: result.pushes,
+        })
+    }
+
+    pub fn tool_calls_ready(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<Called<Vec<ToolCallIntent>>, KernelError> {
+        let rec = self.load_owned(owner, session)?;
+        if !self.may_work(owner, &rec) {
+            return Err(self.work_access_error(owner, &rec));
+        }
+        if !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the tool drive no longer owns this turn".into(),
+            ));
+        }
+        let mut intents = Vec::new();
+        let work = self.with_loop(
+            session,
+            |ls| matches!(ls.phase, Phase::Tools { .. }),
+            |this, rec, ls, cx| {
+                for i in 0..ls.calls.len() {
+                    if ls.calls[i].st != CallState::Pending {
+                        continue;
+                    }
+                    if ls.serial
+                        && ls
+                            .calls
+                            .iter()
+                            .any(|c| matches!(c.st, CallState::Running { .. }))
+                    {
+                        break;
+                    }
+                    if ls.jobs >= this.limits.session_job
+                        || cx.slots.job >= this.limits.job
+                        || cx.a.owner.job_at(cx.slots.boot) >= this.limits.owner_job
+                    {
+                        break;
+                    }
+                    let item = &ls.calls[i].item;
+                    let call_id = item["call_id"].as_str().unwrap_or_default().to_string();
+                    let tool = item["name"].as_str().unwrap_or_default().to_string();
+                    let args = item["arguments"].as_str().unwrap_or_default().to_string();
+                    if ls.tools.as_ref().and_then(|set| set.info(&tool)).is_none() {
+                        continue;
+                    }
+                    intents.push(ToolCallIntent {
+                        session: session.to_string(),
+                        turn,
+                        key: format!("{session}/{call_id}"),
+                        call_id,
+                        tool,
+                        args,
+                    });
+                    ls.calls[i].st = CallState::Running {
+                        turn,
+                        boot: cx.slots.boot,
+                    };
+                    ls.jobs += 1;
+                    cx.slots.job += 1;
+                    cx.a.owner.open_job(cx.slots.boot);
+                    cx.dirty = true;
+                }
+                let _ = rec;
+                Ok(())
+            },
+        )?;
+        let rec = self.load_owned(owner, session)?;
+        Ok(Called {
+            value: intents,
+            pushes: self.flush(work, rec.live.as_deref()),
+        })
+    }
+
+    pub fn tool_call_end(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        call_id: &str,
+        result: Result<String, ToolFailure>,
+    ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
+        let rec = self.load_owned(owner, session)?;
+        if !self.may_work(owner, &rec) {
+            return Err(self.work_access_error(owner, &rec));
+        }
+        if !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the tool drive no longer owns this turn".into(),
+            ));
+        }
+        let ls = self
+            .loop_load(session)
+            .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        if !ls.calls.iter().any(|c| {
+            c.id() == call_id && matches!(c.st, CallState::Running { turn: t, .. } if t == turn)
+        }) {
+            return Err(KernelError::Busy(
+                "the tool call is no longer running".into(),
+            ));
+        }
+        let work = self.with_loop(
+            session,
+            |ls| matches!(ls.phase, Phase::Tools { .. }),
+            |this, rec, ls, cx| {
+                let i = ls
+                    .calls
+                    .iter()
+                    .position(|c| {
+                        c.id() == call_id
+                            && matches!(c.st, CallState::Running { turn: t, .. } if t == turn)
+                    })
+                    .ok_or_else(|| {
+                        KernelError::Busy("the tool call is no longer running".into())
+                    })?;
+                let call = ls.calls.remove(i);
+                if rec.boot == cx.slots.boot {
+                    cx.slots.job = cx.slots.job.saturating_sub(1);
+                    cx.a.owner.close_job(cx.slots.boot);
+                    cx.dirty = true;
+                }
+                ls.jobs = ls.jobs.saturating_sub(1);
+                let (out, ok) = match result {
+                    Ok(text) => (text, true),
+                    Err(f) => (error_text(&format!("{}: {}", f.code, f.message)), false),
+                };
+                this.put_output(rec, ls, cx, &call.item, out, ok)?;
+                if ls.calls.is_empty() {
+                    ls.phase = Phase::Ready {
+                        wait: None,
+                        attempt: 0,
+                    };
+                }
+                Ok(())
+            },
+        )?;
+        let rec = self.load_owned(owner, session)?;
+        let mut pushes = self.flush(work, rec.live.as_deref());
+        let ls = self
+            .loop_load(session)
+            .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        let value = if matches!(ls.phase, Phase::Ready { .. }) {
+            let next = self.drive_openai_resume(owner, session, turn)?;
+            pushes.extend(next.pushes);
+            next.value
+        } else {
+            Some(OpenAiNext::AwaitTools)
+        };
+        Ok(Called { value, pushes })
+    }
+
     /// The session's `agent-tools` handle and the tools it describes (AC1): opened and described
     /// at the first request, kept in the loop state, never again. A profile with no toolsets
     /// opens nothing.
@@ -285,7 +540,9 @@ impl<S: State, H: Host> Kernel<S, H> {
     /// Ends the session's handle (`cancel`, `delete`).
     pub(crate) fn close_tools(&mut self, ls: &LoopState) {
         if let Some(t) = &ls.tools {
-            self.host.tools_close(&t.handle);
+            if !t.handle.is_empty() {
+                self.host.tools_close(&t.handle);
+            }
         }
     }
 
@@ -298,7 +555,10 @@ impl<S: State, H: Host> Kernel<S, H> {
         while i < ls.calls.len() {
             let c = &ls.calls[i];
             let name = c.item["name"].as_str().unwrap_or_default();
-            let allowed = matches!(c.st, CallState::Pending | CallState::Job { .. });
+            let allowed = matches!(
+                c.st,
+                CallState::Pending | CallState::Job { .. } | CallState::Running { .. }
+            );
             let idempotent = ls
                 .tools
                 .as_ref()
@@ -306,7 +566,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 .is_some_and(|t| t.idempotent);
             if allowed && idempotent && !builtin_task(rec, ls, name) && !builtin_skill(ls, name) {
                 let mut c = ls.calls.remove(i);
-                if matches!(c.st, CallState::Job { .. }) {
+                if matches!(c.st, CallState::Job { .. } | CallState::Running { .. }) {
                     ls.jobs = ls.jobs.saturating_sub(1);
                 }
                 c.st = CallState::Reissue;
@@ -417,6 +677,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             Phase::Tools { wait: None }
         };
         if !rec.turn.is_active() {
+            return Ok(());
+        }
+        if rec.drive_active {
             return Ok(());
         }
         self.settle_calls(rec, ls, cx, true)
@@ -624,6 +887,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         if ls.phase == Phase::Waiting && !ls.calls.iter().any(|c| c.st == CallState::Ask) {
             ls.phase = Phase::Tools { wait: None };
+        }
+        if rec.drive_active {
+            return Ok(());
         }
         self.settle_calls(rec, ls, cx, false)
     }
@@ -913,6 +1179,15 @@ impl<S: State, H: Host> Kernel<S, H> {
                 .map(|k| k.kind);
             if kind.as_deref() == Some(JOB) {
                 self.release_job(rec, ls, &s, cx, true);
+            }
+        }
+        for call in &ls.calls {
+            if let CallState::Running { boot, .. } = call.st {
+                if boot == cx.slots.boot {
+                    cx.slots.job = cx.slots.job.saturating_sub(1);
+                    cx.a.owner.close_job(cx.slots.boot);
+                    cx.dirty = true;
+                }
             }
         }
         ls.jobs = 0;

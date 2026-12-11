@@ -111,6 +111,220 @@ fn call_of(id: &str, name: &str, args: &str) -> Value {
     json!({"type":"function_call","id":"fc","call_id":id,"name":name,"arguments":args})
 }
 
+#[test]
+fn ac1_driven_toolset_describe_precedes_request_and_checks_collision() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert!(intent.request.is_none());
+    assert_eq!(
+        k.toolset_begin("alice", &id, intent.turn).unwrap(),
+        Some(vec!["notes".into()])
+    );
+    assert!(k
+        .host
+        .calls
+        .iter()
+        .all(|c| !matches!(c, HostCall::ToolsOpen { .. } | HostCall::HttpsStart { .. })));
+    let next = k
+        .toolset_described("alice", &id, intent.turn, vec![tool("notes_a", true, true)])
+        .unwrap();
+    assert!(matches!(
+        next.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+}
+
+#[test]
+fn ac2_driven_tool_call_is_broker_admitted_and_ends_once() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, turn, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        turn,
+        &completed(&[call_of("c1", "notes_a", r#"{"q":"one"}"#)]),
+    )
+    .unwrap();
+    let intents = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(intents.value.len(), 1);
+    assert_eq!(intents.value[0].key, format!("{id}/c1"));
+    assert_eq!(slots(&mut k).job, 1);
+    let next = k
+        .tool_call_end("alice", &id, turn, "c1", Ok("{}".into()))
+        .unwrap();
+    assert!(matches!(
+        next.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    assert_eq!(slots(&mut k).job, 0);
+    assert_eq!(
+        k.tool_call_end("alice", &id, turn, "c1", Ok("{}".into()))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+}
+
+#[test]
+fn ac3_driven_cancel_rejects_late_tool_result() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, turn, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        turn,
+        &completed(&[call_of("c1", "notes_a", "{}")]),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &id, turn).unwrap();
+    k.cancel("alice", &id).unwrap();
+    assert_eq!(slots(&mut k).job, 0);
+    assert_eq!(
+        k.tool_call_end("alice", &id, turn, "c1", Ok("{}".into()))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+}
+
+#[test]
+fn ac2_driven_profile_denial_and_typed_failure_keep_one_output_each() {
+    let mut k = kernel_with(
+        &profile(r#", "allow":["notes_*"], "deny":["notes_b"]"#),
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    );
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described(
+        "alice",
+        &id,
+        turn,
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    )
+    .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        turn,
+        &completed(&[call_of("a", "notes_a", "{}"), call_of("b", "notes_b", "{}")]),
+    )
+    .unwrap();
+    let intents = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(
+        intents
+            .value
+            .iter()
+            .map(|x| x.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
+    k.tool_call_end(
+        "alice",
+        &id,
+        turn,
+        "a",
+        Err(agent_kernel::openai::tools::ToolFailure {
+            code: "permission-denied".into(),
+            message: "blocked".into(),
+        }),
+    )
+    .unwrap();
+    let wire = lp(&mut k, &id);
+    assert_eq!(
+        wire["next"], 5,
+        "input, response and two distinct call outputs"
+    );
+    let stored = k
+        .state
+        .entries()
+        .map(|(_, v)| String::from_utf8_lossy(v).to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(stored.contains("permission-denied: blocked"));
+    assert!(stored.contains("denied by the profile"));
+    assert_eq!(slots(&mut k).job, 0);
+}
+
+#[test]
+fn ac1_driven_active_builtin_name_collision_refuses_description() {
+    let mut k = kernel_with(
+        &profile(r#", "delegates":["o"], "allow":["task"]"#),
+        vec![tool("task", true, false)],
+    );
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let err = k
+        .toolset_described("alice", &id, turn, vec![tool("task", true, false)])
+        .unwrap_err();
+    assert!(err.to_string().contains("collides"), "{err:?}");
+    assert!(k
+        .host
+        .calls
+        .iter()
+        .all(|c| !matches!(c, HostCall::ToolsOpen { .. } | HostCall::HttpsStart { .. })));
+}
+
+#[test]
+fn ac3_driven_restart_reissues_only_idempotent_call_under_same_key() {
+    let mut k = kernel();
+    let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described(
+        "alice",
+        &id,
+        turn,
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    )
+    .unwrap();
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        turn,
+        &completed(&[call_of("a", "notes_a", "{}"), call_of("b", "notes_b", "{}")]),
+    )
+    .unwrap();
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        2
+    );
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    assert_eq!(lp(&mut k, &id)["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(lp(&mut k, &id)["calls"][0]["item"]["call_id"], "a");
+    k.say("alice", &id, "next", IN).unwrap();
+    let next = k.drive_begin("alice", &id).unwrap();
+    k.toolset_described(
+        "alice",
+        &id,
+        next.turn,
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    )
+    .unwrap();
+    let reissued = k.tool_calls_ready("alice", &id, next.turn).unwrap();
+    assert_eq!(reissued.value.len(), 1);
+    assert_eq!(reissued.value[0].key, format!("{id}/a"));
+    assert!(k
+        .host
+        .calls
+        .iter()
+        .all(|c| !matches!(c, HostCall::ToolsCall { .. })));
+}
+
 fn feed(k: &mut K, stream: &str, items: Vec<Vec<u8>>) {
     let last = k
         .state
