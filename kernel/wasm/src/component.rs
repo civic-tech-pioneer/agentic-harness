@@ -1328,7 +1328,7 @@ impl sessions::Guest for Export {
                 result.map(map::role_answer).map_err(map::role_failure)
             }
             agent_kernel::RoleBegin::Pending { session, turn, .. } => {
-                let claim = run_client(|k| k.drive_begin(&owner, &session));
+                let claim = run_client(|k| k.role_drive_begin(&owner, &session));
                 let result = match claim {
                     Ok(intent) => {
                         if intent.turn != turn {
