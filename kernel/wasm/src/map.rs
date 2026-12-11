@@ -27,6 +27,10 @@ pub fn role_failure(failure: agent_kernel::RoleFailure) -> wit::RoleError {
     }
 }
 
+pub fn role_step_error(error: KernelError) -> wit::RoleError {
+    role_failure(agent_kernel::RoleFailure::from_kernel(error))
+}
+
 // Legacy host-stream mappings remain for registered native fixture assertions while the
 // direct-stream adapter replaces their call sites. These are local types, not 0.2 WIT imports.
 pub mod streams {
@@ -642,10 +646,15 @@ mod tests {
         let quota = role_step_error(KernelError::Quota("sessions at their limit".into()));
         assert!(matches!(quota, wit::RoleError::Unavailable(_)), "{quota:?}");
         let capacity = role_step_error(KernelError::Capacity("no session timer".into()));
-        assert!(matches!(capacity, wit::RoleError::Unavailable(_)), "{capacity:?}");
+        assert!(
+            matches!(capacity, wit::RoleError::Unavailable(_)),
+            "{capacity:?}"
+        );
         let key = role_step_error(KernelError::TooLarge(256));
         assert!(matches!(key, wit::RoleError::Refused(_)), "{key:?}");
-        let state = role_step_error(KernelError::State(agent_kernel::state::StateError::Conflict));
+        let state = role_step_error(KernelError::State(
+            agent_kernel::state::StateError::Conflict,
+        ));
         assert!(matches!(state, wit::RoleError::Failed(_)), "{state:?}");
     }
 

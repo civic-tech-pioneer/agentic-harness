@@ -230,7 +230,7 @@ pub enum RoleFailure {
 }
 
 impl RoleFailure {
-    fn from_kernel(error: KernelError) -> Self {
+    pub fn from_kernel(error: KernelError) -> Self {
         match error {
             KernelError::Quota(_)
             | KernelError::Busy(_)
@@ -2491,7 +2491,63 @@ impl<S: State, H: Host> Kernel<S, H> {
                         self.finish(None, &mut acct)?;
                         return Ok(Ok(RoleBegin::Replay(Err(failure))));
                     }
-                    let Ok(backend) = rec.unwrap().backend.parse::<Backend>() else {
+                    let rec = rec.unwrap();
+                    // A finish that aborts on quota leaves its key Pending, while the drive's
+                    // terminal stop and empty queue have already committed. Settle that key
+                    // from the stored stop so a duplicate cannot wait for a drive that ended.
+                    if !rec.drive_active
+                        && rec.drive_turn == turn
+                        && Queue::load(&mut self.state, &id).inputs.is_empty()
+                    {
+                        if let Turn::Idle { stop, .. } = &rec.turn {
+                            let failure = match stop {
+                                Stop::AwaitingDrive => None,
+                                Stop::Completed => Some(RoleFailure::Failed(
+                                    "completed role turn has no durable answer".into(),
+                                )),
+                                Stop::Interrupted => {
+                                    Some(RoleFailure::Failed("interrupted".into()))
+                                }
+                                Stop::Stopped { limit } => {
+                                    Some(RoleFailure::Failed(format!("stopped: {limit}")))
+                                }
+                                Stop::Failed { error, cause } => {
+                                    let reason = cause.as_deref().unwrap_or(error);
+                                    Some(
+                                        if matches!(
+                                            reason,
+                                            "no-binary"
+                                                | "gone"
+                                                | "no-app"
+                                                | "no-account"
+                                                | "destination"
+                                                | "provider-unavailable"
+                                        ) {
+                                            RoleFailure::Unavailable(reason.into())
+                                        } else {
+                                            RoleFailure::Failed(reason.into())
+                                        },
+                                    )
+                                }
+                            };
+                            if let Some(failure) = failure {
+                                self.key_put(
+                                    "role-turn",
+                                    owner,
+                                    key,
+                                    Some(&id),
+                                    &RoleStored::Done {
+                                        turn,
+                                        result: Err(failure.clone()),
+                                    },
+                                )?;
+                                let mut acct = self.accounts(owner);
+                                self.finish(None, &mut acct)?;
+                                return Ok(Ok(RoleBegin::Replay(Err(failure))));
+                            }
+                        }
+                    }
+                    let Ok(backend) = rec.backend.parse::<Backend>() else {
                         return Ok(Err(RoleFailure::Unavailable("unknown backend".into())));
                     };
                     Ok(Ok(RoleBegin::Pending {

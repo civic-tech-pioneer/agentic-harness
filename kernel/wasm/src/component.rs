@@ -173,7 +173,7 @@ fn role_timer_fired(id: &str) {
     }
     let failure = agent_kernel::RoleFailure::Failed("cancelled: caller dropped role turn".into());
     let _ =
-        run(|k| Ok(k.role_turn_finish(&live.owner, &live.key, session, live.turn, Err(failure))));
+        run(|k| k.role_turn_finish_step(&live.owner, &live.key, session, live.turn, Err(failure)));
     let _ = state::delete(&role_live_key(session));
     let _ = state::commit();
 }
@@ -1289,6 +1289,7 @@ fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
         sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(
             map::drive_error_cause(&sessions::Error::Refused(refusals)),
         ),
+        sessions::Error::Quota => agent_kernel::RoleFailure::Unavailable("quota".into()),
         other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
     }
 }
@@ -1323,7 +1324,7 @@ impl sessions::Guest for Export {
     ) -> Result<sessions::RoleAnswer, sessions::RoleError> {
         let owner = me();
         let begin = run_client(|k| k.role_turn_begin_step(&owner, &key, &profile, &text))
-            .map_err(|e| sessions::RoleError::Failed(e.to_string()))?
+            .map_err(map::role_step_error)?
             .map_err(map::role_failure)?;
         match begin {
             agent_kernel::RoleBegin::Replay(result) => {
@@ -1351,10 +1352,10 @@ impl sessions::Guest for Export {
                             }
                         };
                         let result = match driven {
-                            Ok(()) => run_client(|k| {
-                                Ok(k.role_turn_final_text(&owner, &session, turn))
-                            })
-                            .map_err(|error| sessions::RoleError::Failed(error.to_string()))?,
+                            Ok(()) => {
+                                run_client(|k| Ok(k.role_turn_final_text(&owner, &session, turn)))
+                                    .map_err(map::role_step_error)?
+                            }
                             Err(error) => Err(role_drive_error(error)),
                         };
                         let finished = run_client(|k| {
@@ -1364,7 +1365,7 @@ impl sessions::Guest for Export {
                             role_live_finish(&session);
                         }
                         return finished
-                            .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
+                            .map_err(map::role_step_error)?
                             .map(map::role_answer)
                             .map_err(map::role_failure);
                     }
@@ -1375,7 +1376,7 @@ impl sessions::Guest for Export {
                             let replay = run_client(|k| {
                                 k.role_turn_begin_step(&owner, &key, &profile, &text)
                             })
-                            .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
+                            .map_err(map::role_step_error)?
                             .map_err(map::role_failure)?;
                             if let agent_kernel::RoleBegin::Replay(result) = replay {
                                 return result.map(map::role_answer).map_err(map::role_failure);
@@ -1396,7 +1397,7 @@ impl sessions::Guest for Export {
                     Err(error) => Err(role_drive_error(map::error(error))),
                 };
                 run_client(|k| k.role_turn_finish_step(&owner, &key, &session, turn, result))
-                    .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
+                    .map_err(map::role_step_error)?
                     .map(map::role_answer)
                     .map_err(map::role_failure)
             }
