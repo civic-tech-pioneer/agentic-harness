@@ -192,19 +192,23 @@ impl<S: State> Buffered<S> {
 }
 
 impl<S: State + TryState> Buffered<S> {
-    /// Apply a call's writes to a transactional inner state, then make them durable.
-    /// An error is returned with the inner state so the caller can abort its transaction.
-    pub fn commit_fallible(mut self) -> Result<S, (StateError, S)> {
+    /// Flush staged writes at a durable fence before a host effect.
+    pub fn flush(&mut self) -> Result<(), StateError> {
         for (key, value) in std::mem::take(&mut self.writes) {
             let result = match value {
                 Some(value) => self.inner.try_put(&key, value),
                 None => self.inner.try_delete(&key),
             };
-            if let Err(error) = result {
-                return Err((error, self.inner));
-            }
+            result?;
         }
-        if let Err(error) = self.inner.try_commit() {
+        self.last.clear();
+        self.inner.try_commit()
+    }
+
+    /// Apply a call's writes to a transactional inner state, then make them durable.
+    /// An error is returned with the inner state so the caller can abort its transaction.
+    pub fn commit_fallible(mut self) -> Result<S, (StateError, S)> {
+        if let Err(error) = self.flush() {
             return Err((error, self.inner));
         }
         Ok(self.inner)

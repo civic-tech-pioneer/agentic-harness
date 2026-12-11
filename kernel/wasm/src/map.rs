@@ -109,6 +109,10 @@ pub fn refusal(r: Refusal) -> wit::Refusal {
 /// `KernelError` to the `error` variant of 2.3, one case to one.
 pub fn error(e: KernelError) -> wit::Error {
     match e {
+        KernelError::State(error) => match error {
+            agent_kernel::state::StateError::TooLarge(limit) => wit::Error::TooLarge(limit as u64),
+            other => wit::Error::Backend(format!("state: {other:?}")),
+        },
         KernelError::NotOwner => wit::Error::NotOwner,
         KernelError::UnknownSession(_) => wit::Error::UnknownSession,
         KernelError::Refused(list) => wit::Error::Refused(list.into_iter().map(refusal).collect()),

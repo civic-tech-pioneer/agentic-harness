@@ -1,6 +1,7 @@
 //! Kernel errors and refusals: TECHNICAL 12 (kernel rows), 11 (refusal shape); AGT-F-40.
 
 use crate::profile::Backend;
+use crate::state::StateError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -40,6 +41,7 @@ impl Problem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum KernelError {
+    State(StateError),
     NotOwner,
     UnknownSession(String),
     Refused(Vec<Refusal>),
@@ -57,6 +59,7 @@ pub enum KernelError {
 impl KernelError {
     pub fn code(&self) -> &'static str {
         match self {
+            KernelError::State(_) => "state",
             KernelError::NotOwner => "not-owner",
             KernelError::UnknownSession(_) => "unknown-session",
             KernelError::Refused(_) => "refused",
@@ -76,6 +79,7 @@ impl KernelError {
 impl fmt::Display for KernelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            KernelError::State(error) => write!(f, "state: {error:?}"),
             KernelError::NotOwner => write!(f, "not-owner: the caller does not own this session"),
             KernelError::UnknownSession(id) => write!(f, "unknown-session: no session {id}"),
             KernelError::Refused(rs) => {
