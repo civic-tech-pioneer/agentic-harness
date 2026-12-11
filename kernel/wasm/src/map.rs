@@ -604,6 +604,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attach_error_is_an_in_band_item_with_message_and_behind_cursor() {
+        assert_eq!(
+            attach_error(KernelError::NotOwner),
+            serde_json::json!({
+                "type": "error",
+                "code": "not-owner",
+                "message": "not-owner: the caller does not own this session"
+            })
+        );
+        assert_eq!(
+            attach_error(KernelError::Behind(200)),
+            serde_json::json!({
+                "type": "error",
+                "code": "behind",
+                "message": "Read pages before attaching",
+                "through": 200
+            })
+        );
+    }
+
+    #[test]
     fn ac4_error_cases_map_one_to_one() {
         assert!(matches!(error(KernelError::NotOwner), wit::Error::NotOwner));
         assert!(matches!(
