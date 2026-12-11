@@ -117,7 +117,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
     for (const [subject, expected] of [["item-failed", "failed"], ["item-unreadable", "unreadable"], ["item-outage", "unavailable"]]) {
       await prepareCase(subject);
       const result = await api(client, "role-turn", { key: `c5-${subject}`, profile: "rater", text: subject });
-      assert.equal(errorKind(result), expected, `${label}: ${subject} has a typed failure`);
+      assert.equal(errorKind(result), expected, `${label}: ${subject} has a typed failure: ${JSON.stringify(result)}`);
     }
 
     if (sparePage) {

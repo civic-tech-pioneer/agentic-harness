@@ -15,7 +15,7 @@ const root = join(consoleDir, "..");
 const temp = mkdtempSync(join(tmpdir(), "c5-s239-"));
 const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
 const answer = '[{"type":"text","text":"rated"}]';
-const legs = process.env.C5_LEGS === "mock" ? ["mock"] : ["mock", "kernel"];
+const legs = ["mock", "kernel"].includes(process.env.C5_LEGS) ? [process.env.C5_LEGS] : ["mock", "kernel"];
 const clientIdentity = "local/c5client";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (bin, args, cwd) => execFileSync(bin, args, { cwd, env, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", timeout: 900_000 });
@@ -112,7 +112,6 @@ try {
       if (!existsSync(fake)) throw new NotRun("preview did not supply fake Claude");
       writeFileSync(fake, JSON.stringify({ steps: [
         { do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
-        { do: "expect-user", contains: "item-2" }, { do: "message", text: "second" }, { do: "result" }, { do: "idle" },
       ] }));
       await api(clientPage, "profiles"); // registers the client with the kernel
       const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href, "agent profile manager");
