@@ -83,6 +83,15 @@ fn ac1_only_the_kernel_identity_passes() {
     assert!(!is_kernel(""));
 }
 
+#[test]
+fn ac1_events_unauthorized_item_is_an_in_band_not_owner_error() {
+    let item: Value = serde_json::from_slice(&events_error("not-owner")).unwrap();
+    assert_eq!(
+        item,
+        json!({"type":"error", "code":"not-owner", "message":"not-owner"})
+    );
+}
+
 // --- AC2 and case 37 ------------------------------------------------------------------------
 
 #[test]

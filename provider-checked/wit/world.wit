@@ -4,7 +4,7 @@ interface sessions {
   use watane:host/claude-types@0.2.0.{start-error, session-error, decision};
   record started { session: string, direct: bool }
   start: async func(launch: string, input: string) -> result<started, start-error>;
-  events: func(session: string) -> stream<list<u8>>;
+  events: async func(session: string) -> stream<list<u8>>;
   say: async func(session: string, content: string) -> result<_, session-error>;
   answer: async func(session: string, ask: string, d: decision) -> result<_, session-error>;
   interrupt: async func(session: string) -> result<_, session-error>;

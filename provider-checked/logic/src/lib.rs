@@ -106,6 +106,11 @@ fn owner() -> bool {
 fn is_kernel(who: &str) -> bool {
     who.as_bytes() == KERNEL.as_bytes()
 }
+fn events_error(code: &str) -> Vec<u8> {
+    json!({"type":"error", "code":code, "message":code})
+        .to_string()
+        .into_bytes()
+}
 trait OwnerRefusal {
     fn not_owner() -> Self;
 }
@@ -587,7 +592,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
         })?
         .await
     }
-    fn events(session: String) -> wit_bindgen::rt::async_support::StreamReader<Vec<u8>> {
+    async fn events(session: String) -> wit_bindgen::rt::async_support::StreamReader<Vec<u8>> {
         if owner()
             && let Some(reader) = STREAMS.with(|s| s.borrow_mut().remove(&session))
         {
@@ -600,13 +605,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
             "not-owner"
         };
         drop(spawn_local(async move {
-            let _ = writer
-                .write_all(vec![
-                    json!({"type":"error", "code":code, "message":code})
-                        .to_string()
-                        .into_bytes(),
-                ])
-                .await;
+            let _ = writer.write_all(vec![events_error(code)]).await;
         }));
         reader
     }
