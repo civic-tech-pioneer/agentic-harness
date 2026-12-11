@@ -1120,6 +1120,10 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(())
     }
 
+    pub(crate) fn needs_seal(&self) -> bool {
+        self.state.change().session != self.sealed
+    }
+
     /// Reads the owner's account and the kernel's (9.1).
     pub(crate) fn accounts(&mut self, owner: &str) -> Acct {
         let owner_key = Usage::owner_key(owner);

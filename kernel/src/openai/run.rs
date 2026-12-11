@@ -2034,7 +2034,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         if changed {
             rec.updated = now;
         }
-        self.finish_as(changed.then_some(&mut rec), &mut acct, true)?;
+        // A loop-only write still belongs to this session's byte account. `seal` records the
+        // change even when the visible Record fields did not change.
+        self.finish_as(
+            (changed || self.needs_seal()).then_some(&mut rec),
+            &mut acct,
+            true,
+        )?;
         work.live = rec.live.clone();
         Ok(work)
     }
