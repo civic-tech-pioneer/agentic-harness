@@ -51,6 +51,10 @@ impl Guest for Client {
         sessions::profiles().await.into_iter().map(|p| p.name).collect()
     }
 
+    async fn start(key: String, profile: String, overlay: String, input: String) -> Result<String, String> {
+        sessions::start(key, profile, overlay, input).await.map_err(|e| format!("{e:?}"))
+    }
+
     async fn check(profile: String, overlay: String) -> Vec<String> {
         sessions::check(profile, overlay)
             .await

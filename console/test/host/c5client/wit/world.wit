@@ -6,6 +6,7 @@ interface api {
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
   role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
+  start: async func(key: string, profile: string, overlay: string, input: string) -> result<string, string>;
   profiles: async func() -> list<string>;
   check: async func(profile: string, overlay: string) -> list<string>;
   record transcript-page { entries: list<string>, last: u64 }

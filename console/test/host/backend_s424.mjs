@@ -49,6 +49,10 @@ const reply = (text) => ({ sse: [
   { raw: `data: ${JSON.stringify({ type: "response.output_item.done", item: { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text }] } })}\n\n` },
   { completed: { input_tokens: 12, output_tokens: 3 } },
 ] });
+const toolReply = { sse: [
+  { raw: `data: ${JSON.stringify({ type: "response.output_item.done", item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "not_granted", arguments: "{}" } })}\n\n` },
+  { completed: { input_tokens: 12, output_tokens: 3 } },
+] };
 
 let browser, preview;
 try {
@@ -68,7 +72,7 @@ try {
   dev(client, "add", agent);
   cpSync(join(agent, "wit", "deps"), join(client, "wit", "deps"), { recursive: true });
   writeFileSync(script, JSON.stringify({ models: ["gpt-5"], replies: [
-    { "usage-limit": { resets_in_s: 4 } }, reply("resumed answer"), "stall",
+    { "usage-limit": { resets_in_s: 4 } }, reply("resumed answer"), "stall", toolReply, reply("summary"),
   ] }));
   preview = dev(client, "serve", "--script", script, "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
   const clientPage = await pageAt(browser, urlOf(preview, "c5client"));
@@ -101,6 +105,16 @@ try {
   const stoppedPage = ok(await api(clientPage, "read", { session: stopId, after: 0, before: null, max: 256 }), "read stopped turn");
   assert.ok(stoppedPage.entries.map((entry) => JSON.parse(entry)).some((entry) => entry.kind === "turn" && entry.body?.state === "idle"), "AGT-F-60: Stop leaves idle turn");
   console.log("PASS S424 backend Stop cancels awaited OpenAI turn");
+
+  ok(await call(manager, "manage.put-profile", { name: "stepcap", profile: '{"backend":"openai","model":"gpt-5","max-turns":1}' }), "store one-step profile");
+  ok(await call(manager, "manage.allow", { client: "local/c5client", profile: "stepcap" }), "allow one-step profile");
+  const cappedId = ok(await api(clientPage, "start", { key: "backend-stepcap", profile: "stepcap", overlay: "{}", input: '[{"type":"text","text":"try one tool"}]' }), "start one-step session");
+  await api(clientPage, "drive", { session: cappedId });
+  const capped = ok(await api(clientPage, "read", { session: cappedId, after: 0, before: null, max: 256 }), "read one-step session");
+  const cappedEntries = capped.entries.map((entry) => JSON.parse(entry));
+  assert.ok(cappedEntries.some((entry) => entry.kind === "message" && entry.body?.content?.some((block) => block.text === "summary")), "AGT-F-36: step cap requests one summary");
+  assert.ok(cappedEntries.some((entry) => entry.kind === "turn" && entry.body?.stop?.limit === "model-steps"), "AGT-F-36: step cap stops the turn");
+  console.log("PASS S424 backend OpenAI model-step cap and summary");
   await spare.close(); await manager.close(); await clientPage.close();
 } catch (error) {
   const missing = error instanceof NotRun;
