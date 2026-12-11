@@ -182,7 +182,7 @@ pub fn error(e: KernelError) -> wit::Error {
         KernelError::UnknownAllow(_) => wit::Error::UnknownAllow,
         KernelError::Behind(n) => wit::Error::Behind(n),
         KernelError::TooLarge(n) => wit::Error::TooLarge(n),
-        KernelError::Busy(_) => wit::Error::Busy,
+        KernelError::Busy(_) | KernelError::Capacity(_) => wit::Error::Busy,
     }
 }
 
@@ -671,6 +671,10 @@ mod tests {
         ));
         assert!(matches!(
             error(KernelError::Busy("b".into())),
+            wit::Error::Busy
+        ));
+        assert!(matches!(
+            error(KernelError::Capacity("provider streams".into())),
             wit::Error::Busy
         ));
         assert!(matches!(
