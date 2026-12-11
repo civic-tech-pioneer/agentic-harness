@@ -23,6 +23,7 @@ use futures::pin_mut;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
@@ -30,8 +31,6 @@ use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
 struct Export;
 
 thread_local! {
-    /// Checked provider IDs are live process handles and never enter kernel state.
-    static CLAUDE_HANDLES: RefCell<HashMap<String, (String, bool)>> = RefCell::new(HashMap::new());
     static ACCESS_LEASES: RefCell<HashMap<String, AbortHandle>> = RefCell::new(HashMap::new());
 }
 
@@ -160,13 +159,21 @@ enum AccessMode {
 
 struct WitHost {
     access: AccessMode,
+    effect_error: Option<String>,
 }
 
 impl Default for WitHost {
     fn default() -> Self {
         Self {
             access: AccessMode::Unavailable,
+            effect_error: None,
         }
+    }
+}
+
+impl WitHost {
+    fn is_probe(&self) -> bool {
+        matches!(self.access, AccessMode::Probe(_))
     }
 }
 
@@ -184,10 +191,22 @@ impl Host for WitHost {
         unreachable!("call::run counts ids")
     }
     fn timer_after(&mut self, id: &str, delay_ms: u64) {
-        let _ = timers::after(id, delay_ms);
+        if self.is_probe() {
+            return;
+        }
+        if let Err(error) = timers::after(id, delay_ms) {
+            self.effect_error
+                .get_or_insert_with(|| format!("timer after: {error:?}"));
+        }
     }
     fn timer_cancel(&mut self, id: &str) {
-        let _ = timers::cancel(id);
+        if self.is_probe() {
+            return;
+        }
+        if let Err(error) = timers::cancel(id) {
+            self.effect_error
+                .get_or_insert_with(|| format!("timer cancel: {error:?}"));
+        }
     }
     fn timer_firing_origin(&mut self) -> Option<String> {
         timers::firing_origin().ok().flatten()
@@ -213,8 +232,16 @@ impl Host for WitHost {
     fn offers_profiles(&mut self) -> Vec<agent_kernel::manage::OfferedProfile> {
         Vec::new() // The offers collect is deferred pending the host's 0.2 offering contract.
     }
-    fn request(&mut self, _r: Request) {
-        panic!("legacy host request reached the 0.2 wrapper")
+    fn request(&mut self, request: Request) {
+        if self.is_probe() {
+            return;
+        }
+        match request {
+            // The committed Stop is observed by the live drive's checkpoint.
+            // It owns and closes its direct provider/account/tool resources.
+            Request::Cancel { .. } | Request::Interrupt { .. } => {}
+            other => panic!("legacy host request reached the 0.2 wrapper: {other:?}"),
+        }
     }
     fn open_stream(&mut self) -> Result<String, StreamError> {
         Err(StreamError::UnknownStream)
@@ -223,6 +250,9 @@ impl Host for WitHost {
         Err("legacy provider start reached the 0.2 wrapper".into())
     }
     fn cancel_stream(&mut self, stream: &str) {
+        if self.is_probe() {
+            return;
+        }
         ACCESS_LEASES.with(|leases| {
             if let Some(handle) = leases.borrow_mut().remove(stream) {
                 handle.abort();
@@ -259,7 +289,11 @@ impl Host for WitHost {
 fn run<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
-    call::run(WitState::default(), WitHost::default(), f).0
+    let (result, _, host) = call::run(WitState::default(), WitHost::default(), f);
+    match host.effect_error {
+        Some(cause) => Err(KernelError::Backend(cause)),
+        None => result,
+    }
 }
 
 static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
@@ -299,11 +333,12 @@ async fn run_access<T>(
     let captured = Rc::new(RefCell::new(None));
     let probe = WitHost {
         access: AccessMode::Probe(captured.clone()),
+        effect_error: None,
     };
-    let (preview, _, _) = call::run(WitState::preview(), probe, &f);
+    let (_, _, _) = call::run(WitState::preview(), probe, &f);
     let question = captured.borrow_mut().take();
     let Some(question) = question else {
-        return preview;
+        return run(f);
     };
     let mut reader = agent_access::ask(access_question(question.clone()))
         .await
@@ -315,8 +350,13 @@ async fn run_access<T>(
     );
     let host = WitHost {
         access: AccessMode::Granted(question, id.clone()),
+        effect_error: None,
     };
-    let (result, _, _) = call::run(WitState::default(), host, f);
+    let (result, _, host) = call::run(WitState::default(), host, f);
+    let result = match host.effect_error {
+        Some(cause) => Err(KernelError::Backend(cause)),
+        None => result,
+    };
     if result.is_ok() {
         let (abort, registration) = AbortHandle::new_pair();
         ACCESS_LEASES.with(|leases| {
@@ -380,6 +420,39 @@ fn finish_drive(owner: &str, session: &str, turn: u64, outcome: DriveOutcome) {
     let _ = run_client(|k| k.drive_end(owner, session, turn, outcome));
 }
 
+/// Keep an awaited host operation fenced by cancellation and the native Stop.
+async fn await_step<T>(
+    operation: impl Future<Output = T>,
+    owner: &str,
+    session: &str,
+    turn: u64,
+) -> Result<T, sessions::Error> {
+    pin_mut!(operation);
+    loop {
+        let wake = async {
+            let cancelled = caller::on_cancel();
+            let tick = monotonic_clock::wait_for(50_000_000);
+            pin_mut!(cancelled, tick);
+            matches!(select(cancelled, tick).await, Either::Left(_))
+        };
+        pin_mut!(wake);
+        match select(operation.as_mut(), wake).await {
+            Either::Left((result, _)) => return Ok(result),
+            Either::Right((true, _)) => {
+                finish_drive(owner, session, turn, DriveOutcome::Interrupted);
+                return Err(sessions::Error::Backend(
+                    "cancelled: caller dropped drive".into(),
+                ));
+            }
+            Either::Right((false, _)) => {
+                if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                    return Err(sessions::Error::Backend(format!("turn stopped: {stop:?}")));
+                }
+            }
+        }
+    }
+}
+
 async fn deliver_claude_answers(
     owner: &str,
     session: &str,
@@ -413,8 +486,13 @@ async fn deliver_claude_answers(
             }
             agent_kernel::AnswerDecision::None => crate::watane::host::claude_types::Decision::None,
         };
-        if let Err(error) =
-            provider::answer(provider_session.to_string(), answer.ask.clone(), decision).await
+        if let Err(error) = await_step(
+            provider::answer(provider_session.to_string(), answer.ask.clone(), decision),
+            owner,
+            session,
+            turn,
+        )
+        .await?
         {
             let cause = format!("provider answer: {error:?}");
             finish_drive(owner, session, turn, DriveOutcome::Failed(cause.clone()));
@@ -442,31 +520,13 @@ async fn drive_claude(
         .as_deref()
         .ok_or_else(|| sessions::Error::Backend("the Claude drive has no launch".into()))?;
     let input = agent_kernel::input_text(&intent.input);
-    let prior = CLAUDE_HANDLES.with(|handles| handles.borrow().get(session).cloned());
     let started = async {
-        if let Some((prior, direct)) = prior {
-            provider::say(prior.clone(), input)
-                .await
-                .map(|()| (prior, direct))
-                .map_err(|error| format!("{error:?}"))
-        } else {
-            provider::start(launch.to_string(), input)
-                .await
-                .map(|started| (started.session, started.direct))
-                .map_err(map::start_error)
-        }
+        provider::start(launch.to_string(), input)
+            .await
+            .map(|started| (started.session, started.direct))
+            .map_err(map::start_error)
     };
-    let cancelled = caller::on_cancel();
-    pin_mut!(started, cancelled);
-    let started = match select(started, cancelled).await {
-        Either::Left((result, _)) => result,
-        Either::Right((_, _)) => {
-            finish_drive(owner, session, turn, DriveOutcome::Interrupted);
-            return Err(sessions::Error::Backend(
-                "cancelled: caller dropped drive".into(),
-            ));
-        }
-    };
+    let started = await_step(started, owner, session, turn).await?;
     let (provider_session, direct) = match started {
         Ok(provider_session) => provider_session,
         Err(cause) => {
@@ -474,24 +534,26 @@ async fn drive_claude(
             return Err(sessions::Error::Backend(cause));
         }
     };
-    CLAUDE_HANDLES.with(|handles| {
-        handles
-            .borrow_mut()
-            .insert(session.clone(), (provider_session.clone(), direct));
-    });
     if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
         return match stop {
             Stop::Completed => Ok(()),
             other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
         };
     }
-    let mut events = provider::events(provider_session.clone()).await;
+    let mut events = await_step(
+        provider::events(provider_session.clone()),
+        owner,
+        session,
+        turn,
+    )
+    .await?;
     let mut adapter = if direct {
         agent_kernel::adapters::claude::ClaudeAdapter::new()
     } else {
         agent_kernel::adapters::claude::ClaudeAdapter::checked()
     };
     let mut delivered = HashSet::new();
+    let mut saw_event = false;
     loop {
         if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
             return match stop {
@@ -523,9 +585,6 @@ async fn drive_claude(
             }
             Either::Right((true, _)) => {
                 let _ = provider::interrupt(provider_session.clone()).await;
-                CLAUDE_HANDLES.with(|handles| {
-                    handles.borrow_mut().remove(session);
-                });
                 finish_drive(owner, session, turn, DriveOutcome::Interrupted);
                 return Err(sessions::Error::Backend(
                     "cancelled: caller dropped drive".into(),
@@ -533,6 +592,7 @@ async fn drive_claude(
             }
         };
         let Some(bytes) = bytes else { break };
+        saw_event = true;
         if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
             return match stop {
                 Stop::Completed => Ok(()),
@@ -574,16 +634,13 @@ async fn drive_claude(
             };
         }
     }
-    finish_drive(
-        owner,
-        session,
-        turn,
-        DriveOutcome::Failed("provider-ended".into()),
-    );
-    CLAUDE_HANDLES.with(|handles| {
-        handles.borrow_mut().remove(session);
-    });
-    Err(sessions::Error::Backend("provider-ended".into()))
+    let cause = if saw_event {
+        "provider-ended"
+    } else {
+        "provider-unavailable"
+    };
+    finish_drive(owner, session, turn, DriveOutcome::Failed(cause.into()));
+    Err(sessions::Error::Backend(cause.into()))
 }
 
 fn http_request(intent: &str) -> Result<(String, HttpRequest), sessions::Error> {
@@ -671,6 +728,36 @@ fn account_error(error: accounts::Error) -> String {
     }
 }
 
+fn tool_failure(error: agent_tools::ToolsError) -> ToolFailure {
+    use agent_tools::ToolsError as E;
+    match error {
+        E::NotGranted => ToolFailure {
+            code: "not-granted".into(),
+            message: "toolset not granted".into(),
+        },
+        E::UnknownTool => ToolFailure {
+            code: "unknown-tool".into(),
+            message: "unknown tool".into(),
+        },
+        E::NotYours => ToolFailure {
+            code: "not-yours".into(),
+            message: "toolset is not owned by this caller".into(),
+        },
+        E::ConsentRefused(what) => ToolFailure {
+            code: "consent-refused".into(),
+            message: what,
+        },
+        E::Cancelled => ToolFailure {
+            code: "cancelled".into(),
+            message: "tool call cancelled".into(),
+        },
+        E::Refused(code) => ToolFailure {
+            code: "refused".into(),
+            message: refusal_name(code).into(),
+        },
+    }
+}
+
 async fn drive_openai(
     owner: &str,
     intent: &agent_kernel::DriveIntent,
@@ -739,17 +826,29 @@ async fn drive_openai(
                                 });
                             }
                         }));
-                        let opened = match opening.toolset.await {
-                            Ok(opened) => opened,
-                            Err(error) => {
-                                let cause = map::tools_error(error);
-                                let called =
-                                    run_client(|k| k.toolset_failed(owner, session, turn, &cause))
-                                        .map_err(map::error)?;
-                                next = called.value.unwrap_or(OpenAiNext::Done);
-                                continue;
-                            }
-                        };
+                        let opened =
+                            match await_step(async { opening.toolset.await }, owner, session, turn)
+                                .await?
+                            {
+                                Ok(opened) => opened,
+                                Err(error) => {
+                                    let cause = map::tools_error(error);
+                                    let called = run_client(|k| {
+                                        k.toolset_failed(owner, session, turn, &cause)
+                                    })
+                                    .map_err(map::error)?;
+                                    next = called.value.unwrap_or(OpenAiNext::Done);
+                                    continue;
+                                }
+                            };
+                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                            return match stop {
+                                Stop::Completed => Ok(()),
+                                other => Err(sessions::Error::Backend(format!(
+                                    "turn stopped: {other:?}"
+                                ))),
+                            };
+                        }
                         let tools = match opened.describe() {
                             Ok(tools) => tools
                                 .into_iter()
@@ -788,14 +887,23 @@ async fn drive_openai(
                 }
                 let mut continuation = None;
                 for call in ready.value {
+                    if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                        return match stop {
+                            Stop::Completed => Ok(()),
+                            other => {
+                                Err(sessions::Error::Backend(format!("turn stopped: {other:?}")))
+                            }
+                        };
+                    }
                     let result = if let Some(opened) = &toolset {
-                        opened
-                            .call(call.key, call.tool, call.args)
-                            .await
-                            .map_err(|error| ToolFailure {
-                                code: map::tools_error(error),
-                                message: "tool call failed".into(),
-                            })
+                        await_step(
+                            opened.call(call.key, call.tool, call.args),
+                            owner,
+                            session,
+                            turn,
+                        )
+                        .await?
+                        .map_err(tool_failure)
                     } else {
                         Err(ToolFailure {
                             code: "not-granted".into(),
@@ -836,19 +944,7 @@ async fn drive_openai(
                 });
             }
         }));
-        let cancelled = caller::on_cancel();
-        pin_mut!(cancelled);
-        let response_future = async { sending.response.await };
-        pin_mut!(response_future);
-        let response = match select(response_future, cancelled).await {
-            Either::Left((result, _)) => result,
-            Either::Right((_, _)) => {
-                finish_drive(owner, session, turn, DriveOutcome::Interrupted);
-                return Err(sessions::Error::Backend(
-                    "cancelled: caller dropped drive".into(),
-                ));
-            }
-        };
+        let response = await_step(async { sending.response.await }, owner, session, turn).await?;
         let response = match response {
             Ok(response) => response,
             Err(error) => {
@@ -878,18 +974,7 @@ async fn drive_openai(
         let mut frame = Vec::new();
         let mut continuation = None;
         loop {
-            let incoming = body.next();
-            let cancelled = caller::on_cancel();
-            pin_mut!(incoming, cancelled);
-            let byte = match select(incoming, cancelled).await {
-                Either::Left((byte, _)) => byte,
-                Either::Right((_, _)) => {
-                    finish_drive(owner, session, turn, DriveOutcome::Interrupted);
-                    return Err(sessions::Error::Backend(
-                        "cancelled: caller dropped drive".into(),
-                    ));
-                }
-            };
+            let byte = await_step(body.next(), owner, session, turn).await?;
             let Some(byte) = byte else { break };
             frame.push(byte);
             if frame.len() > 2_000_000 {
@@ -965,6 +1050,26 @@ async fn drive_session(owner: &str, session: &str) -> Result<(), sessions::Error
     result
 }
 
+fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
+    match error {
+        sessions::Error::Backend(cause)
+            if matches!(
+                cause.as_str(),
+                "no-binary"
+                    | "gone"
+                    | "no-app"
+                    | "no-account"
+                    | "destination"
+                    | "provider-unavailable"
+            ) =>
+        {
+            agent_kernel::RoleFailure::Unavailable(cause)
+        }
+        sessions::Error::Backend(cause) => agent_kernel::RoleFailure::Failed(cause),
+        other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
+    }
+}
+
 impl sessions::Guest for Export {
     async fn start(
         key: String,
@@ -1028,7 +1133,7 @@ impl sessions::Guest for Export {
                             }
                         }
                     }
-                    Err(error) => Err(agent_kernel::RoleFailure::Failed(format!("{error:?}"))),
+                    Err(error) => Err(role_drive_error(error)),
                 };
                 run_client(|k| Ok(k.role_turn_finish(&owner, &key, &session, turn, result)))
                     .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
