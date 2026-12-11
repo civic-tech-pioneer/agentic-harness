@@ -128,7 +128,7 @@ impl Guest for Mod {
         })
     }
 
-    fn events(id: String) -> StreamReader<Vec<u8>> {
+    async fn events(id: String) -> StreamReader<Vec<u8>> {
         let (mut writer, reader) = wit_stream::new();
         if !owner() {
             drop(spawn_local(async move {
