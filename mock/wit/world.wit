@@ -7,27 +7,27 @@ interface sessions {
   record refusal { field: string, backend: string, model: string, reason: string }
   variant error { not-owner, unknown-session, refused(list<refusal>), queue-full, quota, paused(u64), backend(string), unknown-input, unknown-allow, behind(u64), too-large(u64), busy }
 
-  start: func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
-  start-in-folder: func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
+  start: async func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
+  start-in-folder: async func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
   role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
   record profile-info { name: string, backend: string, model: option<string> }
-  profiles: func() -> list<profile-info>;
-  check: func(profile: string, overlay: string) -> list<refusal>;
-  attach: func(session: string, after: u64, caps: string) -> stream<list<u8>>;
+  profiles: async func() -> list<profile-info>;
+  check: async func(profile: string, overlay: string) -> list<refusal>;
+  attach: async func(session: string, after: u64, caps: string) -> stream<list<u8>>;
   drive: async func(session: string) -> result<_, error>;
-  read: func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
-  say: func(session: string, key: string, input: string) -> result<u64, error>;
-  answer: func(session: string, key: string, ask: string, decision: string) -> result<_, error>;
-  interrupt: func(session: string, replacement: option<string>) -> result<_, error>;
-  cancel: func(session: string);
-  %list: func(after: option<string>, max: u32) -> result<list<session-info>, error>;
-  rename: func(session: string, title: string) -> result<_, error>;
-  delete: func(session: string) -> result<_, error>;
-  queued: func(session: string) -> result<list<queued-input>, error>;
-  unqueue: func(session: string, n: u64) -> result<_, error>;
-  take-back: func(session: string, allow: string) -> result<_, error>;
+  read: async func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
+  say: async func(session: string, key: string, input: string) -> result<u64, error>;
+  answer: async func(session: string, key: string, ask: string, decision: string) -> result<_, error>;
+  interrupt: async func(session: string, replacement: option<string>) -> result<_, error>;
+  cancel: async func(session: string);
+  %list: async func(after: option<string>, max: u32) -> result<list<session-info>, error>;
+  rename: async func(session: string, title: string) -> result<_, error>;
+  delete: async func(session: string) -> result<_, error>;
+  queued: async func(session: string) -> result<list<queued-input>, error>;
+  unqueue: async func(session: string, n: u64) -> result<_, error>;
+  take-back: async func(session: string, allow: string) -> result<_, error>;
 }
 
 interface script {

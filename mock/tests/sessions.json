@@ -179,6 +179,34 @@
       "returns": {
         "ok": []
       }
+    },
+    {
+      "call": "script.install",
+      "args": {
+        "profile": "rater",
+        "subject": "role prompt",
+        "answer": "[{\"type\":\"text\",\"text\":\"rated\"}]",
+        "failed": false
+      }
+    },
+    {
+      "call": "sessions.role-turn",
+      "args": {"key": "role-key", "profile": "rater", "text": "role prompt"},
+      "returns": {"ok": {"session": "mock-2", "turn": 1, "answer": "rated"}}
+    },
+    {
+      "call": "sessions.role-turn",
+      "args": {"key": "role-key", "profile": "rater", "text": "role prompt"},
+      "returns": {"ok": {"session": "mock-2", "turn": 1, "answer": "rated"}}
+    },
+    {
+      "call": "sessions.drive",
+      "args": {"session": "mock-2"},
+      "returns": {"ok": null}
+    },
+    {
+      "call": "sessions.read",
+      "args": {"session": "mock-2", "after": 0, "max": 10}
     }
   ]
 }
