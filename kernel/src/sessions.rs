@@ -2604,6 +2604,13 @@ impl<S: State, H: Host> Kernel<S, H> {
                     ..
                 }
             ) && result.is_err()
+            || matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Failed { .. } | Stop::Interrupted | Stop::Stopped { .. },
+                    ..
+                }
+            ) && result.is_err()
         {
             result
         } else {

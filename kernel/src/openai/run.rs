@@ -618,7 +618,12 @@ impl<S: State, H: Host> Kernel<S, H> {
                 .append(&mut self.state, session, ls.wire.steps, None, held)?;
             self.loop_save(session, &ls)?;
         }
-        let request = self.openai_drive_request(&rec, None)?;
+        let needs_tools = !ls.policy.toolsets.is_empty() && ls.tools.is_none();
+        let request = if needs_tools {
+            None
+        } else {
+            Some(self.openai_drive_request(&rec, None)?)
+        };
         let before = rec.deadlines.clone();
         if let Some(deadline) = deadline {
             rec.deadlines.retain(|d| d.what != deadline);
@@ -656,7 +661,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         self.finish_as(None, &mut acct, false)?;
         let pushes = self.flush(work, rec.live.as_deref());
         Ok(Called {
-            value: Some(OpenAiNext::Request(request)),
+            value: Some(request.map_or(OpenAiNext::AwaitTools, OpenAiNext::Request)),
             pushes,
         })
     }

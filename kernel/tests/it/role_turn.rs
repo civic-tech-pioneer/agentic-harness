@@ -177,6 +177,33 @@ fn ac3_cancel_stores_interrupted_failure_once() {
 }
 
 #[test]
+fn s424_14_provider_outage_keeps_unavailable_on_terminal_replay() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "outage", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    let claim = k.drive_begin("alice", &session).unwrap();
+    k.drive_end(
+        "alice",
+        &session,
+        claim.turn,
+        agent_kernel::DriveOutcome::Failed("provider-unavailable".into()),
+    )
+    .unwrap();
+    let outage = RoleFailure::Unavailable("provider-unavailable".into());
+    assert_eq!(
+        k.role_turn_finish("alice", "outage", &session, turn, Err(outage.clone())),
+        Err(outage.clone())
+    );
+    assert_eq!(
+        k.role_turn_begin("alice", "outage", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(outage))
+    );
+}
+
+#[test]
 fn ac3_drop_before_drive_charges_one_failed_replay_and_rejects_wrong_turn() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, turn, .. } =

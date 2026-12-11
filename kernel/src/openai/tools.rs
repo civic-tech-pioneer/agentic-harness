@@ -336,6 +336,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                     .collect(),
             });
             ls.toolset_turn = Some(turn);
+            ls.consent = None;
             if matches!(rec.turn, Turn::Running { .. }) {
                 cx.work
                     .pushes
