@@ -1045,24 +1045,7 @@ fn ac2_an_ask_expiry_of_zero_denies_at_once_as_expired() {
 
 /// A session with an ask on `c1` (notes_a) and an allowed `c2` (notes_b).
 fn asking() -> (K, String) {
-    let mut k = kernel_with(
-        &profile(r#","allow":["notes_b"]"#),
-        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
-    );
-    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
-    attached(&mut k, "alice", &id);
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![
-            sse_head(),
-            completed(&[
-                call_of("c1", "notes_a", r#"{"q":"z"}"#),
-                call_of("c2", "notes_b", "{}"),
-            ]),
-        ],
-    );
+    let (k, id, _) = asking_driven();
     (k, id)
 }
 
@@ -1183,15 +1166,22 @@ fn ac3_a_session_allow_is_refused_and_a_second_answer_too() {
 #[test]
 fn ac3_the_deadline_denies_the_ask_as_expired() {
     let (mut k, id) = asking();
+    let turn = rec(&mut k, &id).drive_turn;
     k.host.now += 600_000;
     k.host.firing_origin = Some("alice".into());
     k.timer(&format!("s/{id}"));
     assert!(rec(&mut k, &id).open.is_empty());
-    assert_eq!(calls_of(&k).len(), 1);
-    let j = jobs(&mut k, &id);
-    finish(&mut k, &j[0].1, json!(1));
+    let ready = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(ready.value.len(), 1);
+    assert_eq!(ready.value[0].call_id, "c2");
+    let next = k
+        .tool_call_end("alice", &id, turn, "c2", Ok("1".into()))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(next)) = next.value else {
+        panic!("expected continuation")
+    };
     assert_eq!(
-        outputs(&starts(&k)[1])[0],
+        outputs(&serde_json::from_str::<Value>(&next).unwrap())[0],
         (
             "c1".to_string(),
             r#"{"error":"denied: expired"}"#.to_string()
@@ -1220,32 +1210,42 @@ fn ac3_the_step_waits_for_every_ask() {
     let mut k = kernel_with(&profile(""), vec![tool("notes_a", true, true)]);
     let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
     attached(&mut k, "alice", &id);
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![
-            sse_head(),
-            completed(&[
-                call_of("c1", "notes_a", "{}"),
-                call_of("c2", "notes_a", "{}"),
-            ]),
-        ],
-    );
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, claim, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        claim,
+        &completed(&[
+            call_of("c1", "notes_a", "{}"),
+            call_of("c2", "notes_a", "{}"),
+        ]),
+    )
+    .unwrap();
     assert!(matches!(
         turn(&mut k, &id),
         Turn::Waiting { ref asks, .. } if asks == &["c1", "c2"]
     ));
     k.answer("alice", &id, "a1", "c1", r#"{"allow":true}"#)
         .unwrap();
-    assert!(calls_of(&k).is_empty());
+    assert!(k
+        .tool_calls_ready("alice", &id, claim)
+        .unwrap()
+        .value
+        .is_empty());
     assert!(matches!(
         turn(&mut k, &id),
         Turn::Waiting { ref asks, .. } if asks == &["c2"]
     ));
     k.answer("alice", &id, "a2", "c2", r#"{"allow":true}"#)
         .unwrap();
-    assert_eq!(calls_of(&k).len(), 2);
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+        2
+    );
 }
 
 // ---- AC4: jobs

@@ -579,6 +579,38 @@ pub enum DriveOutcome {
     Failed(String),
 }
 
+/// A provider answer to deliver from the live Claude drive after the decision is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerIntent {
+    pub session: String,
+    pub turn: u64,
+    pub ask: String,
+    pub decision: AnswerDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerDecision {
+    Allow(Option<String>),
+    Deny(String),
+    None,
+}
+
+impl AnswerIntent {
+    fn pending(session: &str, turn: u64, ask: &str, p: &PendingAnswer) -> Self {
+        let decision = match p.outcome.as_str() {
+            "allow" => AnswerDecision::Allow(p.input.as_ref().map(Value::to_string)),
+            "none" => AnswerDecision::None,
+            _ => AnswerDecision::Deny(p.reason.clone().unwrap_or_default()),
+        };
+        Self {
+            session: session.into(),
+            turn,
+            ask: ask.into(),
+            decision,
+        }
+    }
+}
+
 pub struct Kernel<S: State, H: Host> {
     pub state: Metered<S>,
     pub host: H,
@@ -627,6 +659,9 @@ pub(crate) enum Effect {
 pub(crate) struct Work {
     pub(crate) pushes: Vec<Push>,
     pub(crate) requests: Vec<Request>,
+    /// Turn-local answers created while ingesting one Claude event. A quota denial cannot be
+    /// stored as an ask, so its intent leaves with this event rather than the record.
+    pub(crate) answer_intents: Vec<AnswerIntent>,
     /// The index of the `message` or `tool` entry the call stored last (9.4, "The wire").
     pub(crate) stored: Option<u64>,
     /// The live owner stream of the session an item call acted on, as its record ends the call.
@@ -1090,6 +1125,28 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     /// A request that needs the session's live provider stream (2.1); none is sent without one.
     fn send_answer(&mut self, rec: &Record, work: &mut Work, ask: &str, decision: Value) {
+        if rec.drive_active {
+            let d = if decision.get("allow") == Some(&Value::Bool(true)) {
+                AnswerDecision::Allow(decision.get("input").map(Value::to_string))
+            } else if decision.get("none") == Some(&Value::Bool(true)) {
+                AnswerDecision::None
+            } else {
+                AnswerDecision::Deny(
+                    decision
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .into(),
+                )
+            };
+            work.answer_intents.push(AnswerIntent {
+                session: rec.id.clone(),
+                turn: rec.drive_turn,
+                ask: ask.into(),
+                decision: d,
+            });
+            return;
+        }
         if let Some((stream, direct)) = self.target(rec) {
             work.requests.push(Request::Answer {
                 session: rec.id.clone(),
@@ -2647,6 +2704,21 @@ impl<S: State, H: Host> Kernel<S, H> {
         ask: &str,
         decision: &str,
     ) -> Result<Called<()>, KernelError> {
+        let called = self.answer_begin(caller, session, key, ask, decision)?;
+        Ok(Called {
+            value: (),
+            pushes: called.pushes,
+        })
+    }
+
+    pub fn answer_begin(
+        &mut self,
+        caller: &str,
+        session: &str,
+        key: &str,
+        ask: &str,
+        decision: &str,
+    ) -> Result<Called<Option<AnswerIntent>>, KernelError> {
         check_key(key)?;
         let mut slots = self.begin()?;
         if self
@@ -2654,7 +2726,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             .is_some()
         {
             return Ok(Called {
-                value: (),
+                value: None,
                 pushes: Vec::new(),
             });
         }
@@ -2678,7 +2750,17 @@ impl<S: State, H: Host> Kernel<S, H> {
             .cloned()
             .ok_or_else(|| refused("ask", "no open ask with this id"))?;
         if rec.backend == "openai" {
-            return self.openai_answer(caller, session, key, ask, d, rec, acct, slots, work);
+            let called =
+                self.openai_answer(caller, session, key, ask, d, rec, acct, slots, work)?;
+            return Ok(Called {
+                value: None,
+                pushes: called.pushes,
+            });
+        }
+        if !rec.drive_active || !rec.turn.is_active() {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
         }
         let unreadable = || refused("ask", "the ask entry is unreadable");
         let body = self.ask_body(&rec, open.i).ok_or_else(unreadable)?;
@@ -2733,20 +2815,36 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         self.close_ask(&mut rec, past, ask, now, &mut work)?;
         rec.pending_answers.insert(ask.to_string(), pending);
-        let mut decision = d.value;
-        if let Some(o) = decision.as_object_mut() {
-            // The host never gets `for`: `claude` would keep a rule the kernel cannot take back.
-            o.remove("for");
-        }
-        self.send_answer(&rec, &mut work, ask, decision);
+        let intent = AnswerIntent::pending(session, rec.drive_turn, ask, &rec.pending_answers[ask]);
         rec.updated = now;
         self.seal(&mut rec)?;
         self.key_put("answer", caller, key, Some(session), &())?;
         self.finish(None, &mut acct)?;
         Ok(Called {
-            value: (),
+            value: Some(intent),
             pushes: self.flush(work, rec.live.as_deref()),
         })
+    }
+
+    /// Durable Claude answers (owner or kernel) waiting for the current live drive to deliver.
+    /// The drive deduplicates ask ids in memory and checks this map again before provider answer.
+    pub fn pending_answer_intents(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<Vec<AnswerIntent>, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        if !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        Ok(rec
+            .pending_answers
+            .iter()
+            .map(|(ask, p)| AnswerIntent::pending(session, turn, ask, p))
+            .collect())
     }
 
     /// `answer` on an OpenAI ask (9.6): the kernel's own ask, so the owner's answer is its
@@ -2964,9 +3062,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 self.openai_stop(&mut rec, &mut p.ls, &mut cx)?;
                 sent = cx.dirty;
             }
-            if launching {
-                self.close_all_with(&mut rec, past, "cancel", now, &mut work, false)?;
-            }
+            // Stop closes both unanswered asks and committed owner decisions before a
+            // late provider resolution can race the replacement turn.
+            self.close_all_with(&mut rec, past, "cancel", now, &mut work, false)?;
             self.end_interrupted(&mut rec, past, now, &mut work)?;
             rec.drive_active = false;
             // 9.7: the owner interrupting a child's first turn resolves the root's call.
@@ -3886,6 +3984,32 @@ impl<S: State, H: Host> Kernel<S, H> {
         let live = work.live.clone();
         Ok(Called {
             value: (),
+            pushes: self.flush(work, live.as_deref()),
+        })
+    }
+
+    /// Ingests a Claude event and returns immediate automatic answers to the live drive.
+    /// The caller checks the turn and pending map before sending any answer to the provider.
+    pub fn drive_claude_event(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        event: ProviderEvent,
+    ) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
+        self.open_meter();
+        let rec = self.load_owned(caller, session)?;
+        if rec.backend != "claude" || !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        let stream = self.live_provider(&rec);
+        let work = self.provider_work(rec, stream.as_deref(), event, None)?;
+        let live = work.live.clone();
+        let intents = work.answer_intents.clone();
+        Ok(Called {
+            value: intents,
             pushes: self.flush(work, live.as_deref()),
         })
     }
