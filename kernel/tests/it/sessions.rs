@@ -329,6 +329,7 @@ fn ac1_absent_or_refused_profile_writes_nothing() {
 fn ac2_same_key_replays_and_changes_nothing() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k1");
+    k.drive_begin("alice", &id).unwrap();
     let keys = [
         "slots",
         "session/s1",

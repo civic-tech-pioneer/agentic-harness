@@ -212,6 +212,58 @@ pub enum Attached {
     Behind { through: u64 },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleAnswer {
+    pub session: String,
+    pub turn: u64,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RoleFailure {
+    NotAllowed(String),
+    Refused(String),
+    Unavailable(String),
+    Failed(String),
+    Unreadable(String),
+}
+
+impl RoleFailure {
+    fn from_kernel(error: KernelError) -> Self {
+        match error {
+            KernelError::Quota(_) | KernelError::Busy(_) | KernelError::Backend(_) => {
+                Self::Unavailable(error.to_string())
+            }
+            KernelError::Refused(_) | KernelError::TooLarge(_) | KernelError::QueueFull => {
+                Self::Refused(error.to_string())
+            }
+            _ => Self::Failed(error.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleBegin {
+    Replay(Result<RoleAnswer, RoleFailure>),
+    Pending {
+        session: String,
+        turn: u64,
+        backend: Backend,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum RoleStored {
+    Pending {
+        turn: u64,
+    },
+    Done {
+        turn: u64,
+        result: Result<RoleAnswer, RoleFailure>,
+    },
+}
+
 /// One owner-checked, read-only view for a direct attachment. The wrapper registers its
 /// watcher under the same order gate as this read, then sends replay and the current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -2307,7 +2359,368 @@ impl<S: State, H: Host> Kernel<S, H> {
         overlay: &str,
         input: &str,
     ) -> Result<Called<String>, KernelError> {
-        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, None))
+        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, None, false))
+    }
+
+    /// Commits the first, state-only role turn under its own durable key kind.
+    pub fn role_turn_begin(
+        &mut self,
+        owner: &str,
+        key: &str,
+        profile: &str,
+        text: &str,
+    ) -> Result<RoleBegin, RoleFailure> {
+        check_key(key).map_err(RoleFailure::from_kernel)?;
+        let mut slots = self.begin().map_err(RoleFailure::from_kernel)?;
+        if let Some((stored, session)) = self
+            .key_get::<RoleStored>("role-turn", owner, key)
+            .map_err(RoleFailure::from_kernel)?
+        {
+            return match stored {
+                RoleStored::Done { result, .. } => Ok(RoleBegin::Replay(result)),
+                RoleStored::Pending { turn } => {
+                    let id = session
+                        .ok_or_else(|| RoleFailure::Failed("role key has no session".into()))?;
+                    let rec = Record::load(&mut self.state, &id);
+                    if rec
+                        .as_ref()
+                        .is_none_or(|r| r.boot < slots.boot || r.owner != owner)
+                    {
+                        let failure =
+                            RoleFailure::Failed("restart: pending role turn lost its drive".into());
+                        if let Some(mut rec) = rec.filter(|r| r.owner == owner) {
+                            let mut acct = self.accounts(owner);
+                            let mut work = Work::default();
+                            self.settle(&mut rec, &mut acct, &mut slots, &mut work)
+                                .map_err(RoleFailure::from_kernel)?;
+                            let now = self.host.now();
+                            self.turn_to(
+                                &mut rec,
+                                acct.past,
+                                Turn::Idle {
+                                    stop: Stop::Interrupted,
+                                    seconds: None,
+                                    tools: None,
+                                    tokens: None,
+                                },
+                                now,
+                                &mut work,
+                            )
+                            .map_err(RoleFailure::from_kernel)?;
+                            Queue::default()
+                                .save(&mut self.state, &id)
+                                .map_err(RoleFailure::from_kernel)?;
+                            rec.updated = now;
+                            self.seal(&mut rec).map_err(RoleFailure::from_kernel)?;
+                            self.key_put(
+                                "role-turn",
+                                owner,
+                                key,
+                                Some(&id),
+                                &RoleStored::Done {
+                                    turn,
+                                    result: Err(failure.clone()),
+                                },
+                            )
+                            .map_err(RoleFailure::from_kernel)?;
+                            self.finish(None, &mut acct)
+                                .map_err(RoleFailure::from_kernel)?;
+                            self.flush(work, None);
+                            return Ok(RoleBegin::Replay(Err(failure)));
+                        }
+                        self.key_put(
+                            "role-turn",
+                            owner,
+                            key,
+                            Some(&id),
+                            &RoleStored::Done {
+                                turn,
+                                result: Err(failure.clone()),
+                            },
+                        )
+                        .map_err(RoleFailure::from_kernel)?;
+                        let mut acct = self.accounts(owner);
+                        self.finish(None, &mut acct)
+                            .map_err(RoleFailure::from_kernel)?;
+                        return Ok(RoleBegin::Replay(Err(failure)));
+                    }
+                    let backend = rec
+                        .unwrap()
+                        .backend
+                        .parse::<Backend>()
+                        .map_err(RoleFailure::Unavailable)?;
+                    Ok(RoleBegin::Pending {
+                        session: id,
+                        turn,
+                        backend,
+                    })
+                }
+            };
+        }
+        if text.len() > crate::queue::INPUT_BYTES {
+            return Err(RoleFailure::Refused("text exceeds 256 KiB".into()));
+        }
+        if !self.may_use(owner, profile) {
+            let listed = access::entries(&mut self.state, owner)
+                .is_some_and(|entries| entries.iter().any(|entry| entry.profile == profile));
+            return Err(if listed {
+                RoleFailure::Refused("profile changed since allowance".into())
+            } else {
+                RoleFailure::NotAllowed("profile is not pinned for caller".into())
+            });
+        }
+        let json = self
+            .profile_json(profile)
+            .ok_or_else(|| RoleFailure::Refused("profile is missing".into()))?;
+        if self
+            .access_digest(owner, profile)
+            .as_deref()
+            .is_some_and(|d| access::digest(json.as_bytes()) != d)
+        {
+            return Err(RoleFailure::Refused(
+                "profile changed since allowance".into(),
+            ));
+        }
+        let (parsed, problems) = parse_profile(&json);
+        if !problems.is_empty() {
+            return Err(RoleFailure::Refused("profile is invalid".into()));
+        }
+        if !parsed.tools.is_empty()
+            || !parsed.toolsets.is_empty()
+            || !parsed.delegates.is_empty()
+            || !parsed.subagents.is_empty()
+            || !parsed.skills.is_empty()
+            || !parsed.allow.is_empty()
+            || parsed.ask == Some(true)
+            || parsed.pre_tool_check.is_some()
+        {
+            return Err(RoleFailure::Refused(
+                "role turn requires a tool-less profile".into(),
+            ));
+        }
+        let backend = parsed
+            .backend
+            .as_deref()
+            .unwrap_or("claude")
+            .parse::<Backend>()
+            .map_err(RoleFailure::Refused)?;
+        // Encode the caller's text as one ACP text block. A JSON-looking prompt is still
+        // literal text, never an input block supplied by the caller.
+        let input = json!([{"type":"text","text":text}]).to_string();
+        let started = self
+            .start_call(owner, key, profile, "{}", &input, None, true)
+            .map_err(RoleFailure::from_kernel)?;
+        Ok(RoleBegin::Pending {
+            session: started.value,
+            turn: 1,
+            backend,
+        })
+    }
+
+    /// Stores one typed role result. For a live drive, its terminal turn and key replay are
+    /// written by the same state transaction.
+    pub fn role_turn_finish(
+        &mut self,
+        owner: &str,
+        key: &str,
+        session: &str,
+        turn: u64,
+        result: Result<String, RoleFailure>,
+    ) -> Result<RoleAnswer, RoleFailure> {
+        let Some((stored, kept_session)) = self
+            .key_get::<RoleStored>("role-turn", owner, key)
+            .map_err(RoleFailure::from_kernel)?
+        else {
+            return Err(RoleFailure::Refused("unknown role-turn key".into()));
+        };
+        if kept_session.as_deref() != Some(session) {
+            return Err(RoleFailure::Refused(
+                "role-turn key belongs to another session".into(),
+            ));
+        }
+        if let RoleStored::Done {
+            turn: done_turn,
+            result,
+        } = stored
+        {
+            return if done_turn == turn {
+                result
+            } else {
+                Err(RoleFailure::Refused(
+                    "role-turn key belongs to another turn".into(),
+                ))
+            };
+        }
+        if !matches!(stored, RoleStored::Pending { turn: t } if t == turn) {
+            return Err(RoleFailure::Refused(
+                "role-turn key belongs to another turn".into(),
+            ));
+        }
+        let rec = self
+            .load_owned(owner, session)
+            .map_err(RoleFailure::from_kernel)?;
+        if rec.drive_turn != turn && !(rec.drive_turn == 0 && turn == 1) {
+            return Err(RoleFailure::Refused(
+                "role turn is no longer current".into(),
+            ));
+        }
+        let result = if rec.drive_active
+            || matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Completed,
+                    ..
+                }
+            )
+            || matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ) && result.is_err()
+        {
+            result
+        } else {
+            Err(RoleFailure::Failed(
+                "role turn ended before its answer".into(),
+            ))
+        };
+        let result = result.and_then(|answer| {
+            if answer.trim().is_empty() {
+                Err(RoleFailure::Unreadable("no final agent text".into()))
+            } else {
+                Ok(RoleAnswer {
+                    session: session.into(),
+                    turn,
+                    answer,
+                })
+            }
+        });
+        let stored = RoleStored::Done {
+            turn,
+            result: result.clone(),
+        };
+        if rec.drive_active {
+            let outcome = match &result {
+                Ok(_) => DriveOutcome::Completed,
+                Err(RoleFailure::Failed(cause)) if cause.starts_with("cancelled:") => {
+                    DriveOutcome::Interrupted
+                }
+                Err(_) => DriveOutcome::Failed("role-turn".into()),
+            };
+            self.drive_end_call(owner, session, turn, outcome, Some((key, stored)))
+                .map_err(RoleFailure::from_kernel)?;
+        } else {
+            let mut rec = rec;
+            if matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ) {
+                let mut acct = self.accounts(owner);
+                let mut work = Work::default();
+                let now = self.host.now();
+                self.turn_to(
+                    &mut rec,
+                    acct.past,
+                    Turn::Idle {
+                        stop: Stop::Interrupted,
+                        seconds: None,
+                        tools: None,
+                        tokens: None,
+                    },
+                    now,
+                    &mut work,
+                )
+                .map_err(RoleFailure::from_kernel)?;
+                Queue::default()
+                    .save(&mut self.state, session)
+                    .map_err(RoleFailure::from_kernel)?;
+                rec.updated = now;
+                self.seal(&mut rec).map_err(RoleFailure::from_kernel)?;
+                self.key_put("role-turn", owner, key, Some(session), &stored)
+                    .map_err(RoleFailure::from_kernel)?;
+                self.finish(None, &mut acct)
+                    .map_err(RoleFailure::from_kernel)?;
+                self.flush(work, None);
+            } else {
+                self.key_put("role-turn", owner, key, Some(session), &stored)
+                    .map_err(RoleFailure::from_kernel)?;
+                let mut acct = self.accounts(owner);
+                self.finish(None, &mut acct)
+                    .map_err(RoleFailure::from_kernel)?;
+            }
+        }
+        result
+    }
+
+    /// Reads the newest assistant message of this completed role turn. No earlier turn or
+    /// non-text content can stand in for its final plain-text answer.
+    pub fn role_turn_final_text(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<String, RoleFailure> {
+        let rec = self
+            .load_owned(owner, session)
+            .map_err(RoleFailure::from_kernel)?;
+        if rec.drive_turn != turn
+            || !matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Completed,
+                    ..
+                }
+            )
+        {
+            return Err(RoleFailure::Failed("role turn is not complete".into()));
+        }
+        let mut meta = rec.meta();
+        let mut before = meta.last.saturating_add(1);
+        let mut transcript = Transcript::new(&mut self.state, session, &mut meta);
+        while before > 1 {
+            let page = transcript
+                .read(0, Some(before), 128)
+                .map_err(RoleFailure::from_kernel)?;
+            if page.entries.is_empty() {
+                break;
+            }
+            for line in page.entries.iter().rev() {
+                let entry: Value = serde_json::from_str(line)
+                    .map_err(|_| RoleFailure::Unreadable("final entry is unreadable".into()))?;
+                if entry["kind"] == "message"
+                    && (entry["body"]["role"] == "assistant" || entry["body"]["role"] == "agent")
+                {
+                    let Some(content) = entry["body"]["content"].as_array() else {
+                        return Err(RoleFailure::Unreadable(
+                            "final agent text is missing".into(),
+                        ));
+                    };
+                    let text = content
+                        .iter()
+                        .filter(|item| item["type"] == "text" || item["type"] == "output_text")
+                        .filter_map(|item| item["text"].as_str())
+                        .collect::<String>();
+                    return if text.trim().is_empty() {
+                        Err(RoleFailure::Unreadable(
+                            "final agent text is missing".into(),
+                        ))
+                    } else {
+                        Ok(text)
+                    };
+                }
+            }
+            let first: Value = serde_json::from_str(&page.entries[0])
+                .map_err(|_| RoleFailure::Unreadable("final entry is unreadable".into()))?;
+            before = first["i"].as_u64().unwrap_or(1);
+        }
+        Err(RoleFailure::Unreadable(
+            "final agent text is missing".into(),
+        ))
     }
 
     pub fn start_in_folder(
@@ -2319,7 +2732,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         input: &str,
         folder: &str,
     ) -> Result<Called<String>, KernelError> {
-        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, Some(folder)))
+        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, Some(folder), false))
     }
 
     fn start_call(
@@ -2330,16 +2743,21 @@ impl<S: State, H: Host> Kernel<S, H> {
         overlay: &str,
         input: &str,
         folder: Option<&str>,
+        role: bool,
     ) -> Result<Called<String>, KernelError> {
         check_key(key)?;
         let _slots = self.begin()?;
-        if let Some((id, _)) = self.key_get::<String>("start", caller, key)? {
-            return Ok(Called {
-                value: id,
-                pushes: Vec::new(),
-            });
+        if !role {
+            if let Some((id, _)) = self.key_get::<String>("start", caller, key)? {
+                return Ok(Called {
+                    value: id,
+                    pushes: Vec::new(),
+                });
+            }
         }
-        check_input(input)?;
+        if !role {
+            check_input(input)?;
+        }
         check_slash(input)?;
         // 9.1: the profiles this caller may use; absent or unreadable allows none.
         if !self.may_use(caller, profile) {
@@ -2459,7 +2877,17 @@ impl<S: State, H: Host> Kernel<S, H> {
             )
             .map_err(|t| KernelError::TooLarge(t.0 as u64))?;
         self.seal(&mut rec)?;
-        self.key_put("start", caller, key, None, &id)?;
+        if role {
+            self.key_put(
+                "role-turn",
+                caller,
+                key,
+                Some(&id),
+                &RoleStored::Pending { turn: 1 },
+            )?;
+        } else {
+            self.key_put("start", caller, key, None, &id)?;
+        }
         if acct.owner.pages.len() <= n {
             acct.owner.pages.resize(n + 1, 0);
         }
@@ -2656,7 +3084,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         turn: u64,
         outcome: DriveOutcome,
     ) -> Result<(), KernelError> {
-        self.guarded(|k| k.drive_end_call(caller, session, turn, outcome))
+        self.guarded(|k| k.drive_end_call(caller, session, turn, outcome, None))
     }
 
     pub fn drive_checkpoint(
@@ -2707,6 +3135,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         session: &str,
         turn: u64,
         outcome: DriveOutcome,
+        role_result: Option<(&str, RoleStored)>,
     ) -> Result<(), KernelError> {
         let mut slots = self.begin()?;
         let mut rec = self.load_owned(caller, session)?;
@@ -2777,6 +3206,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         rec.updated = now;
         self.seal(&mut rec)?;
+        if let Some((key, result)) = role_result {
+            self.key_put("role-turn", caller, key, Some(session), &result)?;
+        }
         self.finish(None, &mut acct)?;
         self.flush(work, rec.live.as_deref());
         Ok(())

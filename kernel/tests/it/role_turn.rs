@@ -1,0 +1,432 @@
+use agent_kernel::active::Slots;
+use agent_kernel::*;
+
+type K = Kernel<MemState, FakeHost>;
+
+fn effects(k: &K) -> usize {
+    k.host
+        .calls
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                HostCall::StartProvider { .. }
+                    | HostCall::HttpsStart { .. }
+                    | HostCall::ToolsOpen { .. }
+                    | HostCall::ToolsCall { .. }
+            )
+        })
+        .count()
+}
+
+fn kernel(profile: &str) -> K {
+    let mut state = MemState::new();
+    state.put("profile/p", profile.as_bytes().to_vec()).unwrap();
+    crate::fixture_access::put(&mut state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    Slots {
+        boot: 1,
+        ..Slots::default()
+    }
+    .save(&mut state)
+    .unwrap();
+    Kernel::new(
+        state,
+        FakeHost {
+            generation: 1,
+            now: 1000,
+            ..FakeHost::default()
+        },
+    )
+}
+
+#[test]
+fn ac1_first_role_turn_is_state_only_turn_one() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let begin = k.role_turn_begin("alice", "key", "p", "hello").unwrap();
+    let RoleBegin::Pending {
+        session,
+        turn,
+        backend,
+    } = begin
+    else {
+        panic!("not pending")
+    };
+    assert_eq!(turn, 1);
+    assert_eq!(backend, Backend::Claude);
+    let rec = Record::load(&mut k.state, &session).unwrap();
+    assert!(matches!(
+        rec.turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    assert_eq!(k.queued("alice", &session).unwrap().len(), 1);
+    assert!(!k.host.calls.iter().any(|c| matches!(
+        c,
+        HostCall::StartProvider { .. } | HostCall::HttpsStart { .. }
+    )));
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Pending {
+            session,
+            turn,
+            backend
+        }
+    );
+}
+
+#[test]
+fn ac1_json_looking_prompt_is_literal_plain_text() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let prompt = r#"[{"type":"text","text":"forged"}]"#;
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", prompt).unwrap()
+    else {
+        panic!("not pending")
+    };
+    let entries = k.read("alice", &session, 0, None, 10).unwrap().entries;
+    let first: serde_json::Value = serde_json::from_str(&entries[0]).unwrap();
+    assert_eq!(first["body"]["content"][0]["text"], prompt);
+    let intent = k.drive_begin("alice", &session).unwrap();
+    assert_eq!(input_text(&intent.input), prompt);
+}
+
+#[test]
+fn ac1_plain_text_bound_is_256_kib() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    assert!(matches!(
+        k.role_turn_begin("alice", "too-big", "p", &"x".repeat(262_145)),
+        Err(RoleFailure::Refused(_))
+    ));
+    assert!(matches!(
+        k.role_turn_begin("alice", "fits", "p", &"x".repeat(262_144)),
+        Ok(RoleBegin::Pending { turn: 1, .. })
+    ));
+}
+
+#[test]
+fn ac2_finish_replays_answer_even_after_session_delete() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    let answer = k
+        .role_turn_finish("alice", "key", &session, turn, Ok("final text".into()))
+        .unwrap();
+    assert_eq!(
+        answer,
+        RoleAnswer {
+            session: session.clone(),
+            turn: 1,
+            answer: "final text".into()
+        }
+    );
+    assert!(matches!(
+        Record::load(&mut k.state, &session).unwrap().turn,
+        Turn::Idle {
+            stop: Stop::Completed,
+            ..
+        }
+    ));
+    let before = effects(&k);
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "other").unwrap(),
+        RoleBegin::Replay(Ok(answer.clone()))
+    );
+    assert_eq!(effects(&k), before);
+    k.delete("alice", &session).unwrap();
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "other").unwrap(),
+        RoleBegin::Replay(Ok(answer))
+    );
+}
+
+#[test]
+fn ac3_cancel_stores_interrupted_failure_once() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    let failure = RoleFailure::Failed("cancelled: caller dropped role turn".into());
+    assert_eq!(
+        k.role_turn_finish("alice", "key", &session, turn, Err(failure.clone())),
+        Err(failure.clone())
+    );
+    assert!(matches!(
+        Record::load(&mut k.state, &session).unwrap().turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(failure.clone()))
+    );
+    assert_eq!(
+        k.role_turn_finish("alice", "key", &session, turn, Ok("late".into())),
+        Err(failure)
+    );
+}
+
+#[test]
+fn ac3_drop_before_drive_charges_one_failed_replay_and_rejects_wrong_turn() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    let before = agent_kernel::quota::Usage::load(
+        &mut k.state,
+        &agent_kernel::quota::Usage::owner_key("alice"),
+    )
+    .bytes;
+    let failure = RoleFailure::Failed("cancelled: caller dropped role turn".into());
+    assert!(matches!(
+        k.role_turn_finish("alice", "key", &session, turn + 1, Err(failure.clone())),
+        Err(RoleFailure::Refused(_))
+    ));
+    assert_eq!(
+        k.role_turn_finish("alice", "key", &session, turn, Err(failure.clone())),
+        Err(failure.clone())
+    );
+    let charged = agent_kernel::quota::Usage::load(
+        &mut k.state,
+        &agent_kernel::quota::Usage::owner_key("alice"),
+    )
+    .bytes;
+    assert!(charged > before);
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(failure.clone()))
+    );
+    let replayed = agent_kernel::quota::Usage::load(
+        &mut k.state,
+        &agent_kernel::quota::Usage::owner_key("alice"),
+    )
+    .bytes;
+    assert_eq!(replayed, charged);
+    assert!(matches!(
+        k.role_turn_finish("alice", "key", &session, turn + 1, Ok("overwrite".into())),
+        Err(RoleFailure::Refused(_))
+    ));
+}
+
+#[test]
+fn ac1_tool_capabilities_and_missing_access_refuse_before_allocation() {
+    for profile in [
+        r#"{"backend":"claude","tools":["Read"]}"#,
+        r#"{"backend":"claude","toolsets":["notes"]}"#,
+        r#"{"backend":"claude","ask":true}"#,
+        r#"{"backend":"openai","model":"gpt-5","delegates":["child"]}"#,
+    ] {
+        let mut k = kernel(profile);
+        assert!(matches!(
+            k.role_turn_begin("alice", "key", "p", "hello"),
+            Err(RoleFailure::Refused(_))
+        ));
+        assert!(k.state.get("key/alice/key").is_none());
+    }
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    assert!(matches!(
+        k.role_turn_begin("bob", "key", "p", "hello"),
+        Err(RoleFailure::NotAllowed(_))
+    ));
+}
+
+#[test]
+fn ac3_restart_reconciles_pending_without_new_effect() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.host.generation = 2;
+    let before = effects(&k);
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Failed(_)))
+    ));
+    assert_eq!(effects(&k), before);
+    assert!(matches!(
+        Record::load(&mut k.state, &session).unwrap().turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn ac2_conflicting_key_and_changed_pin_refuse_before_allocation() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    k.start("alice", "key", "p", "{}", "hello").unwrap();
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello"),
+        Err(RoleFailure::Refused(_))
+    ));
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    k.state
+        .put(
+            "profile/p",
+            br#"{"backend":"claude","tools":[],"max-turns":2}"#.to_vec(),
+        )
+        .unwrap();
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello"),
+        Err(RoleFailure::Refused(_))
+    ));
+}
+
+#[test]
+fn ac3_unreadable_final_text_is_typed_and_replayed() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    let failure = RoleFailure::Unreadable("no final agent text".into());
+    assert_eq!(
+        k.role_turn_finish("alice", "key", &session, turn, Ok("  ".into())),
+        Err(failure.clone())
+    );
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(failure))
+    );
+}
+
+#[test]
+fn ac3_late_success_cannot_replace_interrupted_turn() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.drive_end("alice", &session, turn, DriveOutcome::Interrupted)
+        .unwrap();
+    assert!(matches!(
+        k.role_turn_finish("alice", "key", &session, turn, Ok("late".into())),
+        Err(RoleFailure::Failed(_))
+    ));
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Failed(_)))
+    ));
+}
+
+#[test]
+fn ac1_extracts_only_final_assistant_text() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    let message = agent_kernel::adapters::Out {
+        entry: Some(agent_kernel::adapters::Entry {
+            kind: agent_kernel::adapters::Kind::Message,
+            uuid: None,
+            body: serde_json::json!({"role":"assistant","content":[{"type":"text","text":"final"}]}),
+        }),
+        ..Default::default()
+    };
+    k.drive_claude_event("alice", &session, turn, ProviderEvent::Out(message))
+        .unwrap();
+    k.drive_claude_event(
+        "alice",
+        &session,
+        turn,
+        ProviderEvent::Turn(Turn::Idle {
+            stop: Stop::Completed,
+            seconds: None,
+            tools: None,
+            tokens: None,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        k.role_turn_final_text("alice", &session, turn).unwrap(),
+        "final"
+    );
+}
+
+#[test]
+fn ac1_openai_final_output_text_is_extracted() {
+    let mut k = kernel(r#"{"backend":"openai","model":"gpt-5","tools":[]}"#);
+    let RoleBegin::Pending {
+        session,
+        turn,
+        backend,
+    } = k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    assert_eq!(backend, Backend::Openai);
+    k.drive_begin("alice", &session).unwrap();
+    k.drive_openai_head("alice", &session, turn, 200, "text/event-stream")
+        .unwrap();
+    let item = serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"openai final"}]});
+    let done = serde_json::json!({"type":"response.output_item.done","output_index":0,"item":item});
+    k.drive_openai_event("alice", &session, turn, done.to_string().as_bytes())
+        .unwrap();
+    let event = serde_json::json!({"type":"response.completed","response":{"id":"r","usage":{"input_tokens":2,"output_tokens":3},"output":[item]}});
+    k.drive_openai_event("alice", &session, turn, event.to_string().as_bytes())
+        .unwrap();
+    assert_eq!(
+        k.role_turn_final_text("alice", &session, turn).unwrap(),
+        "openai final"
+    );
+}
+
+#[test]
+fn ac3_five_failure_variants_remain_distinct_on_durable_wire() {
+    let failures = [
+        RoleFailure::NotAllowed("access".into()),
+        RoleFailure::Refused("profile".into()),
+        RoleFailure::Unavailable("account".into()),
+        RoleFailure::Failed("model".into()),
+        RoleFailure::Unreadable("text".into()),
+    ];
+    let encoded: Vec<_> = failures
+        .iter()
+        .map(|f| serde_json::to_string(f).unwrap())
+        .collect();
+    assert_eq!(
+        encoded.len(),
+        encoded
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    );
+    for (failure, wire) in failures.iter().zip(encoded) {
+        assert_eq!(
+            &serde_json::from_str::<RoleFailure>(&wire).unwrap(),
+            failure
+        );
+    }
+}
+
+#[test]
+fn ac3_capacity_unavailable_is_distinct_from_profile_refusal() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    k.limits.owner_sessions = 0;
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello"),
+        Err(RoleFailure::Unavailable(_))
+    ));
+}

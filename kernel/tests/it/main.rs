@@ -47,6 +47,7 @@ mod restart;
 mod review_s35_r1;
 mod review_s36_r1;
 mod revoke;
+mod role_turn;
 mod rules;
 mod runners;
 mod s127_judge;
