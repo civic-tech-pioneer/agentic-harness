@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
+case_name=${1:-role_capacity}
+if [[ "$case_name" != role_capacity && "$case_name" != role_stop ]]; then
+  echo "unknown production case: $case_name" >&2
+  exit 2
+fi
 watane_src=${WATANE_SRC:-$root/../watane}
 if [ ! -d "$watane_src" ]; then
   echo "NOT RUN: Watane source checkout missing: $watane_src" >&2
@@ -20,7 +25,7 @@ cp -R "$root/kernel/wasm/"{mod.toml,deps.json,wit} "$tmp/agent"
 cp "$(target_dir "$root/kernel/Cargo.toml")/wasm32-wasip2/release/agent_mod.wasm" "$tmp/agent/logic.wasm"
 cp -R "$root/provider/"{mod.toml,wit} "$tmp/claude-code"
 cp "$(target_dir "$root/provider/logic/Cargo.toml")/wasm32-wasip2/release/claude_code.wasm" "$tmp/claude-code/logic.wasm"
-cp "$root/kernel/wasm/tests/production/role_capacity.rs" "$tmp/check/src/main.rs"
+cp "$root/kernel/wasm/tests/production/$case_name.rs" "$tmp/check/src/main.rs"
 python3 - "$watane" >"$tmp/check/Cargo.toml" <<'PY'
 import json
 from pathlib import Path
@@ -42,4 +47,4 @@ print(f'watane-host = {{ path = {json.dumps(str(watane / "host"))} }}')
 PY
 cp "$watane/Cargo.lock" "$tmp/check/Cargo.lock"
 CARGO_TARGET_DIR="${WATANE_CHECK_TARGET_DIR:-$watane/target}" cargo run --manifest-path "$tmp/check/Cargo.toml" -- \
-  "$tmp/agent" "$tmp/claude-code" "$watane/host/tests/fixtures/mods/echo"
+  "$tmp/agent" "$tmp/claude-code" "$watane/host/tests/fixtures/mods/echo" "$watane/target/debug/fake-claude"

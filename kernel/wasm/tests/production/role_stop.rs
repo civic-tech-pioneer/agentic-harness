@@ -1,0 +1,89 @@
+//! F1.1: Stop must end an already-started Claude provider process promptly.
+
+use redb::{Database, TableDefinition};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use watane_host::{Caller, Host, Limits, LocalName, Mode};
+
+fn until<T>(what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(value) = read() { return value; }
+        assert!(Instant::now() < end, "timed out: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn seed(home: &Path) {
+    let db = Database::open(home.join("state/state.redb")).unwrap();
+    let txn = db.begin_write().unwrap();
+    {
+        let id = blake3::hash(b"local/agent").to_hex()[..32].to_owned();
+        let mut state = txn.open_table(TableDefinition::<&str, &[u8]>::new(format!("s/{id}").as_str())).unwrap();
+        let profile: &[u8] = br#"{"backend":"claude","tools":[]}"#;
+        let hash = format!("{:x}", Sha256::digest(profile));
+        let access = serde_json::to_vec(&json!([{"profile":"fixture","digest":hash,"rev":1}])).unwrap();
+        let index = serde_json::to_vec(&json!([{"name":"fixture","digest":hash,"rev":1,"bytes":profile.len()}])).unwrap();
+        state.insert("profile/fixture", profile).unwrap();
+        state.insert("access/local/echo", access.as_slice()).unwrap();
+        state.insert("profiles", index.as_slice()).unwrap();
+    }
+    txn.commit().unwrap();
+}
+
+fn call(host: &Host, function: &str, args: Value) -> Value {
+    host.call(&Caller::Mod(LocalName::parse("echo").unwrap()), &LocalName::parse("agent").unwrap(), function, args).unwrap()
+}
+
+fn exited(pid: u32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return true; };
+    stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'))
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let agent = args.next().expect("agent directory");
+    let provider = args.next().expect("Claude provider directory");
+    let owner = args.next().expect("echo owner directory");
+    let fake = args.next().expect("fake-claude binary");
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::open(home.path(), Mode::Preview, Limits::default()).unwrap();
+    host.install_folders(&[agent.into(), provider.into(), owner.into()], 0).unwrap();
+    drop(host);
+    seed(home.path());
+    let fixture = home.path().join("fake");
+    fs::create_dir(&fixture).unwrap();
+    fs::copy(fake, fixture.join("fake-claude-real")).unwrap();
+    fs::write(fixture.join("fake-claude.json"), json!({"steps":[
+        {"do":"expect-user","contains":"hello"},
+        {"do":"sleep","ms":15000},
+        {"do":"message","text":"too late"},
+        {"do":"result"}, {"do":"idle"}
+    ]}).to_string()).unwrap();
+    let wrapper = fixture.join("fake-claude");
+    fs::write(&wrapper, format!("#!/bin/sh\nprintf '%s' \"$$\" > '{pid}'\nexec '{real}' \"$@\"\n",
+        pid=fixture.join("pid").display(), real=fixture.join("fake-claude-real").display())).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = Arc::new(Host::open(home.path(), Mode::Preview, Limits::default()).unwrap());
+    host.set_fake_claude(&wrapper).unwrap();
+    let driven_host = host.clone();
+    let role = thread::spawn(move || call(&driven_host, "sessions.role-turn", json!({"key":"stop","profile":"fixture","text":"hello"})));
+    let pid: u32 = until("fake Claude started", || fs::read_to_string(fixture.join("pid")).ok().and_then(|s| s.parse().ok()));
+    until("fake Claude received input", || fs::read_to_string(fixture.join("fake-claude.log")).ok().filter(|s| s.contains("\"stdin\"")));
+    let session = until("role session", || {
+        let list = call(&host, "sessions.list", json!({"after":null,"max":10}));
+        list["ok"][0]["id"].as_str().map(str::to_owned)
+    });
+    assert_eq!(call(&host, "sessions.cancel", json!({"session":session})), Value::Null);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !exited(pid) && Instant::now() < deadline { thread::sleep(Duration::from_millis(20)); }
+    assert!(exited(pid), "Stop left fake Claude pid {pid} running beyond 3 s");
+    let _ = role.join().unwrap();
+    println!("F1.1 Stop ended fake Claude pid {pid} promptly");
+}
