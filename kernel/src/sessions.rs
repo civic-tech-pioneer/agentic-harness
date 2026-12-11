@@ -3061,6 +3061,19 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     pub fn drive_begin(&mut self, caller: &str, session: &str) -> Result<DriveIntent, KernelError> {
         self.guarded(|k| k.drive_begin_call(caller, session))
+            .map_err(|error| match error {
+                KernelError::Capacity(reason) => KernelError::Busy(reason),
+                other => other,
+            })
+    }
+
+    /// A role turn needs to distinguish an already claimed drive from unavailable capacity.
+    pub fn role_drive_begin(
+        &mut self,
+        caller: &str,
+        session: &str,
+    ) -> Result<DriveIntent, KernelError> {
+        self.guarded(|k| k.drive_begin_call(caller, session))
     }
 
     fn drive_begin_call(

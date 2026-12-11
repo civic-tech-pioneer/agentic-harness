@@ -343,13 +343,17 @@ fn review_f1_3_drive_capacity_differs_from_an_existing_claim() {
         panic!("not pending")
     };
     k.limits.provider = 0;
+    assert_eq!(k.drive_begin("alice", &session).unwrap_err().code(), "busy");
     assert_eq!(
-        k.drive_begin("alice", &session).unwrap_err().code(),
+        k.role_drive_begin("alice", &session).unwrap_err().code(),
         "capacity"
     );
     k.limits.provider = 1;
-    k.drive_begin("alice", &session).unwrap();
-    assert_eq!(k.drive_begin("alice", &session).unwrap_err().code(), "busy");
+    k.role_drive_begin("alice", &session).unwrap();
+    assert_eq!(
+        k.role_drive_begin("alice", &session).unwrap_err().code(),
+        "busy"
+    );
 }
 
 #[test]
