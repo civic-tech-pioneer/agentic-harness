@@ -1449,7 +1449,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         until: Option<u64>,
     ) -> Result<(), KernelError> {
         rec.deadlines
-            .retain(|d| d.what != RETRY && d.what != RESUME);
+            .retain(|d| d.what != RETRY && d.what != RESUME && d.what != "turn-deadline");
         let at = until
             .map(|u| u.max(cx.now + 1000))
             .filter(|_| !self.timer_capped(rec, cx))
@@ -1461,6 +1461,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 .is_ok()
             });
         ls.phase = Phase::Paused;
+        if at.is_none() {
+            rec.drive_active = false;
+        }
         self.turn_to(rec, cx.past, Turn::Paused { until: at }, cx.now, cx.work)
     }
 
