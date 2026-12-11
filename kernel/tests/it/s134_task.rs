@@ -540,12 +540,15 @@ fn ac3_a_completed_child_resolves_its_call_and_the_root_goes_on() {
 #[test]
 fn ac3_text_over_64_kib_is_cut_inside_the_message() {
     let mut k = kernel("");
-    let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
-    let kid = children(&mut k, &root)[0].clone();
+    let (root, kid) = one_driven_child(&mut k);
     let big = "ü\"x".repeat(40_000);
-    reply(&mut k, &kid, &[text(&big)]);
-    let out = outputs(bodies(&k).last().unwrap())[0].1.clone();
+    complete_driven_child(&mut k, &kid, &[text(&big)]);
+    let turn = rec(&mut k, &root).drive_turn;
+    let next = k.drive_openai_end("alice", &root, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected root follow-up: {next:?}")
+    };
+    let out = outputs(&driven_body(&request))[0].1.clone();
     assert!(out.len() <= 64 * 1024, "{}", out.len());
     let v: Value = serde_json::from_str(&out).expect("valid JSON");
     assert_eq!(v["ok"]["session"], kid.as_str());
@@ -580,19 +583,23 @@ fn one_child(root_extra: &str, child_extra: &str) -> (K, String, String) {
     (k, root, kid)
 }
 
-fn root_output(k: &mut K) -> Value {
-    let reqs = bodies(k);
-    let last = reqs.last().unwrap();
-    assert!(last["prompt_cache_key"].is_string());
-    output_of(last, "c1")
+fn root_output(k: &mut K, root: &str) -> Value {
+    let turn = rec(k, root).drive_turn;
+    let next = k.drive_openai_end("alice", root, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected root follow-up: {next:?}")
+    };
+    let body = driven_body(&request);
+    assert!(body["prompt_cache_key"].is_string());
+    output_of(&body, "c1")
 }
 
 #[test]
 fn ac4_a_limit_stop_gives_the_limit_as_the_code() {
     let (mut k, root, kid) = one_child(r#","max-tokens":1000"#, r#","max-tokens":10"#);
-    reply(&mut k, &kid, &[text("big")]);
+    complete_driven_child(&mut k, &kid, &[text("big")]);
     assert_eq!(
-        root_output(&mut k),
+        root_output(&mut k, &root),
         json!({"err":{"code":"max-tokens","session":kid}})
     );
     assert!(!rec(&mut k, &root).children.contains(&kid));
@@ -600,26 +607,24 @@ fn ac4_a_limit_stop_gives_the_limit_as_the_code() {
 
 #[test]
 fn ac4_a_failed_child_gives_backend() {
-    let (mut k, _root, kid) = one_child("", "");
-    let s = stream_of(&mut k, &kid);
-    let n = last_seq(&mut k, &s);
-    let head = json!({"status": 400, "headers": {"content-type": "application/json"}});
-    k.provider_lines(&s, vec![(n + 1, head.to_string().into_bytes())])
+    let (mut k, root, kid) = one_child("", "");
+    let turn = k.drive_begin("alice", &kid).unwrap().turn;
+    k.drive_openai_head("alice", &kid, turn, 400, "application/json")
         .unwrap();
-    k.provider_ended_with(&s, None).unwrap();
+    k.drive_openai_end("alice", &kid, turn, None).unwrap();
     assert!(matches!(stop_of(&mut k, &kid), Stop::Failed { .. }));
     assert_eq!(
-        root_output(&mut k),
+        root_output(&mut k, &root),
         json!({"err":{"code":"backend","session":kid}})
     );
 }
 
 #[test]
 fn ac4_an_empty_completion_gives_no_result() {
-    let (mut k, _root, kid) = one_child("", "");
-    reply(&mut k, &kid, &[]);
+    let (mut k, root, kid) = one_child("", "");
+    complete_driven_child(&mut k, &kid, &[]);
     assert_eq!(
-        root_output(&mut k),
+        root_output(&mut k, &root),
         json!({"err":{"code":"no-result","session":kid}})
     );
 }
@@ -627,10 +632,11 @@ fn ac4_an_empty_completion_gives_no_result() {
 #[test]
 fn ac4_the_owner_interrupting_the_first_turn_gives_interrupted() {
     let (mut k, root, kid) = one_child("", "");
+    k.drive_begin("alice", &kid).unwrap();
     k.interrupt("alice", &kid, None).unwrap();
     assert_eq!(stop_of(&mut k, &kid), Stop::Interrupted);
     assert_eq!(
-        root_output(&mut k),
+        root_output(&mut k, &root),
         json!({"err":{"code":"interrupted","session":kid}})
     );
     assert!(children(&mut k, &root).is_empty());
@@ -639,19 +645,32 @@ fn ac4_the_owner_interrupting_the_first_turn_gives_interrupted() {
 #[test]
 fn ac4_a_second_turn_of_the_child_writes_no_root_output() {
     let (mut k, root, kid) = one_child("", "");
-    reply(&mut k, &kid, &[text("first")]);
-    reply(&mut k, &root, &[task("c2", "foreman", "again")]);
-    let n = bodies(&k).len();
+    complete_driven_child(&mut k, &kid, &[text("first")]);
+    let root_turn = rec(&mut k, &root).drive_turn;
+    let followup = k.drive_openai_end("alice", &root, root_turn, None).unwrap();
+    assert!(matches!(
+        followup.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    k.drive_openai_head("alice", &root, root_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        root_turn,
+        &done(&[task("c2", "foreman", "again")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, root_turn).unwrap();
     let kid2 = children(&mut k, &root)[0].clone();
     assert_ne!(kid, kid2);
     k.say("alice", &kid, "s1", MORE).unwrap();
-    assert_eq!(bodies(&k).len(), n + 1, "the child's second turn runs");
-    reply(&mut k, &kid, &[text("second")]);
+    complete_driven_child(&mut k, &kid, &[text("second")]);
     assert_eq!(stop_of(&mut k, &kid), Stop::Completed);
     // The second child's call is still open: the second turn of the first resolved nothing.
     assert_eq!(lp(&mut k, &root)["calls"].as_array().unwrap().len(), 1);
     assert_eq!(rec(&mut k, &kid2).task_call.as_deref(), Some("c2"));
-    assert_eq!(bodies(&k).len(), n + 1);
+    assert_eq!(lp(&mut k, &root)["state"], "tools");
 }
 
 #[test]
@@ -876,14 +895,14 @@ fn ac5_a_task_call_of_a_child_is_refused_on_depth() {
 fn ac6_a_task_after_revoking_the_roots_profile_is_refused_and_the_turn_goes_on() {
     let mut k = kernel("");
     let (root, a, _b) = root_with_two(&mut k);
+    complete_driven_child(&mut k, &a, &[text("A")]);
     k.state.put("access/alice", b"[]".to_vec()).unwrap();
     // Reads still work.
     assert!(k.read("alice", &root, 0, None, 5).is_ok());
     assert!(k.read("alice", &a, 0, None, 5).is_ok());
     assert!(k.attach("alice", &a, 0).is_ok());
     assert_eq!(k.list("alice", None, 10).unwrap().len(), 3);
-    // A child ends; `say` on it is refused on `profile`.
-    reply(&mut k, &a, &[text("A")]);
+    // A child has ended; `say` on it is refused on `profile` after revocation.
     let err = k.say("alice", &a, "s", MORE).unwrap_err();
     assert!(
         matches!(&err, KernelError::Refused(r) if r[0].field == "profile"),
@@ -895,12 +914,34 @@ fn ac6_a_task_after_revoking_the_roots_profile_is_refused_and_the_turn_goes_on()
 fn ac6_the_task_call_after_revocation_gets_the_profile_refusal() {
     let mut k = kernel("");
     let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
     k.state.put("access/alice", b"[]".to_vec()).unwrap();
-    reply(&mut k, &root, &[task("c1", "foreman", "x")]);
-    let b = bodies(&k).last().unwrap().clone();
-    assert_eq!(first_refusals(&output_of(&b, "c1")), ["profile"]);
+    let next = k
+        .drive_openai_event(
+            "alice",
+            &root,
+            turn,
+            &done(&[task("c1", "foreman", "x")], Some((10, 5))),
+        )
+        .unwrap();
+    assert!(matches!(
+        next.value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    ));
+    // The old callback produced an in-band tool refusal. The driven broker itself refuses a
+    // revoked caller before dispatch, so no child or host action may follow.
+    let before = k.host.calls.len();
+    let err = k.tool_calls_ready("alice", &root, turn).unwrap_err();
+    assert!(matches!(err, KernelError::Refused(r) if r[0].field == "profile"));
+    assert_eq!(k.host.calls.len(), before);
     assert!(children(&mut k, &root).is_empty());
-    assert_eq!(lp(&mut k, &root)["state"], "requesting", "the turn goes on");
+    assert_eq!(
+        lp(&mut k, &root)["state"],
+        "tools",
+        "the call remains unrun"
+    );
 }
 
 #[test]
@@ -2078,11 +2119,9 @@ fn ac4_huge_valid_profile_refuses_in_linear_time() {
         k.state
             .put("profile/foreman", foreman.as_bytes().to_vec())
             .unwrap();
-        let root = start_root(&mut k);
         let t = std::time::Instant::now();
-        reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+        let (_root, last) = refused_driven(&mut k, &[task("c1", "foreman", "go")]);
         let took = t.elapsed();
-        let last = bodies(&k).last().unwrap().clone();
         let out = output_of(&last, "c1");
         assert_eq!(out["err"]["code"], "refused", "{out}");
         took
