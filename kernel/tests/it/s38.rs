@@ -1,9 +1,85 @@
-//! The watane 19.3/19.7 consumer seam. Drive the real adapter with host stream items and outcomes.
-use agent_kernel::{FakeHost, HostCall, Kernel, MemState, Record, SinkOutcome, State, Stop, Turn};
+//! The watane 19.3/19.7 consumer seam. Drive the real adapter with direct events and outcomes.
+use agent_kernel::{
+    AnswerIntent, Called, DriveOutcome, FakeHost, HostCall, Kernel, KernelError, MemState,
+    ProviderEvent, Record, SinkOutcome, State, Stop, Turn,
+};
 use serde_json::json;
+use std::{cell::RefCell, collections::BTreeMap};
 
 const FOLDER: &str = "/home/alice/notes";
 const WHAT: &str = "workspace:/home/alice/notes";
+
+thread_local! { static ADAPTERS: RefCell<BTreeMap<String, Vec<u8>>> = RefCell::new(BTreeMap::new()); }
+
+fn begin(k: &mut Kernel<MemState, FakeHost>, id: &str) -> String {
+    let intent = k.drive_begin("page", id).unwrap();
+    assert_eq!(intent.session, id);
+    id.into()
+}
+
+fn item(
+    k: &mut Kernel<MemState, FakeHost>,
+    id: &str,
+    event: ProviderEvent,
+) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
+    let turn = Record::load(&mut k.state, id).unwrap().drive_turn;
+    k.drive_claude_event("page", id, turn, event)
+}
+
+fn feed(
+    k: &mut Kernel<MemState, FakeHost>,
+    id: &str,
+    lines: Vec<(u64, Vec<u8>)>,
+) -> Result<Called<SinkOutcome>, KernelError> {
+    use agent_kernel::adapters::claude::{facts, ClaudeAdapter, Fact};
+    let saved = ADAPTERS.with(|a| a.borrow().get(id).cloned());
+    let mut adapter = ClaudeAdapter::from_state(saved.as_deref(), true);
+    let mut pushes = Vec::new();
+    for (_, raw) in lines {
+        for fact in facts(&raw) {
+            let event = match fact {
+                Fact::Workspace(v) => ProviderEvent::Workspace(v),
+                Fact::ConsentPending(v) => ProviderEvent::Consent(Some(v)),
+                Fact::Session(v) => ProviderEvent::ClaudeSession(v),
+                Fact::Folder(v) => ProviderEvent::Folder(v),
+            };
+            pushes.extend(item(k, id, event)?.pushes);
+        }
+        let kind = serde_json::from_slice::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v["type"].as_str().map(str::to_string));
+        if kind.as_deref() == Some("initialized") {
+            pushes.extend(item(k, id, ProviderEvent::Consent(None))?.pushes);
+        }
+        if kind.as_deref() == Some("consent-pending") {
+            continue; // launch progress is a host event, never a Claude stdout line
+        }
+        for out in adapter.line(&raw, k.host.now) {
+            pushes.extend(item(k, id, ProviderEvent::Out(out))?.pushes);
+        }
+    }
+    ADAPTERS.with(|a| {
+        a.borrow_mut().insert(id.into(), adapter.to_state());
+    });
+    Ok(Called {
+        value: SinkOutcome::Taken,
+        pushes,
+    })
+}
+
+fn ended(
+    k: &mut Kernel<MemState, FakeHost>,
+    id: &str,
+    cause: Option<String>,
+) -> Result<(), KernelError> {
+    let turn = Record::load(&mut k.state, id).unwrap().drive_turn;
+    k.drive_end(
+        "page",
+        id,
+        turn,
+        DriveOutcome::Failed(cause.unwrap_or_else(|| "provider-ended".into())),
+    )
+}
 
 #[test]
 fn ac1_ac2_ac3_workspace_stream_lifecycle() {
@@ -13,32 +89,32 @@ fn ac1_ac2_ac3_workspace_stream_lifecycle() {
         .unwrap()
         .value;
     let rec = Record::load(&mut k.state, &id).unwrap();
-    let stream = rec.streams[0].clone();
     assert!(rec.folder.is_none());
-    assert!(k.host.calls.iter().any(|c| matches!(c,
-        HostCall::StartProvider { launch, .. }
-        if serde_json::from_str::<serde_json::Value>(launch).unwrap()["workspace"] == FOLDER
-    )));
+    let intent = k.drive_begin("page", &id).unwrap();
+    let stream = id.clone();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(intent.launch.as_deref().unwrap()).unwrap()
+            ["workspace"],
+        FOLDER
+    );
 
     let pending = json!({"type": "consent-pending", "what": WHAT});
-    let call = k
-        .provider_lines(&stream, vec![(1, pending.to_string().into_bytes())])
-        .unwrap();
+    let call = feed(&mut k, &stream, vec![(1, pending.to_string().into_bytes())]).unwrap();
     assert_eq!(call.value, SinkOutcome::Taken);
     assert!(matches!(
         Record::load(&mut k.state, &id).unwrap().turn,
         Turn::Running { activity: None, .. }
     ));
-    k.attach("page", &id, 0).unwrap();
-    assert!(k.host.calls.iter().any(|c| matches!(c,
-        HostCall::Push { value, .. }
-        if value["_meta"]["watane"]["state"]["activity"]["what"] == WHAT
-    )));
+    let attached = k.attach_snapshot("page", &id, 0).unwrap();
+    assert_eq!(attached.turn.to_json()["activity"]["what"], WHAT);
 
     let initialized = json!({"type": "initialized", "workspace": FOLDER});
-    let call = k
-        .provider_lines(&stream, vec![(2, initialized.to_string().into_bytes())])
-        .unwrap();
+    let call = feed(
+        &mut k,
+        &stream,
+        vec![(2, initialized.to_string().into_bytes())],
+    )
+    .unwrap();
     assert!(call
         .pushes
         .iter()
@@ -54,13 +130,17 @@ fn ac1_ac2_ac3_workspace_stream_lifecycle() {
         "message": {"id": "message-1", "type": "message", "role": "assistant",
             "model": "fake", "content": [{"type": "text", "text": "I read the notes."}]}
     });
-    k.provider_lines(&stream, vec![(3, response.to_string().into_bytes())])
-        .unwrap();
-    k.provider_ended_with(&stream, Some("gone".into())).unwrap();
+    feed(
+        &mut k,
+        &stream,
+        vec![(3, response.to_string().into_bytes())],
+    )
+    .unwrap();
+    ended(&mut k, &stream, Some("gone".into())).unwrap();
     let rec = Record::load(&mut k.state, &id).unwrap();
-    assert!(!rec.streams.contains(&stream));
+    assert!(rec.streams.iter().all(|s| s != &stream));
     assert!(
-        matches!(rec.turn, Turn::Idle { stop: Stop::Failed { cause: Some(cause), .. }, .. } if cause == "gone")
+        matches!(rec.turn, Turn::Idle { stop: Stop::Failed { error, .. }, .. } if error == "gone")
     );
     let entries = k.read("page", &id, 0, None, 20).unwrap().entries;
     assert!(entries.iter().any(|e| e.contains("hello")));
@@ -84,35 +164,32 @@ fn ac1_ac2_ac3_workspace_stream_lifecycle() {
         .start_in_folder("page", "next", "scratch", "{}", "again", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &next).unwrap().streams[0].clone();
-    k.attach("page", &next, 0).unwrap();
-    let call = k
-        .provider_lines(&stream, vec![(1, pending.to_string().into_bytes())])
-        .unwrap();
+    let stream = begin(&mut k, &next);
+    assert!(k.attach_snapshot("page", &next, 0).is_ok());
+    let call = feed(&mut k, &stream, vec![(1, pending.to_string().into_bytes())]).unwrap();
     assert!(call
         .pushes
         .iter()
         .any(|p| p.value["state"]["activity"]["what"] == WHAT));
     let refused = format!("consent-refused({WHAT})");
-    k.provider_ended_with(&stream, Some(refused.clone()))
-        .unwrap();
+    ended(&mut k, &stream, Some(refused.clone())).unwrap();
     let rec = Record::load(&mut k.state, &next).unwrap();
-    assert_eq!(rec.streams, vec![rec.live.unwrap()]);
+    assert!(rec.streams.is_empty());
     assert!(rec.folder.is_none());
     assert!(
-        matches!(rec.turn, Turn::Idle { stop: Stop::Failed { cause: Some(cause), .. }, .. } if cause == refused)
+        matches!(rec.turn, Turn::Idle { stop: Stop::Failed { error, .. }, .. } if error == refused)
     );
 }
 
 #[test]
-fn ac1_host_rejects_a_forbidden_path_before_opening_a_session() {
+fn ac1_host_rejects_a_forbidden_drive_launch() {
     let cause = "bad-launch: workspace: protected folder";
     let host = FakeHost {
         start_error: Some(cause.into()),
         ..FakeHost::default()
     };
     let mut k = Kernel::new(MemState::default(), host);
-    let error = k
+    let id = k
         .start_in_folder(
             "page",
             "first",
@@ -121,9 +198,25 @@ fn ac1_host_rejects_a_forbidden_path_before_opening_a_session() {
             "hello",
             "/home/alice/.ssh",
         )
-        .unwrap_err();
-    assert!(matches!(error, agent_kernel::KernelError::Backend(message) if message == cause));
-    assert!(k.list("page", None, 5).unwrap().is_empty());
+        .unwrap()
+        .value;
+    let intent = k.drive_begin("page", &id).unwrap();
+    let launch = intent.launch.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&launch).unwrap()["workspace"],
+        "/home/alice/.ssh"
+    );
+    let error = agent_kernel::Host::start_provider(&mut k.host, &launch, "hello").unwrap_err();
+    assert_eq!(error, cause);
+    k.drive_end("page", &id, intent.turn, DriveOutcome::Failed(error))
+        .unwrap();
+    assert!(matches!(
+        Record::load(&mut k.state, &id).unwrap().turn,
+        Turn::Idle {
+            stop: Stop::Failed { .. },
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -133,16 +226,12 @@ fn ac2_wrapped_stdout_cannot_start_a_consent_wait() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let stream = begin(&mut k, &id);
     let stdout = json!({"type": "consent-pending", "what": WHAT});
     let wrapped = json!({"type": "wrapped", "line": stdout.to_string()});
-    k.provider_lines(&stream, vec![(1, wrapped.to_string().into_bytes())])
-        .unwrap();
-    k.attach("page", &id, 0).unwrap();
-    assert!(!k.host.calls.iter().any(|c| matches!(c,
-        HostCall::Push { value, .. }
-        if value["_meta"]["watane"]["state"]["activity"]["kind"] == "consent"
-    )));
+    feed(&mut k, &stream, vec![(1, wrapped.to_string().into_bytes())]).unwrap();
+    let snapshot = k.attach_snapshot("page", &id, 0).unwrap();
+    assert!(snapshot.turn.to_json().get("activity").is_none());
 }
 
 #[test]
@@ -152,8 +241,8 @@ fn ac4_picked_folder_never_offers_recursive_write_keys() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    k.attach("page", &id, 0).unwrap();
+    let stream = begin(&mut k, &id);
+    assert!(k.attach_snapshot("page", &id, 0).is_ok());
     let path = format!("{FOLDER}/entry.txt");
     let lines = [
         json!({"type": "initialized", "workspace": FOLDER}),
@@ -161,7 +250,8 @@ fn ac4_picked_folder_never_offers_recursive_write_keys() {
         json!({"type": "ask", "id": "write", "tool": "Write", "path": path,
             "input": {"file_path": path, "content": "notes"}, "tool_use_id": "tu1", "expires-at": 9000}),
     ];
-    k.provider_lines(
+    feed(
+        &mut k,
         &stream,
         lines
             .into_iter()
@@ -180,19 +270,6 @@ fn ac4_picked_folder_never_offers_recursive_write_keys() {
     assert!(ask["body"].get("reach").is_none());
 }
 
-fn launch_workspaces(k: &Kernel<MemState, FakeHost>) -> Vec<serde_json::Value> {
-    k.host
-        .calls
-        .iter()
-        .filter_map(|c| match c {
-            HostCall::StartProvider { launch, .. } => Some(
-                serde_json::from_str::<serde_json::Value>(launch).unwrap()["workspace"].clone(),
-            ),
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn ac2_attach_after_initialized_shows_no_consent() {
     let mut k = Kernel::new(MemState::default(), FakeHost::default());
@@ -200,10 +277,11 @@ fn ac2_attach_after_initialized_shows_no_consent() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let stream = begin(&mut k, &id);
     let pending = json!({"type": "consent-pending", "what": WHAT});
     let initialized = json!({"type": "initialized", "workspace": FOLDER});
-    k.provider_lines(
+    feed(
+        &mut k,
         &stream,
         vec![
             (1, pending.to_string().into_bytes()),
@@ -211,11 +289,8 @@ fn ac2_attach_after_initialized_shows_no_consent() {
         ],
     )
     .unwrap();
-    k.host.calls.clear();
-    k.attach("page", &id, 0).unwrap();
-    assert!(!k.host.calls.iter().any(|c| matches!(c,
-        HostCall::Push { value, .. }
-        if value["_meta"]["watane"]["state"]["activity"]["kind"] == "consent")));
+    let snapshot = k.attach_snapshot("page", &id, 0).unwrap();
+    assert!(snapshot.turn.to_json().get("activity").is_none());
 }
 
 #[test]
@@ -225,12 +300,16 @@ fn ac3_a_say_after_refusal_asks_for_the_picked_folder_again() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    k.provider_ended_with(&stream, Some(format!("consent-refused({WHAT})")))
-        .unwrap();
-    k.host.calls.clear();
+    let stream = begin(&mut k, &id);
+    ended(&mut k, &stream, Some(format!("consent-refused({WHAT})"))).unwrap();
     k.say("page", &id, "s1", "again").unwrap();
-    assert_eq!(launch_workspaces(&k), vec![json!(FOLDER)]);
+    let intent = k.drive_begin("page", &id).unwrap();
+    assert_eq!(intent.input, "again");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(intent.launch.as_deref().unwrap()).unwrap()
+            ["workspace"],
+        FOLDER
+    );
 }
 
 #[test]
@@ -240,11 +319,10 @@ fn ac1_scratch_session_lists_no_workspace_and_bad_folders_are_refused() {
         .start("page", "s", "scratch", "{}", "hello")
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let stream = begin(&mut k, &id);
     let ws =
         json!({"type": "initialized", "workspace": "scratch:0123456789abcdef0123456789abcdef"});
-    k.provider_lines(&stream, vec![(1, ws.to_string().into_bytes())])
-        .unwrap();
+    feed(&mut k, &stream, vec![(1, ws.to_string().into_bytes())]).unwrap();
     assert_eq!(k.list("page", None, 5).unwrap()[0].workspace, None);
     for bad in [
         "notes",
@@ -259,7 +337,7 @@ fn ac1_scratch_session_lists_no_workspace_and_bad_folders_are_refused() {
             matches!(e, agent_kernel::KernelError::Refused(r) if r.len() == 1 && r[0].field == "folder"),
             "{bad}"
         );
-        assert!(launch_workspaces(&k).is_empty());
+        assert_eq!(k.list("page", None, 5).unwrap().len(), 1);
     }
 
     k.state
@@ -275,7 +353,7 @@ fn ac1_scratch_session_lists_no_workspace_and_bad_folders_are_refused() {
     assert!(
         matches!(e, agent_kernel::KernelError::Refused(r) if r.len() == 1 && r[0].field == "folder")
     );
-    assert!(launch_workspaces(&k).is_empty());
+    assert_eq!(k.list("page", None, 5).unwrap().len(), 1);
 }
 
 #[test]
@@ -290,10 +368,14 @@ fn ac1_list_shows_the_picked_path_then_the_canonical_one() {
         k.list("page", None, 5).unwrap()[0].workspace.as_deref(),
         Some(picked)
     );
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let stream = begin(&mut k, &id);
     let initialized = json!({"type": "initialized", "workspace": FOLDER});
-    k.provider_lines(&stream, vec![(1, initialized.to_string().into_bytes())])
-        .unwrap();
+    feed(
+        &mut k,
+        &stream,
+        vec![(1, initialized.to_string().into_bytes())],
+    )
+    .unwrap();
     assert_eq!(
         k.list("page", None, 5).unwrap()[0].workspace.as_deref(),
         Some(FOLDER)
@@ -316,7 +398,7 @@ fn picked_folder_rejects_control_characters_and_oversize_paths() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", &path)
         .unwrap_err();
     assert!(matches!(err, agent_kernel::KernelError::TooLarge(4096)));
-    assert!(launch_workspaces(&k).is_empty());
+    assert!(k.list("page", None, 5).unwrap().is_empty());
     assert!(k
         .start_in_folder(
             "page",
@@ -336,25 +418,22 @@ fn relaunched_stream_shows_a_new_consent_wait() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let stream = begin(&mut k, &id);
     let initialized = json!({"type": "initialized", "workspace": FOLDER});
-    k.provider_lines(&stream, vec![(1, initialized.to_string().into_bytes())])
-        .unwrap();
+    feed(
+        &mut k,
+        &stream,
+        vec![(1, initialized.to_string().into_bytes())],
+    )
+    .unwrap();
     // The human withdraws the grant: host 19.7 ends the dependent stream with `gone`.
-    k.provider_ended_with(&stream, Some("gone".into())).unwrap();
+    ended(&mut k, &stream, Some("gone".into())).unwrap();
     k.say("page", &id, "k2", "again").unwrap();
-    let rec = Record::load(&mut k.state, &id).unwrap();
-    let next = rec
-        .streams
-        .iter()
-        .find(|s| **s != stream)
-        .expect("a new provider stream")
-        .clone();
-    k.attach("page", &id, 0).unwrap();
+    let next = begin(&mut k, &id);
+    assert_eq!(next, stream, "direct drives keep the session identity");
+    assert!(k.attach_snapshot("page", &id, 0).is_ok());
     let pending = json!({"type": "consent-pending", "what": WHAT});
-    let call = k
-        .provider_lines(&next, vec![(1, pending.to_string().into_bytes())])
-        .unwrap();
+    let call = feed(&mut k, &next, vec![(1, pending.to_string().into_bytes())]).unwrap();
     assert!(call
         .pushes
         .iter()
@@ -369,17 +448,17 @@ fn interrupt_uses_the_current_launch_state() {
             .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
             .unwrap()
             .value;
-        let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+        let stream = begin(&mut k, &id);
         if initialized {
             let item = json!({"type": "initialized", "workspace": FOLDER});
-            k.provider_lines(&stream, vec![(1, item.to_string().into_bytes())])
-                .unwrap();
+            feed(&mut k, &stream, vec![(1, item.to_string().into_bytes())]).unwrap();
         }
 
         k.host.calls.clear();
         k.interrupt("page", &id, None).unwrap();
         let record = Record::load(&mut k.state, &id).unwrap();
-        assert_eq!(record.streams.contains(&stream), initialized);
+        assert!(record.streams.iter().all(|s| s != &stream));
+        assert_eq!(record.workspace.as_deref(), initialized.then_some(FOLDER));
         assert!(matches!(
             record.turn,
             Turn::Idle {
@@ -387,15 +466,11 @@ fn interrupt_uses_the_current_launch_state() {
                 ..
             }
         ));
-        assert!(k.host.calls.iter().any(|call| match call {
-            HostCall::Request(agent_kernel::Request::Interrupt { stream: sent, .. }) => {
-                initialized && *sent == stream
-            }
-            HostCall::Request(agent_kernel::Request::Cancel { stream: sent, .. }) => {
-                !initialized && *sent == stream
-            }
-            _ => false,
-        }));
+        assert!(!k
+            .host
+            .calls
+            .iter()
+            .any(|call| matches!(call, HostCall::Request(_))));
     }
 }
 
@@ -406,87 +481,113 @@ fn interrupt_with_replacement_relaunches_while_waiting_for_consent() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let original = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let original = begin(&mut k, &id);
     let pending = json!({"type": "consent-pending", "what": WHAT});
-    k.provider_lines(&original, vec![(1, pending.to_string().into_bytes())])
-        .unwrap();
+    feed(
+        &mut k,
+        &original,
+        vec![(1, pending.to_string().into_bytes())],
+    )
+    .unwrap();
 
     k.host.calls.clear();
     k.interrupt("page", &id, Some("instead")).unwrap();
     let rec = Record::load(&mut k.state, &id).unwrap();
-    assert_eq!(rec.streams.len(), 1);
-    assert_ne!(rec.streams[0], original);
-    assert!(rec.turn.is_active());
-    assert!(k.host.calls.iter().any(|call| matches!(call,
-        HostCall::StartProvider { input, .. } if input == "instead"
-    )));
-    assert!(k.host.calls.iter().any(|call| matches!(call,
-        HostCall::Request(agent_kernel::Request::Cancel { stream, .. }) if *stream == original
-    )));
-    assert!(!k.host.calls.iter().any(|call| matches!(
-        call,
-        HostCall::Request(
-            agent_kernel::Request::Interrupt { .. } | agent_kernel::Request::Turn { .. }
-        )
-    )));
-    assert_eq!(agent_kernel::active::Slots::load(&mut k.state).provider, 1);
-
-    k.provider_ended(&original).unwrap();
-    assert_eq!(Record::load(&mut k.state, &id).unwrap(), rec);
+    assert!(rec.streams.is_empty());
+    assert!(matches!(
+        rec.turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    assert_eq!(k.queued("page", &id).unwrap()[0].input, "instead");
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|call| matches!(call, HostCall::Request(_))));
+    assert_eq!(agent_kernel::active::Slots::load(&mut k.state).provider, 0);
+    let later = k.drive_begin("page", &id).unwrap();
+    assert_eq!(later.input, "instead");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(later.launch.as_deref().unwrap()).unwrap()
+            ["workspace"],
+        FOLDER
+    );
+    let before = Record::load(&mut k.state, &id).unwrap();
+    assert!(matches!(
+        k.drive_claude_event(
+            "page",
+            &original,
+            later.turn - 1,
+            ProviderEvent::Consent(Some(WHAT.into()))
+        ),
+        Err(KernelError::Busy(_))
+    ));
+    assert_eq!(Record::load(&mut k.state, &id).unwrap(), before);
 }
 
 #[test]
-fn ac1_native_initialization_advances_the_cursor_and_stop_interrupts() {
+fn ac1_direct_initialization_clears_consent_and_stop_interrupts() {
     let mut k = Kernel::new(MemState::default(), FakeHost::default());
     let id = k
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    let key = format!("stream/{stream}");
-    k.provider_item(
+    let stream = begin(&mut k, &id);
+    item(
+        &mut k,
         &stream,
         agent_kernel::ProviderEvent::Consent(Some(WHAT.into())),
     )
     .unwrap();
-    let init = k
-        .provider_item(
-            &stream,
-            agent_kernel::ProviderEvent::Workspace(FOLDER.into()),
-        )
-        .unwrap();
+    item(
+        &mut k,
+        &stream,
+        agent_kernel::ProviderEvent::Workspace(FOLDER.into()),
+    )
+    .unwrap();
+    let init = item(&mut k, &stream, ProviderEvent::Consent(None)).unwrap();
     // Initialization clears the consent wait the page shows.
     assert!(init.pushes.iter().any(|p| p.value["type"] == "turn"
         && p.value["state"].get("activity").is_none_or(|a| a.is_null())));
 
-    let late = k
-        .provider_item(
-            &stream,
-            agent_kernel::ProviderEvent::Consent(Some(WHAT.into())),
-        )
-        .unwrap();
+    let late = item(
+        &mut k,
+        &stream,
+        agent_kernel::ProviderEvent::Consent(Some(WHAT.into())),
+    )
+    .unwrap();
     assert!(late.pushes.is_empty());
 
-    let stored: serde_json::Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
-    assert_eq!(stored["last"], 3);
-    assert_eq!(stored["launching"], false);
-    assert!(stored.get("consent").is_none());
+    assert!(k.state.get(&format!("stream/{stream}")).is_none());
+    assert_eq!(
+        Record::load(&mut k.state, &id)
+            .unwrap()
+            .workspace
+            .as_deref(),
+        Some(FOLDER)
+    );
     k.interrupt("page", &id, None).unwrap();
-    assert!(Record::load(&mut k.state, &id)
-        .unwrap()
-        .streams
-        .contains(&stream));
+    assert!(matches!(
+        Record::load(&mut k.state, &id).unwrap().turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
 }
 
 #[test]
-fn ac2_stale_consent_does_not_cancel_an_initialized_or_legacy_stream() {
+fn ac2_orphan_legacy_consent_key_cannot_steer_a_direct_drive() {
     for (marker, last) in [(None, 0), (None, 1), (Some(false), 0), (Some(false), 1)] {
         let mut k = Kernel::new(MemState::default(), FakeHost::default());
         let id = k
             .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
             .unwrap()
             .value;
-        let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+        let stream = begin(&mut k, &id);
         let mut stored = json!({"session": id, "kind": "provider", "last": last, "consent": WHAT});
         if let Some(marker) = marker {
             stored["launching"] = json!(marker);
@@ -501,25 +602,34 @@ fn ac2_stale_consent_does_not_cancel_an_initialized_or_legacy_stream() {
 
         k.interrupt("page", &id, None).unwrap();
 
-        assert!(k.host.calls.iter().any(|call| matches!(call,
-            HostCall::Request(agent_kernel::Request::Interrupt { stream: sent, .. }) if sent == &stream
-        )));
-        assert!(Record::load(&mut k.state, &id)
-            .unwrap()
-            .streams
-            .contains(&stream));
+        assert!(!k
+            .host
+            .calls
+            .iter()
+            .any(|call| matches!(call, HostCall::Request(_))));
+        assert!(matches!(
+            Record::load(&mut k.state, &id).unwrap().turn,
+            Turn::Idle {
+                stop: Stop::Interrupted,
+                ..
+            }
+        ));
+        assert!(
+            k.state.get(&format!("stream/{stream}")).is_some(),
+            "orphan key is not trusted"
+        );
     }
 }
 
 #[test]
-fn legacy_keys_without_consent_cancel_only_when_pristine() {
+fn orphan_legacy_keys_without_consent_cannot_steer_a_direct_drive() {
     for last in [0, 1] {
         let mut k = Kernel::new(MemState::default(), FakeHost::default());
         let id = k
             .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
             .unwrap()
             .value;
-        let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+        let stream = begin(&mut k, &id);
         let stored = json!({"session": id, "kind": "provider", "last": last});
         k.state
             .put(
@@ -531,19 +641,22 @@ fn legacy_keys_without_consent_cancel_only_when_pristine() {
 
         k.interrupt("page", &id, None).unwrap();
 
-        let pristine = last == 0;
-        assert!(k.host.calls.iter().any(|call| match call {
-            HostCall::Request(agent_kernel::Request::Cancel { stream: sent, .. }) =>
-                pristine && *sent == stream,
-            HostCall::Request(agent_kernel::Request::Interrupt { stream: sent, .. }) =>
-                !pristine && *sent == stream,
-            _ => false,
-        }));
-        let kept = Record::load(&mut k.state, &id)
-            .unwrap()
-            .streams
-            .contains(&stream);
-        assert_eq!(kept, !pristine);
+        assert!(!k
+            .host
+            .calls
+            .iter()
+            .any(|call| matches!(call, HostCall::Request(_))));
+        assert!(matches!(
+            Record::load(&mut k.state, &id).unwrap().turn,
+            Turn::Idle {
+                stop: Stop::Interrupted,
+                ..
+            }
+        ));
+        assert!(
+            k.state.get(&format!("stream/{stream}")).is_some(),
+            "orphan key is not trusted"
+        );
     }
 }
 
@@ -574,29 +687,24 @@ fn late_consent_line_after_initialized_is_ignored() {
         .start_in_folder("page", "first", "scratch", "{}", "hello", FOLDER)
         .unwrap()
         .value;
-    let stream = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    let key = format!("stream/{stream}");
+    let stream = begin(&mut k, &id);
     let pending = json!({"type": "consent-pending", "what": WHAT}).to_string();
     let initialized = json!({"type": "initialized", "workspace": FOLDER}).to_string();
-    k.provider_lines(&stream, vec![(1, pending.clone().into_bytes())])
-        .unwrap();
-    k.provider_lines(&stream, vec![(2, initialized.into_bytes())])
-        .unwrap();
-    let late = k
-        .provider_lines(&stream, vec![(3, pending.into_bytes())])
-        .unwrap();
+    feed(&mut k, &stream, vec![(1, pending.clone().into_bytes())]).unwrap();
+    feed(&mut k, &stream, vec![(2, initialized.into_bytes())]).unwrap();
+    let late = feed(&mut k, &stream, vec![(3, pending.into_bytes())]).unwrap();
     assert!(
         late.pushes.is_empty(),
         "late line published {:?}",
         late.pushes
     );
-    let stored: serde_json::Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
-    assert_eq!(stored["last"], 3);
-    assert_eq!(stored["launching"], false);
-    assert!(stored.get("consent").is_none());
+    assert!(k.state.get(&format!("stream/{stream}")).is_none());
     k.interrupt("page", &id, None).unwrap();
-    assert!(Record::load(&mut k.state, &id)
-        .unwrap()
-        .streams
-        .contains(&stream));
+    assert!(matches!(
+        Record::load(&mut k.state, &id).unwrap().turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
 }
