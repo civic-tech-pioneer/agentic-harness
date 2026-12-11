@@ -72,30 +72,6 @@ fn lp(k: &mut K, id: &str) -> Value {
     serde_json::from_slice(&k.state.get(&format!("loop/{id}")).unwrap()).unwrap()
 }
 
-fn stream_of(k: &mut K, id: &str) -> String {
-    lp(k, id)["stream"].as_str().unwrap().to_string()
-}
-
-fn bodies(k: &K) -> Vec<Value> {
-    k.host
-        .calls
-        .iter()
-        .filter_map(|c| match c {
-            HostCall::HttpsStart { request } => {
-                let r: Value = serde_json::from_str(request).unwrap();
-                Some(serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn sse_head() -> Vec<u8> {
-    json!({"status": 200, "headers": {"content-type": "text/event-stream"}})
-        .to_string()
-        .into_bytes()
-}
-
 fn done(output: &[Value], usage: Option<(u64, u64)>) -> Vec<u8> {
     let mut r = json!({"id":"r","output":output});
     if let Some((i, o)) = usage {
@@ -111,61 +87,31 @@ fn task(id: &str, profile: &str, input: &str) -> Value {
         "arguments": json!({"profile": profile, "input": input}).to_string()})
 }
 
-fn last_seq(k: &mut K, s: &str) -> u64 {
-    k.state
-        .get(&format!("stream/{s}"))
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["last"].as_u64())
-        .unwrap_or(0)
-}
-
-/// Delivers the head and a completed response on the session's current request, without ending
-/// the stream.
-fn deliver(k: &mut K, id: &str, output: &[Value], usage: Option<(u64, u64)>) -> String {
-    let s = stream_of(k, id);
-    let n = last_seq(k, &s);
-    k.provider_lines(&s, vec![(n + 1, sse_head()), (n + 2, done(output, usage))])
+fn reply(k: &mut K, id: &str, output: &[Value]) -> Option<Value> {
+    let turn = rec(k, id).drive_turn;
+    k.drive_openai_head("alice", id, turn, 200, "text/event-stream")
         .unwrap();
-    s
-}
-
-fn reply(k: &mut K, id: &str, output: &[Value]) {
-    let s = deliver(k, id, output, Some((10, 5)));
-    k.provider_ended_with(&s, None).unwrap();
+    let result = k
+        .drive_openai_event("alice", id, turn, &done(output, Some((10, 5))))
+        .unwrap();
+    match result.value {
+        Some(agent_kernel::openai::OpenAiNext::Request(request)) => {
+            let envelope: Value = serde_json::from_str(&request).unwrap();
+            Some(serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap())
+        }
+        _ => None,
+    }
 }
 
 fn start_root(k: &mut K) -> String {
     crate::fixture_access::put(&mut k.state, "access/alice", br#"["root"]"#.to_vec()).unwrap();
-    k.start("alice", "k", "root", "{}", IN).unwrap().value
+    let id = k.start("alice", "k", "root", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
+    id
 }
 
 fn children(k: &mut K, root: &str) -> Vec<String> {
     rec(k, root).children
-}
-
-fn output_of(req: &Value, call: &str) -> Value {
-    let o = outputs(req)
-        .into_iter()
-        .find(|(c, _)| c == call)
-        .unwrap_or_else(|| panic!("no output for {call}: {:?}", outputs(req)))
-        .1;
-    serde_json::from_str(&o).unwrap_or(Value::String(o))
-}
-
-/// `(call id, output)` of the function outputs a request carries.
-fn outputs(req: &Value) -> Vec<(String, String)> {
-    req["input"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["type"] == "function_call_output")
-        .map(|i| {
-            (
-                i["call_id"].as_str().unwrap().to_string(),
-                i["output"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
 }
 
 /// A root that asks two children for work: the root's id and the two child ids.
@@ -179,6 +125,12 @@ fn root_with_two(k: &mut K) -> (String, String, String) {
             task("c2", "validator", "do B"),
         ],
     );
+    let turn = rec(k, &root).drive_turn;
+    assert!(k
+        .tool_calls_ready("alice", &root, turn)
+        .unwrap()
+        .value
+        .is_empty());
     let kids = children(k, &root);
     assert_eq!(kids.len(), 2, "{kids:?}");
     (root, kids[0].clone(), kids[1].clone())
@@ -277,53 +229,65 @@ fn ac3_a_replacement_on_a_child_of_an_edited_root_says_changed() {
     );
 }
 
-/// AC4. Hand mutant: in `task.rs` step 1, build the reason from `Self::revoked()` (or the fixed
-/// fallback text) instead of `work_access_error`.
+/// AC4. A direct drive checks the edited root before dispatching its pending task. The refusal
+/// stays typed with the pinned reason and no child or model request escapes.
 #[test]
 fn ac4_task_step_one_on_an_edited_root_is_refused_changed_and_starts_no_child() {
     let mut k = kernel("");
     let root = start_root(&mut k);
     edit_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "x")]);
-    let b = bodies(&k).last().unwrap().clone();
-    let out = output_of(&b, "c1");
-    assert_eq!(out["err"]["code"], "refused", "{out}");
-    assert_eq!(out["err"]["refusals"][0]["field"], "profile");
-    assert_eq!(out["err"]["refusals"][0]["reason"], CHANGED);
+    assert!(reply(&mut k, &root, &[task("c1", "foreman", "x")]).is_none());
+    let turn = rec(&mut k, &root).drive_turn;
+    let refusal = refusal_of(k.tool_calls_ready("alice", &root, turn));
+    assert_eq!(refusal, profile_refusal(CHANGED));
     assert!(children(&mut k, &root).is_empty());
+    assert!(k
+        .host
+        .calls
+        .iter()
+        .all(|c| !matches!(c, HostCall::HttpsStart { .. })));
 }
 
 /// AC5. A retry of a loop saved before stage F (no `limits-compiled`, no caps) whose profile was
-/// edited sends nothing and ends the turn refused. Hand mutant: delete the `limits_compiled`
-/// guard at the top of `go` (openai/run.rs); the retry then sends a request.
+/// edited emits no request intent and ends the turn refused. Hand mutant: delete the
+/// `limits_compiled` guard at the top of `go` (openai/run.rs); the retry then emits a request.
 #[test]
 fn ac5_a_timer_retry_of_a_legacy_loop_on_an_edited_profile_sends_nothing() {
     let mut k = kernel(r#","max-tokens":100"#);
     let id = start_root(&mut k);
-    let s = stream_of(&mut k, &id);
-    k.provider_lines(
-        &s,
-        vec![(
-            1,
-            json!({"status": 503, "headers": {"content-type": "application/json"}})
-                .to_string()
-                .into_bytes(),
-        )],
-    )
-    .unwrap();
-    k.provider_ended_with(&s, None).unwrap();
+    let turn = rec(&mut k, &id).drive_turn;
+    k.drive_openai_head("alice", &id, turn, 503, "application/json")
+        .unwrap();
+    k.drive_openai_end("alice", &id, turn, None).unwrap();
     assert_eq!(lp(&mut k, &id)["state"], "retrying");
     let key = format!("loop/{id}");
     let mut v = lp(&mut k, &id);
     v.as_object_mut().unwrap().remove("limits-compiled");
     v["policy"].as_object_mut().unwrap().remove("max-tokens");
     k.state.put(&key, serde_json::to_vec(&v).unwrap()).unwrap();
+    // A pre-drive saved loop has no live owner claim. The retry timer owns this step.
+    let mut old = rec(&mut k, &id);
+    old.drive_active = false;
+    old.save(&mut k.state).unwrap();
     edit_root(&mut k);
-    let sent = bodies(&k).len();
+    let sent = k
+        .host
+        .calls
+        .iter()
+        .filter(|c| matches!(c, HostCall::HttpsStart { .. }))
+        .count();
     k.host.now += 1_000_000;
     k.host.firing_origin = Some("alice".into());
     k.timer(&format!("s/{id}"));
-    assert_eq!(bodies(&k).len(), sent, "the retry sends nothing");
+    assert_eq!(
+        k.host
+            .calls
+            .iter()
+            .filter(|c| matches!(c, HostCall::HttpsStart { .. }))
+            .count(),
+        sent,
+        "the retry sends nothing"
+    );
     match rec(&mut k, &id).turn {
         Turn::Idle { stop, .. } => assert_eq!(
             stop,
