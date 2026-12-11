@@ -724,7 +724,18 @@ impl<S: State, H: Host> Kernel<S, H> {
             return self.end_turn(rec, ls, cx, stop);
         }
         if ls.turn_steps >= ls.policy.max_turns.unwrap_or(1000) {
+            for call in &calls {
+                self.put_aborted(rec, ls, cx, call)?;
+            }
+            if !rec.turn.is_active() {
+                return self.openai_stop(rec, ls, cx);
+            }
             ls.summary = true;
+            ls.phase = Phase::Ready {
+                wait: None,
+                attempt: 0,
+            };
+            return Ok(());
         }
         self.openai_calls(rec, ls, calls, cx)
     }
@@ -1355,7 +1366,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // A turn that ends, however it ends, discards an input it held (S180 r2 F2.2).
         ls.held.clear();
         rec.deadlines
-            .retain(|d| d.what != RETRY && d.what != RESUME);
+            .retain(|d| d.what != RETRY && d.what != RESUME && d.what != "turn-deadline");
         let idle = Turn::Idle {
             stop,
             seconds: None,
@@ -2179,7 +2190,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // An input that waited for reissued outputs goes with the stopped turn (S180 r1 F1.2).
         ls.held.clear();
         rec.deadlines
-            .retain(|d| d.what != RETRY && d.what != RESUME);
+            .retain(|d| d.what != RETRY && d.what != RESUME && d.what != "turn-deadline");
         // A turn a quota stop ended already (9.3) resolves a child's root call as any end does.
         if matches!(rec.turn, Turn::Idle { .. }) {
             self.end_task(rec, cx, None)?;

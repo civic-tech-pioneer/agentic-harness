@@ -1793,6 +1793,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
             return Ok(());
         }
+        if rec.turn.is_active() && matches!(stored, Turn::Idle { .. }) {
+            rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
+        }
         // Past its quota only a change that ends an active turn is written: one `turn` entry per
         // turn (9.3 Quota). The record and the push follow either way.
         if !past.is_past() || (rec.turn.is_active() && !stored.is_active()) {

@@ -173,6 +173,38 @@ fn start(k: &mut K) -> String {
     k.start("alice", "k", "o", "{}", IN).unwrap().value
 }
 
+fn driven_start(k: &mut K) -> (String, u64) {
+    let id = start(k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let described = k
+        .toolset_described(
+            "alice",
+            &id,
+            turn,
+            vec![tool("notes_a"), tool("notes_b"), tool("notes_c")],
+        )
+        .unwrap();
+    assert!(matches!(
+        described.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    (id, turn)
+}
+
+fn driven_reply(
+    k: &mut K,
+    id: &str,
+    turn: u64,
+    output: &[Value],
+    usage: Option<(u64, u64)>,
+) -> Option<agent_kernel::openai::OpenAiNext> {
+    k.drive_openai_head("alice", id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", id, turn, &done(output, usage))
+        .unwrap()
+        .value
+}
+
 fn stop_of(k: &mut K, id: &str) -> Stop {
     match rec(k, id).turn {
         Turn::Idle { stop, .. } => stop,
@@ -206,25 +238,46 @@ fn outputs(req: &Value) -> Vec<(String, String)> {
 #[test]
 fn ac1_max_turns_aborts_the_calls_and_sends_one_tool_free_summary() {
     let mut k = kernel(r#","max-turns":2"#);
-    let id = start(&mut k);
-    reply(&mut k, &id, &[call("c1", "notes_a")]);
-    ok(&mut k, &id, "c1");
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((10, 5)));
+    let ready = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(ready.value.len(), 1);
+    assert_eq!(ready.value[0].call_id, "c1");
+    let second = k
+        .tool_call_end("alice", &id, turn, "c1", Ok(r#"{"ok":1}"#.into()))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(second)) = second.value else {
+        panic!("expected second request")
+    };
     // Step 2 reaches the cap and calls a tool.
-    assert_eq!(starts(&k).len(), 2);
-    assert!(starts(&k)[1].get("tools").is_some());
-    reply(&mut k, &id, &[call("c2", "notes_a")]);
-    assert_eq!(ran(&k), ["c1"], "no job starts for the capped step");
-    assert!(jobs(&mut k, &id).is_empty());
-    let reqs = starts(&k);
-    assert_eq!(reqs.len(), 3, "one more request");
-    assert!(reqs[2].get("tools").is_none(), "tool-free: {}", reqs[2]); // AGT-F-36 at most one tool-free summing-up step
-    assert!(outputs(&reqs[2]).contains(&("c2".into(), "aborted".into())));
+    let second: Value = serde_json::from_str(&second).unwrap();
+    assert!(
+        serde_json::from_str::<Value>(second["body"].as_str().unwrap())
+            .unwrap()
+            .get("tools")
+            .is_some()
+    );
+    let summary = driven_reply(&mut k, &id, turn, &[call("c2", "notes_a")], Some((10, 5)));
+    assert!(
+        k.tool_calls_ready("alice", &id, turn)
+            .unwrap()
+            .value
+            .is_empty(),
+        "no job starts for the capped step"
+    );
+    let Some(agent_kernel::openai::OpenAiNext::Request(summary)) = summary else {
+        panic!("expected one summary request")
+    };
+    let summary: Value = serde_json::from_str(&summary).unwrap();
+    let body: Value = serde_json::from_str(summary["body"].as_str().unwrap()).unwrap();
+    assert!(body.get("tools").is_none(), "tool-free: {body}");
+    assert!(outputs(&body).contains(&("c2".into(), "aborted".into())));
     assert_eq!(lp(&mut k, &id)["summary"], true);
     assert!(rec(&mut k, &id).turn.is_active());
     // Its text completes the turn at the limit.
-    reply(&mut k, &id, &[text("summary")]);
+    driven_reply(&mut k, &id, turn, &[text("summary")], Some((10, 5)));
     assert_eq!(stop_of(&mut k, &id), stopped("model-steps")); // AGT-F-36 the stop names the limit
-    assert_eq!(starts(&k).len(), 3);
+    assert!(starts(&k).is_empty());
     assert!(lp(&mut k, &id).get("summary").is_none());
 }
 
@@ -263,10 +316,13 @@ fn ac1_a_summary_that_calls_a_tool_runs_nothing() {
 #[test]
 fn ac2_a_final_text_at_the_step_cap_completes_with_no_extra_request() {
     let mut k = kernel(r#","max-turns":1"#);
-    let id = start(&mut k);
-    reply(&mut k, &id, &[text("done")]);
+    let (id, turn) = driven_start(&mut k);
+    assert_eq!(
+        driven_reply(&mut k, &id, turn, &[text("done")], Some((10, 5))),
+        Some(agent_kernel::openai::OpenAiNext::Done)
+    );
     assert_eq!(stop_of(&mut k, &id), Stop::Completed);
-    assert_eq!(starts(&k).len(), 1);
+    assert!(starts(&k).is_empty());
 }
 
 // ---- AC3: max-tool-errors
@@ -340,18 +396,22 @@ fn ac4_a_response_over_the_token_cap_starts_no_job() {
 #[test]
 fn ac4_a_final_text_over_the_token_cap_stops_instead_of_completing() {
     let mut k = kernel(r#","max-tokens":100"#);
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[text("big")], Some((60, 50)));
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[text("big")], Some((60, 50)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
 }
 
 #[test]
 fn ac4_the_token_cap_wins_over_the_step_cap() {
     let mut k = kernel(r#","max-tokens":100,"max-turns":1"#);
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[call("c1", "notes_a")], Some((60, 50)));
+    let (id, turn) = driven_start(&mut k);
+    let next = driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((60, 50)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
-    assert_eq!(starts(&k).len(), 1, "no summary step");
+    assert_eq!(
+        next,
+        Some(agent_kernel::openai::OpenAiNext::Done),
+        "no summary step"
+    );
 }
 
 #[test]
@@ -368,8 +428,8 @@ fn ac4_tokens_add_up_over_the_steps_of_the_turn() {
 #[test]
 fn ac5_a_token_cap_and_a_response_without_usage_fails_the_turn() {
     let mut k = kernel(r#","max-tokens":100"#);
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[call("c1", "notes_a")], None);
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], None);
     assert!(ran(&k).is_empty());
     assert_eq!(
         stop_of(&mut k, &id),

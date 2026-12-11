@@ -871,12 +871,18 @@ fn ac5_a_usage_limit_pauses_until_the_reset_and_resumes_by_itself() {
     assert_eq!(turn(&mut k, &id), Turn::Paused { until: Some(until) }); // AGT-F-24 a usage limit pauses until the reset; AGT-F-10 paused until a time
     assert_eq!(
         rec(&mut k, &id).deadlines,
-        [Deadline {
-            what: "resume".into(),
-            at: until
-        }]
+        [
+            Deadline {
+                what: "turn-deadline".into(),
+                at: 1_000_000 + 1_800_000
+            },
+            Deadline {
+                what: "resume".into(),
+                at: until
+            }
+        ]
     );
-    assert_eq!(timer_after(&k, &format!("s/{id}")), [60_000]);
+    assert_eq!(timer_after(&k, &format!("s/{id}")), [1_800_000, 60_000]);
     assert_eq!(slots(&mut k).request, 0, "the stream's slot is free");
     assert_eq!(slots(&mut k).timers, 1);
     // `say` on the timed pause queues.
@@ -895,8 +901,14 @@ fn ac5_a_usage_limit_pauses_until_the_reset_and_resumes_by_itself() {
     );
     assert!(starts(&k).is_empty());
     assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
-    assert!(rec(&mut k, &id).deadlines.is_empty());
-    assert_eq!(slots(&mut k).timers, 0);
+    assert_eq!(
+        rec(&mut k, &id).deadlines,
+        [Deadline {
+            what: "turn-deadline".into(),
+            at: 1_000_000 + 1_800_000
+        }]
+    );
+    assert_eq!(slots(&mut k).timers, 1);
     drive_feed(
         &mut k,
         &id,
@@ -967,10 +979,16 @@ fn ac6_retries_back_off_then_pause_with_the_error_kept() {
         assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
         assert_eq!(
             rec(&mut k, &id).deadlines,
-            [Deadline {
-                what: "retry".into(),
-                at: at + ms
-            }]
+            [
+                Deadline {
+                    what: "turn-deadline".into(),
+                    at: 1_000_000 + 1_800_000
+                },
+                Deadline {
+                    what: "retry".into(),
+                    at: at + ms
+                }
+            ]
         );
         assert_eq!(*timer_after(&k, &timer).last().unwrap(), ms); // AGT-F-24 retry later with backoff, by timer
         k.host.now = at + ms;
@@ -994,8 +1012,14 @@ fn ac6_retries_back_off_then_pause_with_the_error_kept() {
     let l = lp(&mut k, &id);
     assert_eq!(l["state"], "paused");
     assert_eq!(l["last-error"], "status 503");
-    assert!(rec(&mut k, &id).deadlines.is_empty());
-    assert_eq!(slots(&mut k).timers, 0);
+    assert_eq!(
+        rec(&mut k, &id).deadlines,
+        [Deadline {
+            what: "turn-deadline".into(),
+            at: 1_000_000 + 1_800_000
+        }]
+    );
+    assert_eq!(slots(&mut k).timers, 1);
     k.say("alice", &id, "k2", r#"[{"type":"text","text":"again"}]"#)
         .unwrap();
     assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
