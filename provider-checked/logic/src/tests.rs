@@ -88,8 +88,23 @@ fn ac1_events_unauthorized_item_is_an_in_band_not_owner_error() {
     let item: Value = serde_json::from_slice(&events_error("not-owner")).unwrap();
     assert_eq!(
         item,
-        json!({"type":"error", "code":"not-owner", "message":"not-owner"})
+        json!({"type":"error", "code":"not-owner", "message":"caller is not the kernel"})
     );
+}
+
+#[test]
+fn f1_7_unknown_events_session_has_an_in_band_error() {
+    let item: Value = serde_json::from_slice(&events_error("unknown-session")).unwrap();
+    assert_eq!(
+        item,
+        json!({"type":"error", "code":"unknown-session", "message":""})
+    );
+}
+
+#[test]
+fn f1_7_failed_host_events_has_an_in_band_gone_error() {
+    let item: Value = serde_json::from_slice(&events_error("gone")).unwrap();
+    assert_eq!(item, json!({"type":"error", "code":"gone", "message":""}));
 }
 
 // --- AC2 and case 37 ------------------------------------------------------------------------
@@ -1025,15 +1040,25 @@ fn the_end_of_the_own_stream_cancels_claude_and_its_judge_calls() {
     // The 0.2 direct reader drop makes the writer return its unsent item.
     // The same production drop branch interrupts Claude and invalidates
     // pending judged work; no later action can reach the resource.
-    let f = super::async_tests::Fake::with_answers(&[]);
+    let f = super::async_tests::Fake::with_answers(&[&super::async_tests::body(0.0, 0.0)]);
     let run = super::async_tests::running(Some("held"), f.clone());
-    stop_pending(&run);
     test_block_on(reader_dropped(run.borrow().host.clone()));
     assert_eq!(f.actions("interrupt"), ["interrupt"]);
     run.borrow_mut().inputs.ready();
     super::async_tests::drive(run);
     assert!(f.actions("judge").is_empty());
     assert!(f.actions("say").is_empty());
+}
+
+#[test]
+fn f1_9_reader_drop_cancels_a_ready_held_input() {
+    let fake = super::async_tests::Fake::with_answers(&[&super::async_tests::body(0.0, 0.0)]);
+    let run = super::async_tests::running(Some("held"), fake.clone());
+    run.borrow_mut().inputs.ready();
+    test_block_on(reader_dropped(run.borrow().host.clone()));
+    super::async_tests::drive(run);
+    assert!(fake.actions("say").is_empty());
+    assert!(fake.actions("judge").is_empty());
 }
 
 #[test]

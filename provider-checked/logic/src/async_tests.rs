@@ -661,14 +661,14 @@ pub(super) fn ac3_consent_refusal_denies() {
 pub(super) fn ac3_host_end_names_consent_withdrawal() {
     assert_eq!(
         end_cause(&End::ConsentRefused("workspace".into())),
-        "consent-refused:workspace"
+        "consent-refused"
     );
 }
 #[test]
 pub(super) fn ac3_host_end_names_session_failure() {
     assert_eq!(
         end_cause(&End::Failed("judge key withdrawn".into())),
-        "failed:judge key withdrawn"
+        "failed"
     );
 }
 
@@ -895,8 +895,9 @@ pub(super) fn ac3_published_host_end_has_named_cause() {
     publish_end(&run, "consent-refused:workspace");
     assert_eq!(
         fake.events.borrow().last().unwrap()["cause"],
-        "consent-refused:workspace"
+        "consent-refused"
     );
+    assert_eq!(fake.events.borrow().last().unwrap()["message"], "workspace");
 }
 #[test]
 pub(super) fn ac2_settings_write_is_page_only() {
