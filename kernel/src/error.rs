@@ -56,6 +56,12 @@ pub enum KernelError {
     Busy(String),
 }
 
+impl From<StateError> for KernelError {
+    fn from(error: StateError) -> Self {
+        KernelError::State(error)
+    }
+}
+
 impl KernelError {
     pub fn code(&self) -> &'static str {
         match self {

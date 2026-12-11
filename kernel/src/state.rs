@@ -215,6 +215,32 @@ impl<S: State + TryState> Buffered<S> {
     }
 }
 
+impl<S: State + TryState> TryState for Buffered<S> {
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+        match self.last.get(key) {
+            Some(&index) => Ok(self.writes[index].1.clone()),
+            None => self.inner.try_get(key),
+        }
+    }
+
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+        if value.len() > MAX_VALUE {
+            return Err(StateError::TooLarge(MAX_VALUE));
+        }
+        self.write(key, Some(value));
+        Ok(())
+    }
+
+    fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+        self.write(key, None);
+        Ok(())
+    }
+
+    fn try_commit(&mut self) -> Result<(), StateError> {
+        self.flush()
+    }
+}
+
 impl<S: State> State for Buffered<S> {
     fn get(&mut self, key: &str) -> Option<Vec<u8>> {
         match self.last.get(key) {
@@ -245,6 +271,7 @@ mod fallible_tests {
         stored: BTreeMap<String, Vec<u8>>,
         staged: BTreeMap<String, Option<Vec<u8>>>,
         log: Vec<String>,
+        read_error: Option<StateError>,
         commit_error: Option<StateError>,
     }
     impl State for Transaction {
@@ -265,6 +292,9 @@ mod fallible_tests {
     }
     impl TryState for Transaction {
         fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+            if let Some(error) = self.read_error.take() {
+                return Err(error);
+            }
             Ok(self.get(key))
         }
         fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
@@ -307,6 +337,19 @@ mod fallible_tests {
         assert_eq!(error, StateError::Refused("storage".into()));
         assert!(!inner.stored.contains_key("intent"));
         assert_eq!(inner.log, ["put:intent", "commit"]);
+    }
+
+    #[test]
+    fn ac1_failed_read_is_not_an_absent_value() {
+        let inner = Transaction {
+            read_error: Some(StateError::Refused("storage".into())),
+            ..Default::default()
+        };
+        let mut buffered = Buffered::new(inner);
+        assert_eq!(
+            buffered.try_get("missing"),
+            Err(StateError::Refused("storage".into()))
+        );
     }
 
     #[test]

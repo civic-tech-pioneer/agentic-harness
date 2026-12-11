@@ -31,6 +31,21 @@ impl<S: State> State for CallState<S> {
     }
 }
 
+impl<S: State + TryState> TryState for CallState<S> {
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+        self.0.borrow_mut().try_get(key)
+    }
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+        self.0.borrow_mut().try_put(key, value)
+    }
+    fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+        self.0.borrow_mut().try_delete(key)
+    }
+    fn try_commit(&mut self) -> Result<(), StateError> {
+        self.0.borrow_mut().try_commit()
+    }
+}
+
 /// A timer call the call holds until it commits.
 enum Timer {
     After(String, u64),
@@ -231,6 +246,48 @@ mod fallible_tests {
 
     #[derive(Default)]
     struct RejectCommit(MemState);
+
+    #[derive(Default)]
+    struct RejectRead(MemState);
+    impl State for RejectRead {
+        fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+            self.0.get(key)
+        }
+        fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), TooLarge> {
+            self.0.put(key, value)
+        }
+        fn delete(&mut self, key: &str) {
+            self.0.delete(key)
+        }
+    }
+    impl TryState for RejectRead {
+        fn try_get(&mut self, _key: &str) -> Result<Option<Vec<u8>>, StateError> {
+            Err(StateError::Refused("read".into()))
+        }
+        fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+            self.put(key, value).map_err(|e| StateError::TooLarge(e.0))
+        }
+        fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+            self.delete(key);
+            Ok(())
+        }
+        fn try_commit(&mut self) -> Result<(), StateError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ac1_failed_read_stops_before_provider_effect() {
+        let (result, _, host) = run(RejectRead::default(), FakeHost::default(), |kernel| {
+            let _ = kernel.state.try_get("profile")?;
+            let _ = kernel.host.start_provider("{}", "hello");
+            Ok(())
+        });
+        assert!(
+            matches!(result, Err(KernelError::State(StateError::Refused(ref cause))) if cause == "read")
+        );
+        assert!(host.calls.is_empty());
+    }
     impl State for RejectCommit {
         fn get(&mut self, key: &str) -> Option<Vec<u8>> {
             self.0.get(key)
