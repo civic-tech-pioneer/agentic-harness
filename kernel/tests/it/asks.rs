@@ -472,7 +472,18 @@ fn ac1_interrupt_during_launch_closes_asks_even_with_a_replacement() {
         let r = rec(&mut k, &id);
         assert!(r.deadlines.iter().all(|d| !d.what.starts_with("ask ")));
         assert!(!r.drive_active);
-        assert_eq!(r.turn.is_active(), replacement.is_some());
+        if replacement.is_some() {
+            assert!(matches!(
+                r.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ));
+            assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
+        } else {
+            assert!(!r.turn.is_active());
+        }
         assert!(!k
             .host
             .calls
@@ -480,6 +491,11 @@ fn ac1_interrupt_during_launch_closes_asks_even_with_a_replacement() {
             .any(|call| matches!(call, HostCall::Request(Request::Answer { .. }))));
         k.provider_ended(&stream).unwrap();
         assert_two(&mut k, &id, "cancel");
+        if replacement.is_some() {
+            k.drive_begin("alice", &id).unwrap();
+            assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
+            assert_two(&mut k, &id, "cancel");
+        }
     }
 }
 
