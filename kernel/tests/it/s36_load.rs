@@ -3,6 +3,7 @@
 //! 10 and 10 000 entries. Each entry's call reads and writes at most 2 MiB, within 10% between the two.
 //! Slow (it streams 10 000 entries through the kernel): `cargo test -- --ignored s36_load`.
 
+use agent_kernel::adapters::claude::ClaudeAdapter;
 use agent_kernel::*;
 use serde_json::json;
 
@@ -106,5 +107,69 @@ fn case56_a_text_delta_reads_no_record() {
         k.state.counts().puts,
         1,
         "a delta wrote more than the stream's last"
+    );
+}
+
+fn direct_delta_after(n: u64) -> (u64, u64, Vec<String>) {
+    let mut k: K = Kernel::new(MemState::new(), FakeHost::default());
+    let id = k.start("page", "k", "scratch", "{}", IN).unwrap().value;
+    k.attach("page", &id, 0).unwrap();
+    let turn = k.drive_begin("page", &id).unwrap().turn;
+    let mut adapter = ClaudeAdapter::new();
+    for i in 1..=n {
+        for out in adapter.line(&entry(i), k.host.now) {
+            k.drive_claude_event("page", &id, turn, ProviderEvent::Out(out))
+                .unwrap();
+        }
+    }
+    k.state.reset_counts();
+    let updates = adapter.line(&delta(0), k.host.now);
+    assert_eq!(updates.len(), 1);
+    assert!(
+        updates[0].entry.is_none(),
+        "a delta creates no transcript entry"
+    );
+    k.drive_claude_event(
+        "page",
+        &id,
+        turn,
+        ProviderEvent::Out(updates.into_iter().next().unwrap()),
+    )
+    .unwrap();
+    let counts = k.state.counts();
+    (
+        counts.bytes_read,
+        counts.bytes_written,
+        k.state.get_keys().to_vec(),
+    )
+}
+
+/// Direct Claude updates use a live drive instead of a numbered host stream. A delta
+/// currently reads the session record and its byte cost grows somewhat with transcript
+/// length, but it writes no durable state. The P09 no-record-read guarantee above is for
+/// the legacy numbered stream path.
+#[test]
+fn direct_text_delta_has_bounded_reads_and_no_writes() {
+    let short = direct_delta_after(10);
+    let long = direct_delta_after(1_000);
+    println!(
+        "direct delta bytes read: {} at 10 entries, {} at 1,000 entries",
+        short.0, long.0
+    );
+    for (read, written, keys) in [&short, &long] {
+        assert!(
+            keys.iter().any(|key| key.starts_with("session/")),
+            "direct delta should expose its record read: {keys:?}"
+        );
+        assert!(
+            keys.iter().all(|key| !key.starts_with("entries/")),
+            "direct delta read transcript entries: {keys:?}"
+        );
+        assert_eq!(*written, 0, "direct delta wrote durable state");
+        assert!(*read < 64 * 1024, "direct delta read {read} bytes");
+    }
+    assert!(
+        long.0 <= short.0 * 2,
+        "direct delta reads more than doubled: {short:?} -> {long:?}"
     );
 }
