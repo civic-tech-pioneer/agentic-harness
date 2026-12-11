@@ -1,5 +1,8 @@
 use agent_kernel::active::Slots;
+use agent_kernel::adapters::claude::ClaudeAdapter;
+use agent_kernel::call;
 use agent_kernel::*;
+use serde_json::json;
 
 type K = Kernel<MemState, FakeHost>;
 
@@ -290,6 +293,159 @@ fn ac3_restart_reconciles_pending_without_new_effect() {
             stop: Stop::Interrupted,
             ..
         }
+    ));
+}
+
+#[test]
+fn review_f1_4_pending_key_reconciles_after_read_steps_old_session() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.host.generation = 2;
+    k.read("alice", &session, 0, None, 10).unwrap();
+    assert_eq!(Record::load(&mut k.state, &session).unwrap().boot, 2);
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Failed(cause))) if cause.starts_with("restart:")
+    ));
+    assert!(matches!(
+        k.drive_begin("alice", &session),
+        Err(KernelError::Busy(_))
+    ));
+}
+
+#[test]
+fn review_f1_4_pending_claim_reconciles_after_restart_timer() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.host.generation = 2;
+    k.timer("restart");
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Failed(cause))) if cause.starts_with("restart:")
+    ));
+}
+
+#[test]
+fn review_f1_5_quota_refused_begin_commits_no_role_key_or_session() {
+    let mut state = MemState::new();
+    state
+        .put("profile/p", br#"{"backend":"claude","tools":[]}"#.to_vec())
+        .unwrap();
+    crate::fixture_access::put(&mut state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    Slots {
+        boot: 1,
+        ..Slots::default()
+    }
+    .save(&mut state)
+    .unwrap();
+    let before: Vec<_> = state
+        .entries()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let (result, state, _) = call::run(
+        state,
+        FakeHost {
+            generation: 1,
+            now: 1000,
+            ..FakeHost::default()
+        },
+        |k| {
+            k.limits.account_bytes = 1;
+            k.limits.reserve_bytes = 0;
+            Ok(k.role_turn_begin("alice", "key", "p", "hello"))
+        },
+    );
+    assert!(matches!(result, Ok(Err(_))), "{result:?}");
+    let after: Vec<_> = state
+        .entries()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    assert_eq!(
+        after, before,
+        "a typed refusal cannot commit a pending role"
+    );
+}
+
+#[test]
+fn review_f1_5_quota_refused_finish_commits_no_partial_terminal_result() {
+    let mut state = MemState::new();
+    state
+        .put("profile/p", br#"{"backend":"claude","tools":[]}"#.to_vec())
+        .unwrap();
+    crate::fixture_access::put(&mut state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    Slots {
+        boot: 1,
+        ..Slots::default()
+    }
+    .save(&mut state)
+    .unwrap();
+    let host = FakeHost {
+        generation: 1,
+        now: 1000,
+        ..FakeHost::default()
+    };
+    let (begin, state, host) = call::run(state, host, |k| {
+        Ok(k.role_turn_begin("alice", "key", "p", "hello"))
+    });
+    let RoleBegin::Pending { session, turn, .. } = begin.unwrap().unwrap() else {
+        panic!("not pending")
+    };
+    let before: Vec<_> = state
+        .entries()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let (finish, state, _) = call::run(state, host, |k| {
+        k.limits.account_bytes = 1;
+        k.limits.reserve_bytes = 0;
+        Ok(k.role_turn_finish(
+            "alice",
+            "key",
+            &session,
+            turn,
+            Err(RoleFailure::Failed("cancelled: dropped".into())),
+        ))
+    });
+    assert!(matches!(finish, Ok(Err(_))), "{finish:?}");
+    let after: Vec<_> = state
+        .entries()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    assert_eq!(after, before, "failed finish cannot persist a partial Done");
+}
+
+#[test]
+fn review_f1_6_claude_error_result_cannot_return_partial_answer() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    let mut adapter = ClaudeAdapter::new();
+    for line in [
+        json!({"type":"assistant","session_id":"s","message":{"id":"m1","type":"message","role":"assistant","model":"fake","content":[{"type":"text","text":"partial work"}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}),
+        json!({"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"result":"","session_id":"s","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}),
+        json!({"type":"system","subtype":"session_state_changed","state":"idle"}),
+    ] {
+        for out in adapter.line(line.to_string().as_bytes(), 1000) {
+            k.drive_claude_event("alice", &session, turn, ProviderEvent::Out(out))
+                .unwrap();
+        }
+    }
+    let text = k.role_turn_final_text("alice", &session, turn);
+    assert!(matches!(
+        k.role_turn_finish("alice", "key", &session, turn, text),
+        Err(RoleFailure::Failed(_))
     ));
 }
 

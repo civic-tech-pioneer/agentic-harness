@@ -1714,6 +1714,60 @@ fn ac6_the_kernel_s_sixteen_job_slots_hold_for_a_third_owner() {
     assert_eq!(slots(&mut k).job, 16);
 }
 
+#[test]
+fn review_f1_2_an_open_ask_keeps_the_drive_waiting_until_answer() {
+    let (mut k, id, turn) = asking_driven();
+    assert!(k
+        .tool_calls_ready("alice", &id, turn)
+        .unwrap()
+        .value
+        .is_empty());
+    assert!(matches!(
+        k.drive_openai_end("alice", &id, turn, None).unwrap().value,
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(_))
+    ));
+    assert_eq!(lp(&mut k, &id)["state"], "waiting");
+    k.answer("alice", &id, "review-answer", "c1", r#"{"allow":true}"#)
+        .unwrap();
+    let ready = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(ready.value.len(), 2);
+    assert_eq!(slots(&mut k).job, 2);
+}
+
+#[test]
+fn review_f1_2_a_shared_job_slot_waits_and_resumes_after_release() {
+    let mut k = kernel();
+    let calls: Vec<Value> = (1..=8)
+        .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
+        .collect();
+    let (a, ta) = session_with_driven_calls(&mut k, "alice", "review-a", &calls);
+    let (b, tb) = session_with_driven_calls(&mut k, "bob", "review-b", &calls);
+    let (c, tc) = session_with_driven_calls(
+        &mut k,
+        "carol",
+        "review-c",
+        &[call_of("waiting", "notes_a", "{}")],
+    );
+    assert_eq!(k.tool_calls_ready("alice", &a, ta).unwrap().value.len(), 8);
+    assert_eq!(k.tool_calls_ready("bob", &b, tb).unwrap().value.len(), 8);
+    assert!(k
+        .tool_calls_ready("carol", &c, tc)
+        .unwrap()
+        .value
+        .is_empty());
+    assert!(matches!(
+        k.drive_openai_end("carol", &c, tc, None).unwrap().value,
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(_))
+    ));
+    assert_eq!(slots(&mut k).job, 16);
+    k.tool_call_end("alice", &a, ta, "c1", Ok("done".into()))
+        .unwrap();
+    let resumed = k.tool_calls_ready("carol", &c, tc).unwrap();
+    assert_eq!(resumed.value.len(), 1);
+    assert_eq!(resumed.value[0].call_id, "waiting");
+    assert_eq!(slots(&mut k).job, 16);
+}
+
 // ---- AC7: restart
 
 /// 9.5 "After a restart", case 22 (S180-1 AC1, AC2): the restart step aborts the open job of a

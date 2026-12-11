@@ -374,6 +374,22 @@ mod fallible_tests {
     }
 
     #[test]
+    fn review_p1_3_refused_put_cannot_leave_a_stale_buffer_index() {
+        let inner = Transaction {
+            reject_put_at: Some(2),
+            ..Default::default()
+        };
+        let mut buffered = Buffered::new(inner);
+        buffered.put("first", b"ok".to_vec()).unwrap();
+        buffered.put("second", b"refused".to_vec()).unwrap();
+        assert_eq!(
+            buffered.try_commit(),
+            Err(StateError::Refused("limit-state-size".into()))
+        );
+        assert_eq!(buffered.get("second"), None);
+    }
+
+    #[test]
     fn ac1_failed_read_is_not_an_absent_value() {
         let inner = Transaction {
             read_error: Some(StateError::Refused("storage".into())),
