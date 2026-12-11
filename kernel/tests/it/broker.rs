@@ -208,6 +208,7 @@ fn started(k: &mut K) -> String {
         .unwrap()
         .value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     id
 }
 
@@ -301,7 +302,7 @@ fn ac3_answer_for_session_adds_an_allow_and_sends_no_for() {
     let id = started(&mut k);
     k.provider(&id, bash("a1", "npm test")).unwrap();
     k.provider(&id, bash("a2", "npm test")).unwrap();
-    k.answer("alice", &id, "k1", "a1", SESSION).unwrap();
+    let first = k.answer_begin("alice", &id, "k1", "a1", SESSION).unwrap();
     let es = allow_entries(&mut k, &id);
     assert_eq!(es.len(), 1);
     let i = es[0]["i"].as_u64().unwrap().to_string();
@@ -317,15 +318,12 @@ fn ac3_answer_for_session_adds_an_allow_and_sends_no_for() {
             key: "npm test".into()
         }]
     );
-    assert_eq!(answers(&k), [json!({"allow": true})]);
+    assert_eq!(first.value.unwrap().decision, AnswerDecision::Allow(None));
     // the same reach again adds nothing and writes nothing
-    k.answer("alice", &id, "k2", "a2", SESSION).unwrap();
+    let second = k.answer_begin("alice", &id, "k2", "a2", SESSION).unwrap();
     assert_eq!(allow_entries(&mut k, &id).len(), 1);
     assert_eq!(rec(&mut k, &id).allows.len(), 1); // AGT-F-43 kept for the session only
-    assert_eq!(
-        answers(&k),
-        [json!({"allow": true}), json!({"allow": true})]
-    );
+    assert_eq!(second.value.unwrap().decision, AnswerDecision::Allow(None));
 }
 
 #[test]
