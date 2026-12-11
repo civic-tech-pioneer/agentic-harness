@@ -450,6 +450,32 @@ fn review_f1_6_claude_error_result_cannot_return_partial_answer() {
 }
 
 #[test]
+fn review_f1_7_provider_end_keeps_its_consent_cause_on_the_turn() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.drive_end(
+        "alice",
+        &session,
+        turn,
+        DriveOutcome::Failed("provider-ended: consent-refused".into()),
+    )
+    .unwrap();
+    let rec = Record::load(&mut k.state, &session).unwrap();
+    assert!(matches!(
+        rec.turn,
+        Turn::Idle {
+            stop: Stop::Failed { error, cause: Some(cause) },
+            ..
+        } if error == "provider-ended" && cause == "consent-refused"
+    ));
+}
+
+#[test]
 fn ac2_conflicting_key_and_changed_pin_refuse_before_allocation() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     k.start("alice", "key", "p", "{}", "hello").unwrap();

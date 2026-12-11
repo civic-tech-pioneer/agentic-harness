@@ -200,6 +200,46 @@ fn ac3_driven_usage_limit_waits_for_reset_without_a_new_host_start() {
 }
 
 #[test]
+fn review_f1_deadline_counts_working_time_across_usage_pause() {
+    let mut k = kernel();
+    k.limits.turn_deadline_ms = 10_000;
+    let id = k
+        .start("alice", "working-time", "o", "{}", IN)
+        .unwrap()
+        .value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.host.now += 3_000;
+    k.drive_openai_head("alice", &id, turn, 429, "application/json")
+        .unwrap();
+    k.drive_openai_event("alice", &id, turn, &usage_limit_body(60))
+        .unwrap();
+    let paused = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    assert_eq!(
+        paused.value,
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(1_063_000))
+    );
+    k.host.now = 1_063_000;
+    let resumed = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    assert!(matches!(
+        resumed.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    assert!(rec(&mut k, &id)
+        .deadlines
+        .iter()
+        .any(|d| d.what == "turn-deadline" && d.at == 1_070_000));
+    assert!(matches!(
+        k.drive_checkpoint("alice", &id, turn).unwrap(),
+        DrivePermit::Continue { .. }
+    ));
+    k.host.now = 1_070_000;
+    assert!(matches!(
+        k.drive_checkpoint("alice", &id, turn).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped { limit }) if limit == "turn-deadline"
+    ));
+}
+
+#[test]
 fn ac3_driven_cancel_releases_request_and_rejects_late_response() {
     let mut k = kernel();
     let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
