@@ -467,15 +467,11 @@ fn ac2b_consent_pending_shows_until_the_head_and_a_refusal_fails_the_turn() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
     k.attach("alice", &id, 0).unwrap();
-    let s = stream_of(&mut k, &id);
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
     k.host.calls.clear();
-    let c = feed(
-        &mut k,
-        &s,
-        vec![json!({"type":"consent-pending","what":"openai"})
-            .to_string()
-            .into_bytes()],
-    );
+    let c = k
+        .drive_openai_progress("alice", &id, claim, "openai")
+        .unwrap();
     assert!(c
         .pushes
         .iter()
@@ -493,22 +489,19 @@ fn ac2b_consent_pending_shows_until_the_head_and_a_refusal_fails_the_turn() {
         _ => false,
     });
     assert!(shown);
-    let c = feed(&mut k, &s, vec![sse_head()]);
+    let c = k
+        .drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
     assert!(c
         .pushes
         .iter()
         .any(|p| p.value["type"] == "turn" && p.value["state"].get("activity").is_none()));
     // A second request, refused by the participant.
     let id2 = started(&mut k, "bob", "k2");
-    let s2 = stream_of(&mut k, &id2);
-    feed(
-        &mut k,
-        &s2,
-        vec![json!({"type":"consent-pending","what":"openai"})
-            .to_string()
-            .into_bytes()],
-    );
-    k.provider_ended_with(&s2, Some("consent-refused(openai)".into()))
+    let claim2 = k.drive_begin("bob", &id2).unwrap().turn;
+    k.drive_openai_progress("bob", &id2, claim2, "openai")
+        .unwrap();
+    k.drive_openai_end("bob", &id2, claim2, Some("consent-refused(openai)"))
         .unwrap();
     assert_eq!(
         turn(&mut k, &id2),
@@ -1245,15 +1238,19 @@ fn a_full_owner_stream_defers_a_batch_whole_and_it_is_taken_again() {
 fn items_of_a_stream_that_is_no_longer_the_loops_are_ignored() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
+    let old = k.drive_begin("alice", &id).unwrap().turn;
     k.interrupt("alice", &id, Some(r#"[{"type":"text","text":"instead"}]"#))
         .unwrap();
-    // The cancelled stream's key is gone: its late items change nothing.
+    // The cancelled claim's late items change nothing.
     let before = k.state.len();
-    k.provider_lines(&s, vec![(1, sse_head()), (2, completed(1, 1, &[]))])
-        .unwrap();
+    assert_eq!(
+        k.drive_openai_event("alice", &id, old, &completed(1, 1, &[]))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
     assert_eq!(k.state.len(), before);
-    assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
+    assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
 }
 
 // ---- review r1
@@ -1289,10 +1286,11 @@ fn r1_f1_3_a_late_delta_of_a_completed_request_is_ignored() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
     k.attach("alice", &id, 0).unwrap();
-    let s = stream_of(&mut k, &id);
-    feed(
+    let first = k.drive_begin("alice", &id).unwrap();
+    drive_feed(
         &mut k,
-        &s,
+        &id,
+        first.turn,
         vec![
             sse_head(),
             item_done(&message("one")),
@@ -1301,11 +1299,15 @@ fn r1_f1_3_a_late_delta_of_a_completed_request_is_ignored() {
     );
     k.say("alice", &id, "q", r#"[{"type":"text","text":"two"}]"#)
         .unwrap();
-    let s2 = stream_of(&mut k, &id);
-    assert_ne!(s, s2);
+    let second = k.drive_begin("alice", &id).unwrap();
+    assert_ne!(first.turn, second.turn);
     k.host.calls.clear();
-    let c = feed(&mut k, &s, vec![delta("late")]);
-    assert!(c.pushes.is_empty(), "{:?}", c.pushes);
+    assert_eq!(
+        k.drive_openai_event("alice", &id, first.turn, &delta("late"))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
     assert!(!k
         .host
         .calls
@@ -1319,15 +1321,16 @@ fn r1_f1_3_a_late_delta_of_a_completed_request_is_ignored() {
 fn r1_f1_2_a_split_usage_limit_body_pauses_until_the_reset() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
     let body = usage_limit_body(60);
     let (a, b) = body.split_at(body.len() / 2);
-    feed(
+    drive_feed(
         &mut k,
-        &s,
+        &id,
+        claim,
         vec![head(429, "application/json"), a.to_vec(), b.to_vec()],
     );
-    k.provider_ended_with(&s, None).unwrap();
+    k.drive_openai_end("alice", &id, claim, None).unwrap();
     let until = k.host.now + 60_000;
     assert_eq!(turn(&mut k, &id), Turn::Paused { until: Some(until) });
     assert_eq!(slots(&mut k).request, 0);
@@ -1338,12 +1341,18 @@ fn r1_f1_2_a_split_usage_limit_body_pauses_until_the_reset() {
 fn r1_f1_2_a_split_error_body_is_classified_once_its_joined_items_read() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
     let body = br#"{"error":{"message":"bad model name"}}"#;
     let (a, b) = body.split_at(10);
-    feed(&mut k, &s, vec![head(400, "application/json"), a.to_vec()]);
+    drive_feed(
+        &mut k,
+        &id,
+        claim,
+        vec![head(400, "application/json"), a.to_vec()],
+    );
     assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
-    feed(&mut k, &s, vec![b.to_vec()]);
+    k.drive_openai_event("alice", &id, claim, b).unwrap();
+    k.drive_openai_end("alice", &id, claim, None).unwrap();
     let page = k.read("alice", &id, 0, None, 20).unwrap();
     let t = turn(&mut k, &id);
     assert!(
@@ -1376,10 +1385,11 @@ fn r1_f1_6_a_server_compaction_writes_one_compaction_entry() {
     // Streamed as an item, then in the output.
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
-    feed(
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    drive_feed(
         &mut k,
-        &s,
+        &id,
+        claim,
         vec![
             sse_head(),
             item_done(&comp),
@@ -1397,10 +1407,11 @@ fn r1_f1_6_a_server_compaction_writes_one_compaction_entry() {
     // Only in the output of `response.completed`.
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
-    feed(
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    drive_feed(
         &mut k,
-        &s,
+        &id,
+        claim,
         vec![sse_head(), completed(1, 1, &[comp.clone(), message("ok")])],
     );
     let ks = kinds(&mut k, &id);
@@ -1421,18 +1432,24 @@ fn review_completion_only_compaction_preserves_quota_stop() {
     let comp = json!({"type":"compaction","id":"cmp","encrypted_content":"c"});
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
-    feed(&mut k, &s, vec![sse_head()]);
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
     k.limits.owner_bytes = Usage::load(&mut k.state, "quota/alice").bytes;
-    let n = starts(&k).len();
-    feed(&mut k, &s, vec![completed(1, 1, &[comp, message("ok")])]);
+    k.drive_openai_event(
+        "alice",
+        &id,
+        claim,
+        &completed(1, 1, &[comp, message("ok")]),
+    )
+    .unwrap();
     let turn = rec(&mut k, &id).turn;
     assert!(
         matches!(&turn, Turn::Idle { stop: Stop::Stopped { limit }, .. } if limit == "quota"),
         "{turn:?}"
     );
     assert_eq!(lp(&mut k, &id)["state"], "idle");
-    assert_eq!(starts(&k).len(), n, "no request follows");
+    assert!(starts(&k).is_empty(), "no request follows");
 }
 
 #[test]

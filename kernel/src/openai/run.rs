@@ -523,6 +523,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 Some(status) if !(200..300).contains(&status) => {
                     answer::error_body(status, ls.drive_error_body.as_bytes(), cx.now)
                 }
+                _ if transport_cause.is_some_and(|c| c.starts_with("consent-refused(")) => {
+                    Failure::Fatal(transport_cause.unwrap().to_string())
+                }
                 _ => answer::ended(transport_cause, false).unwrap_or_else(|| {
                     Failure::Fatal("the response ended before it completed".into())
                 }),
@@ -627,8 +630,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         reported: bool,
         output: Vec<Value>,
     ) -> Result<(), KernelError> {
+        let streamed = std::mem::take(&mut ls.items);
         let output = if output.is_empty() {
-            std::mem::take(&mut ls.items)
+            streamed.clone()
         } else {
             output
         };
@@ -649,6 +653,23 @@ impl<S: State, H: Host> Kernel<S, H> {
             "context-used":usage.input_tokens,"context-window":CONTEXT_WINDOW,
             "compact-at":COMPACT_THRESHOLD}),
         ));
+        for item in output
+            .iter()
+            .filter(|item| item["type"] == "compaction" && !streamed.contains(item))
+        {
+            let event = json!({"type":"response.output_item.done","item":item});
+            for out in responses::event(&event, cx.now) {
+                if let Some(entry) = out.entry {
+                    self.out_entry(rec, cx.past, entry, cx.now, cx.work)?;
+                }
+            }
+        }
+        if !rec.turn.is_active() {
+            ls.phase = Phase::Idle;
+            ls.reset_turn();
+            rec.drive_active = false;
+            return Ok(());
+        }
         let calls: Vec<Value> = output
             .iter()
             .filter(|v| v["type"] == "function_call")
