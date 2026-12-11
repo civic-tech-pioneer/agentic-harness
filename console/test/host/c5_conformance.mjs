@@ -67,6 +67,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
   const entries = page.entries.map((entry) => JSON.parse(entry));
   assert.equal(entries[0].kind, "message", `${label}: first entry is an input`);
   assert.equal(entries[0].body.role, "user", `${label}: input belongs to user`);
+  assert.deepEqual(entries.filter((entry) => entry.kind === "message" && entry.body?.role === "user").map((entry) => entry.body.content), [[{ type: "text", text: input }]], `${label}: caller text reaches the transcript once`);
   assert.ok(entries.some((entry) => entry.kind === "message" && entry.body?.role === "agent" && entry.body.content.some((block) => block.text === "rated")), `${label}: completed answer stored`);
   assert.ok(entries.some((entry) => entry.kind === "turn" && entry.body?.stop?.kind === "completed"), `${label}: completed turn stored`);
 
