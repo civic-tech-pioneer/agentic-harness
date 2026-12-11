@@ -1,6 +1,6 @@
 #!/bin/sh
 # The canonical bytes are Watane v0.1.5-rc.5 host/wit/v0.2.0/{host,accounts}.wit.
-# Every mod carries host.wit; a mod importing accounts carries accounts.wit too.
+# Every mod carries both files: watane-dev compares the whole dependency directory.
 host_want=d5a21a902f375cee4b8ae11beaa636c8da552a178967896dbf3722bd307ecffe
 accounts_want=d2da13dd171dffe4ce0145f47f1f7b6f74aa460010e6023cdac94d88d0ca5303
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,12 +27,10 @@ check_copy() {
 }
 for mod in mock kernel/wasm provider provider-checked; do
   check_copy "$mod" host.wit "$host_want"
-  if grep -Eq '^[[:space:]]*import[[:space:]]+watane:host/accounts@0\.2\.0' "$root/$mod/wit/world.wit"; then
-    check_copy "$mod" accounts.wit "$accounts_want"
-  fi
+  check_copy "$mod" accounts.wit "$accounts_want"
 done
 if [ "$bad" != 0 ]; then
   echo "copy the named WIT files from Watane rc.5 host/wit/v0.2.0" >&2
   exit 1
 fi
-echo "host.wit and imported accounts.wit copies match Watane rc.5"
+echo "host.wit and accounts.wit copies match Watane rc.5"

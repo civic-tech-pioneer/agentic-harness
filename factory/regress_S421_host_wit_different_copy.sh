@@ -11,7 +11,7 @@ for mod in mock kernel/wasm provider provider-checked; do
   cp "$root/$mod/wit/deps/watane-host/host.wit" "$tmp/$mod/wit/deps/watane-host/"
   cp "$root/$mod/wit/world.wit" "$tmp/$mod/wit/world.wit"
 done
-for mod in kernel/wasm provider-checked; do
+for mod in mock kernel/wasm provider provider-checked; do
   cp "$root/$mod/wit/deps/watane-host/accounts.wit" "$tmp/$mod/wit/deps/watane-host/"
 done
 echo >> "$tmp/provider/wit/deps/watane-host/host.wit"
@@ -31,6 +31,16 @@ if out=$(sh "$tmp/factory/check-host-wit.sh" 2>&1); then
 fi
 echo "$out" | grep -q 'provider-checked/wit/deps/watane-host/accounts.wit differs' || {
   echo "did not name the differing accounts copy: $out" >&2
+  exit 1
+}
+cp "$root/provider-checked/wit/deps/watane-host/accounts.wit" "$tmp/provider-checked/wit/deps/watane-host/"
+echo >> "$tmp/mock/wit/deps/watane-host/accounts.wit"
+if out=$(sh "$tmp/factory/check-host-wit.sh" 2>&1); then
+  echo "passed with a differing mock accounts copy: $out" >&2
+  exit 1
+fi
+echo "$out" | grep -q 'mock/wit/deps/watane-host/accounts.wit differs' || {
+  echo "did not name the differing mock accounts copy: $out" >&2
   exit 1
 }
 echo "check-host-wit.sh rejects a differing copy"
