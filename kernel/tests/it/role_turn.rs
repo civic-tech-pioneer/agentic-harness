@@ -343,7 +343,10 @@ fn review_f1_3_drive_capacity_differs_from_an_existing_claim() {
         panic!("not pending")
     };
     k.limits.provider = 0;
-    assert_eq!(k.drive_begin("alice", &session).unwrap_err().code(), "capacity");
+    assert_eq!(
+        k.drive_begin("alice", &session).unwrap_err().code(),
+        "capacity"
+    );
     k.limits.provider = 1;
     k.drive_begin("alice", &session).unwrap();
     assert_eq!(k.drive_begin("alice", &session).unwrap_err().code(), "busy");
@@ -376,10 +379,10 @@ fn review_f1_5_quota_refused_begin_commits_no_role_key_or_session() {
         |k| {
             k.limits.account_bytes = 1;
             k.limits.reserve_bytes = 0;
-            Ok(k.role_turn_begin("alice", "key", "p", "hello"))
+            k.role_turn_begin_step("alice", "key", "p", "hello")
         },
     );
-    assert!(matches!(result, Ok(Err(_))), "{result:?}");
+    assert!(matches!(result, Err(KernelError::Quota(_))), "{result:?}");
     let after: Vec<_> = state
         .entries()
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -421,15 +424,18 @@ fn review_f1_5_quota_refused_finish_commits_no_partial_terminal_result() {
     let (finish, state, _) = call::run(state, host, |k| {
         k.limits.account_bytes = 1;
         k.limits.reserve_bytes = 0;
-        Ok(k.role_turn_finish(
+        k.role_turn_finish_step(
             "alice",
             "key",
             &session,
             turn,
-            Err(RoleFailure::Failed("cancelled: dropped".into())),
-        ))
+            Err(RoleFailure::Failed(format!(
+                "cancelled: {}",
+                "x".repeat(8192)
+            ))),
+        )
     });
-    assert!(matches!(finish, Ok(Err(_))), "{finish:?}");
+    assert!(matches!(finish, Err(KernelError::Quota(_))), "{finish:?}");
     let after: Vec<_> = state
         .entries()
         .map(|(k, v)| (k.clone(), v.clone()))

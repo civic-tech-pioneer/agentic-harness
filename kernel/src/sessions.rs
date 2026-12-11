@@ -2415,17 +2415,28 @@ impl<S: State, H: Host> Kernel<S, H> {
         profile: &str,
         text: &str,
     ) -> Result<RoleBegin, RoleFailure> {
-        check_key(key).map_err(RoleFailure::from_kernel)?;
-        let mut slots = self.begin().map_err(RoleFailure::from_kernel)?;
-        if let Some((stored, session)) = self
-            .key_get::<RoleStored>("role-turn", owner, key)
+        self.role_turn_begin_step(owner, key, profile, text)
             .map_err(RoleFailure::from_kernel)?
-        {
+    }
+
+    /// Outer errors abort the call's buffered writes; inner typed refusals are returned to the
+    /// role caller. A replay or a pending claim commits as one step with its durable key.
+    pub fn role_turn_begin_step(
+        &mut self,
+        owner: &str,
+        key: &str,
+        profile: &str,
+        text: &str,
+    ) -> Result<Result<RoleBegin, RoleFailure>, KernelError> {
+        check_key(key)?;
+        if let Some((stored, session)) = self.key_get::<RoleStored>("role-turn", owner, key)? {
+            let mut slots = self.begin()?;
             return match stored {
-                RoleStored::Done { result, .. } => Ok(RoleBegin::Replay(result)),
+                RoleStored::Done { result, .. } => Ok(Ok(RoleBegin::Replay(result))),
                 RoleStored::Pending { turn, boot } => {
-                    let id = session
-                        .ok_or_else(|| RoleFailure::Failed("role key has no session".into()))?;
+                    let Some(id) = session else {
+                        return Ok(Err(RoleFailure::Failed("role key has no session".into())));
+                    };
                     let rec = Record::load(&mut self.state, &id);
                     if rec.as_ref().is_none_or(|r| {
                         boot != slots.boot || r.boot < slots.boot || r.owner != owner
@@ -2435,8 +2446,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         if let Some(mut rec) = rec.filter(|r| r.owner == owner) {
                             let mut acct = self.accounts(owner);
                             let mut work = Work::default();
-                            self.settle(&mut rec, &mut acct, &mut slots, &mut work)
-                                .map_err(RoleFailure::from_kernel)?;
+                            self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
                             let now = self.host.now();
                             self.turn_to(
                                 &mut rec,
@@ -2449,13 +2459,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                                 },
                                 now,
                                 &mut work,
-                            )
-                            .map_err(RoleFailure::from_kernel)?;
-                            Queue::default()
-                                .save(&mut self.state, &id)
-                                .map_err(RoleFailure::from_kernel)?;
+                            )?;
+                            Queue::default().save(&mut self.state, &id)?;
                             rec.updated = now;
-                            self.seal(&mut rec).map_err(RoleFailure::from_kernel)?;
+                            self.seal(&mut rec)?;
                             self.key_put(
                                 "role-turn",
                                 owner,
@@ -2465,12 +2472,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                                     turn,
                                     result: Err(failure.clone()),
                                 },
-                            )
-                            .map_err(RoleFailure::from_kernel)?;
-                            self.finish(None, &mut acct)
-                                .map_err(RoleFailure::from_kernel)?;
+                            )?;
+                            self.finish(None, &mut acct)?;
                             self.flush(work, None);
-                            return Ok(RoleBegin::Replay(Err(failure)));
+                            return Ok(Ok(RoleBegin::Replay(Err(failure))));
                         }
                         self.key_put(
                             "role-turn",
@@ -2481,53 +2486,49 @@ impl<S: State, H: Host> Kernel<S, H> {
                                 turn,
                                 result: Err(failure.clone()),
                             },
-                        )
-                        .map_err(RoleFailure::from_kernel)?;
+                        )?;
                         let mut acct = self.accounts(owner);
-                        self.finish(None, &mut acct)
-                            .map_err(RoleFailure::from_kernel)?;
-                        return Ok(RoleBegin::Replay(Err(failure)));
+                        self.finish(None, &mut acct)?;
+                        return Ok(Ok(RoleBegin::Replay(Err(failure))));
                     }
-                    let backend = rec
-                        .unwrap()
-                        .backend
-                        .parse::<Backend>()
-                        .map_err(RoleFailure::Unavailable)?;
-                    Ok(RoleBegin::Pending {
+                    let Ok(backend) = rec.unwrap().backend.parse::<Backend>() else {
+                        return Ok(Err(RoleFailure::Unavailable("unknown backend".into())));
+                    };
+                    Ok(Ok(RoleBegin::Pending {
                         session: id,
                         turn,
                         backend,
-                    })
+                    }))
                 }
             };
         }
         if text.len() > crate::queue::INPUT_BYTES {
-            return Err(RoleFailure::Refused("text exceeds 256 KiB".into()));
+            return Ok(Err(RoleFailure::Refused("text exceeds 256 KiB".into())));
         }
         if !self.may_use(owner, profile) {
             let listed = access::entries(&mut self.state, owner)
                 .is_some_and(|entries| entries.iter().any(|entry| entry.profile == profile));
-            return Err(if listed {
+            return Ok(Err(if listed {
                 RoleFailure::Refused("profile changed since allowance".into())
             } else {
                 RoleFailure::NotAllowed("profile is not pinned for caller".into())
-            });
+            }));
         }
-        let json = self
-            .profile_json(profile)
-            .ok_or_else(|| RoleFailure::Refused("profile is missing".into()))?;
+        let Some(json) = self.profile_json(profile) else {
+            return Ok(Err(RoleFailure::Refused("profile is missing".into())));
+        };
         if self
             .access_digest(owner, profile)
             .as_deref()
             .is_some_and(|d| access::digest(json.as_bytes()) != d)
         {
-            return Err(RoleFailure::Refused(
+            return Ok(Err(RoleFailure::Refused(
                 "profile changed since allowance".into(),
-            ));
+            )));
         }
         let (parsed, problems) = parse_profile(&json);
         if !problems.is_empty() {
-            return Err(RoleFailure::Refused("profile is invalid".into()));
+            return Ok(Err(RoleFailure::Refused("profile is invalid".into())));
         }
         if !parsed.tools.is_empty()
             || !parsed.toolsets.is_empty()
@@ -2538,27 +2539,28 @@ impl<S: State, H: Host> Kernel<S, H> {
             || parsed.ask == Some(true)
             || parsed.pre_tool_check.is_some()
         {
-            return Err(RoleFailure::Refused(
+            return Ok(Err(RoleFailure::Refused(
                 "role turn requires a tool-less profile".into(),
-            ));
+            )));
         }
-        let backend = parsed
+        let backend = match parsed
             .backend
             .as_deref()
             .unwrap_or("claude")
             .parse::<Backend>()
-            .map_err(RoleFailure::Refused)?;
+        {
+            Ok(backend) => backend,
+            Err(error) => return Ok(Err(RoleFailure::Refused(error))),
+        };
         // Encode the caller's text as one ACP text block. A JSON-looking prompt is still
         // literal text, never an input block supplied by the caller.
         let input = json!([{"type":"text","text":text}]).to_string();
-        let started = self
-            .start_call(owner, key, profile, "{}", &input, StartKind::Role)
-            .map_err(RoleFailure::from_kernel)?;
-        Ok(RoleBegin::Pending {
+        let started = self.start_call(owner, key, profile, "{}", &input, StartKind::Role)?;
+        Ok(Ok(RoleBegin::Pending {
             session: started.value,
             turn: 1,
             backend,
-        })
+        }))
     }
 
     /// Stores one typed role result. For a live drive, its terminal turn and key replay are
@@ -2571,16 +2573,29 @@ impl<S: State, H: Host> Kernel<S, H> {
         turn: u64,
         result: Result<String, RoleFailure>,
     ) -> Result<RoleAnswer, RoleFailure> {
-        let Some((stored, kept_session)) = self
-            .key_get::<RoleStored>("role-turn", owner, key)
+        self.role_turn_finish_step(owner, key, session, turn, result)
             .map_err(RoleFailure::from_kernel)?
+    }
+
+    /// Outer quota and state errors abort all staged writes. An inner terminal typed failure is
+    /// deliberately stored as Done with the turn, so later calls replay the same result.
+    pub fn role_turn_finish_step(
+        &mut self,
+        owner: &str,
+        key: &str,
+        session: &str,
+        turn: u64,
+        result: Result<String, RoleFailure>,
+    ) -> Result<Result<RoleAnswer, RoleFailure>, KernelError> {
+        self.open_meter();
+        let Some((stored, kept_session)) = self.key_get::<RoleStored>("role-turn", owner, key)?
         else {
-            return Err(RoleFailure::Refused("unknown role-turn key".into()));
+            return Ok(Err(RoleFailure::Refused("unknown role-turn key".into())));
         };
         if kept_session.as_deref() != Some(session) {
-            return Err(RoleFailure::Refused(
+            return Ok(Err(RoleFailure::Refused(
                 "role-turn key belongs to another session".into(),
-            ));
+            )));
         }
         if let RoleStored::Done {
             turn: done_turn,
@@ -2588,25 +2603,23 @@ impl<S: State, H: Host> Kernel<S, H> {
         } = stored
         {
             return if done_turn == turn {
-                result
+                Ok(result)
             } else {
-                Err(RoleFailure::Refused(
+                Ok(Err(RoleFailure::Refused(
                     "role-turn key belongs to another turn".into(),
-                ))
+                )))
             };
         }
         if !matches!(stored, RoleStored::Pending { turn: t, .. } if t == turn) {
-            return Err(RoleFailure::Refused(
+            return Ok(Err(RoleFailure::Refused(
                 "role-turn key belongs to another turn".into(),
-            ));
+            )));
         }
-        let rec = self
-            .load_owned(owner, session)
-            .map_err(RoleFailure::from_kernel)?;
+        let rec = self.load_owned(owner, session)?;
         if rec.drive_turn != turn && !(rec.drive_turn == 0 && turn == 1) {
-            return Err(RoleFailure::Refused(
+            return Ok(Err(RoleFailure::Refused(
                 "role turn is no longer current".into(),
-            ));
+            )));
         }
         let result = if rec.drive_active
             || matches!(
@@ -2660,8 +2673,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
                 Err(_) => DriveOutcome::Failed("role-turn".into()),
             };
-            self.drive_end_call(owner, session, turn, outcome, Some((key, stored)))
-                .map_err(RoleFailure::from_kernel)?;
+            self.drive_end_call(owner, session, turn, outcome, Some((key, stored)))?;
         } else {
             let mut rec = rec;
             if matches!(
@@ -2685,27 +2697,20 @@ impl<S: State, H: Host> Kernel<S, H> {
                     },
                     now,
                     &mut work,
-                )
-                .map_err(RoleFailure::from_kernel)?;
-                Queue::default()
-                    .save(&mut self.state, session)
-                    .map_err(RoleFailure::from_kernel)?;
+                )?;
+                Queue::default().save(&mut self.state, session)?;
                 rec.updated = now;
-                self.seal(&mut rec).map_err(RoleFailure::from_kernel)?;
-                self.key_put("role-turn", owner, key, Some(session), &stored)
-                    .map_err(RoleFailure::from_kernel)?;
-                self.finish(None, &mut acct)
-                    .map_err(RoleFailure::from_kernel)?;
+                self.seal(&mut rec)?;
+                self.key_put("role-turn", owner, key, Some(session), &stored)?;
+                self.finish(None, &mut acct)?;
                 self.flush(work, None);
             } else {
-                self.key_put("role-turn", owner, key, Some(session), &stored)
-                    .map_err(RoleFailure::from_kernel)?;
+                self.key_put("role-turn", owner, key, Some(session), &stored)?;
                 let mut acct = self.accounts(owner);
-                self.finish(None, &mut acct)
-                    .map_err(RoleFailure::from_kernel)?;
+                self.finish(None, &mut acct)?;
             }
         }
-        result
+        Ok(result)
     }
 
     /// Reads the newest assistant message of this completed role turn. No earlier turn or
