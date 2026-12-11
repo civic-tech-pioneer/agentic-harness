@@ -199,6 +199,8 @@ impl<S: State + TryState> Buffered<S> {
     /// Flush staged writes at a durable fence before a host effect.
     pub fn flush(&mut self) -> Result<(), StateError> {
         self.inner.check()?;
+        // A refused write leaves no buffered values to index on a later read.
+        self.last.clear();
         for (key, value) in std::mem::take(&mut self.writes) {
             let result = match value {
                 Some(value) => self.inner.try_put(&key, value),
@@ -206,7 +208,6 @@ impl<S: State + TryState> Buffered<S> {
             };
             result?;
         }
-        self.last.clear();
         self.inner.try_commit()
     }
 
