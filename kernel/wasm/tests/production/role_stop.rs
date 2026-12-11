@@ -14,7 +14,9 @@ use watane_host::{Caller, Host, Limits, LocalName, Mode};
 fn until<T>(what: &str, mut read: impl FnMut() -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(value) = read() { return value; }
+        if let Some(value) = read() {
+            return value;
+        }
         assert!(Instant::now() < end, "timed out: {what}");
         thread::sleep(Duration::from_millis(20));
     }
@@ -25,25 +27,44 @@ fn seed(home: &Path) {
     let txn = db.begin_write().unwrap();
     {
         let id = blake3::hash(b"local/agent").to_hex()[..32].to_owned();
-        let mut state = txn.open_table(TableDefinition::<&str, &[u8]>::new(format!("s/{id}").as_str())).unwrap();
+        let mut state = txn
+            .open_table(TableDefinition::<&str, &[u8]>::new(
+                format!("s/{id}").as_str(),
+            ))
+            .unwrap();
         let profile: &[u8] = br#"{"backend":"claude","tools":[]}"#;
         let hash = format!("{:x}", Sha256::digest(profile));
-        let access = serde_json::to_vec(&json!([{"profile":"fixture","digest":hash,"rev":1}])).unwrap();
-        let index = serde_json::to_vec(&json!([{"name":"fixture","digest":hash,"rev":1,"bytes":profile.len()}])).unwrap();
+        let access =
+            serde_json::to_vec(&json!([{"profile":"fixture","digest":hash,"rev":1}])).unwrap();
+        let index = serde_json::to_vec(
+            &json!([{"name":"fixture","digest":hash,"rev":1,"bytes":profile.len()}]),
+        )
+        .unwrap();
         state.insert("profile/fixture", profile).unwrap();
-        state.insert("access/local/echo", access.as_slice()).unwrap();
+        state
+            .insert("access/local/echo", access.as_slice())
+            .unwrap();
         state.insert("profiles", index.as_slice()).unwrap();
     }
     txn.commit().unwrap();
 }
 
 fn call(host: &Host, function: &str, args: Value) -> Value {
-    host.call(&Caller::Mod(LocalName::parse("echo").unwrap()), &LocalName::parse("agent").unwrap(), function, args).unwrap()
+    host.call(
+        &Caller::Mod(LocalName::parse("echo").unwrap()),
+        &LocalName::parse("agent").unwrap(),
+        function,
+        args,
+    )
+    .unwrap()
 }
 
 fn exited(pid: u32) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return true; };
-    stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'))
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    stat.rsplit_once(") ")
+        .is_some_and(|(_, rest)| rest.starts_with('Z'))
 }
 
 fn main() {
@@ -54,36 +75,111 @@ fn main() {
     let fake = args.next().expect("fake-claude binary");
     let home = tempfile::tempdir().unwrap();
     let host = Host::open(home.path(), Mode::Preview, Limits::default()).unwrap();
-    host.install_folders(&[agent.into(), provider.into(), owner.into()], 0).unwrap();
+    host.install_folders(&[agent.into(), provider.into(), owner.into()], 0)
+        .unwrap();
     drop(host);
     seed(home.path());
     let fixture = home.path().join("fake");
     fs::create_dir(&fixture).unwrap();
     fs::copy(fake, fixture.join("fake-claude-real")).unwrap();
-    fs::write(fixture.join("fake-claude.json"), json!({"steps":[
-        {"do":"expect-user","contains":"hello"},
-        {"do":"sleep","ms":15000},
-        {"do":"message","text":"too late"},
-        {"do":"result"}, {"do":"idle"}
-    ]}).to_string()).unwrap();
+    fs::write(
+        fixture.join("fake-claude.json"),
+        json!({"steps":[
+            {"do":"expect-user","contains":"hello"},
+            {"do":"sleep","ms":15000},
+            {"do":"message","text":"too late"},
+            {"do":"result"}, {"do":"idle"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
     let wrapper = fixture.join("fake-claude");
-    fs::write(&wrapper, format!("#!/bin/sh\nprintf '%s' \"$$\" > '{pid}'\nexec '{real}' \"$@\"\n",
-        pid=fixture.join("pid").display(), real=fixture.join("fake-claude-real").display())).unwrap();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$$\" > '{pid}'\nexec '{real}' \"$@\"\n",
+            pid = fixture.join("pid").display(),
+            real = fixture.join("fake-claude-real").display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     let host = Arc::new(Host::open(home.path(), Mode::Preview, Limits::default()).unwrap());
     host.set_fake_claude(&wrapper).unwrap();
     let driven_host = host.clone();
-    let role = thread::spawn(move || call(&driven_host, "sessions.role-turn", json!({"key":"stop","profile":"fixture","text":"hello"})));
-    let pid: u32 = until("fake Claude started", || fs::read_to_string(fixture.join("pid")).ok().and_then(|s| s.parse().ok()));
-    until("fake Claude received input", || fs::read_to_string(fixture.join("fake-claude.log")).ok().filter(|s| s.contains("\"stdin\"")));
+    let role = thread::spawn(move || {
+        call(
+            &driven_host,
+            "sessions.role-turn",
+            json!({"key":"stop","profile":"fixture","text":"hello"}),
+        )
+    });
+    let pid: u32 = until("fake Claude started", || {
+        fs::read_to_string(fixture.join("pid"))
+            .ok()
+            .and_then(|s| s.parse().ok())
+    });
+    until("fake Claude received input", || {
+        fs::read_to_string(fixture.join("fake-claude.log"))
+            .ok()
+            .filter(|s| s.contains("\"stdin\""))
+    });
     let session = until("role session", || {
         let list = call(&host, "sessions.list", json!({"after":null,"max":10}));
         list["ok"][0]["id"].as_str().map(str::to_owned)
     });
-    assert_eq!(call(&host, "sessions.cancel", json!({"session":session})), Value::Null);
+    assert_eq!(
+        call(&host, "sessions.cancel", json!({"session":session})),
+        Value::Null
+    );
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !exited(pid) && Instant::now() < deadline { thread::sleep(Duration::from_millis(20)); }
-    assert!(exited(pid), "Stop left fake Claude pid {pid} running beyond 3 s");
+    while !exited(pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        exited(pid),
+        "Stop left fake Claude pid {pid} running beyond 3 s"
+    );
     let _ = role.join().unwrap();
     println!("F1.1 Stop ended fake Claude pid {pid} promptly");
+
+    // F1.7: an errored provider process sends a terminal cause before EOF.
+    // The kernel must store that bare code and refuse the role answer.
+    fs::write(
+        fixture.join("fake-claude.json"),
+        json!({"steps":[
+            {"do":"expect-user","contains":"second"}, {"do":"exit","code":2}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let failed = call(
+        &host,
+        "sessions.role-turn",
+        json!({"key":"failed-end","profile":"fixture","text":"second"}),
+    );
+    assert!(failed["err"]["failed"].is_string(), "{failed}");
+    let list = call(&host, "sessions.list", json!({"after":null,"max":10}));
+    let ended = list["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] != session)
+        .expect("new failed session")["id"]
+        .as_str()
+        .unwrap();
+    let page = call(
+        &host,
+        "sessions.read",
+        json!({"session":ended,"after":0,"before":null,"max":256}),
+    );
+    let entries = page["ok"]["entries"].as_array().unwrap();
+    let stop = entries
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
+        .find(|entry| entry["kind"] == "turn" && entry["body"]["stop"]["kind"] == "failed")
+        .expect("terminal turn");
+    assert_eq!(stop["body"]["stop"]["error"], "provider-ended", "{stop}");
+    assert_eq!(stop["body"]["stop"]["cause"], "failed", "{stop}");
+    println!("F1.7 provider failure cause survived the wrapper");
 }

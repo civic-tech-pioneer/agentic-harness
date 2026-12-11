@@ -1343,7 +1343,7 @@ impl sessions::Guest for Export {
                 result.map(map::role_answer).map_err(map::role_failure)
             }
             agent_kernel::RoleBegin::Pending { session, turn, .. } => {
-                let claim = run_client(|k| k.drive_begin(&owner, &session)).map_err(map::error);
+                let claim = run_client(|k| k.drive_begin(&owner, &session));
                 let result = match claim {
                     Ok(intent) => {
                         if intent.turn != turn {
@@ -1381,7 +1381,7 @@ impl sessions::Guest for Export {
                             .map(map::role_answer)
                             .map_err(map::role_failure);
                     }
-                    Err(sessions::Error::Busy) => {
+                    Err(KernelError::Busy(_)) => {
                         // Another invocation owns the pending key's drive. Wait for its
                         // same-step terminal result without claiming another provider call.
                         loop {
@@ -1404,7 +1404,10 @@ impl sessions::Guest for Export {
                             }
                         }
                     }
-                    Err(error) => Err(role_drive_error(error)),
+                    Err(KernelError::Capacity(reason)) => {
+                        Err(agent_kernel::RoleFailure::Unavailable(reason))
+                    }
+                    Err(error) => Err(role_drive_error(map::error(error))),
                 };
                 run_client(|k| Ok(k.role_turn_finish(&owner, &key, &session, turn, result)))
                     .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
