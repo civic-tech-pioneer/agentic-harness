@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    future::poll_fn,
+    future::{poll_fn, Future},
     rc::Rc,
     task::{Poll, Waker},
 };
@@ -21,10 +21,24 @@ use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
     scripts: Vec<Script>,
+    #[serde(default)]
+    allowed: Vec<Allowed>,
+    #[serde(default)]
+    holds: Vec<Hold>,
     sessions: Vec<Session>,
     #[serde(default)]
     keys: Vec<Kept>,
     next: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Allowed {
+    client: String,
+    profile: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Hold {
+    profile: String,
+    subject: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Kept {
@@ -80,6 +94,8 @@ struct Script {
     subject: String,
     answer: String,
     failed: bool,
+    #[serde(default)]
+    outage: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Session {
@@ -112,6 +128,17 @@ fn refusal(field: &str, reason: &str) -> Error {
 }
 fn owner() -> String {
     caller::identity().expect("mock caller identity")
+}
+fn permitted(d: &Data, who: &str, profile: &str) -> bool {
+    !d.allowed.iter().any(|a| a.profile == profile)
+        || d.allowed
+            .iter()
+            .any(|a| a.profile == profile && a.client == who)
+}
+fn held(d: &Data, profile: &str, subject: &str) -> bool {
+    d.holds
+        .iter()
+        .any(|h| h.profile == profile && h.subject == subject)
 }
 fn get_for<'a>(d: &'a Data, id: &str, who: &str) -> Result<&'a Session, Error> {
     let s = d
@@ -250,6 +277,17 @@ struct LiveQueue {
     closed: bool,
 }
 thread_local! { static LIVE: RefCell<Vec<(String, Rc<RefCell<LiveQueue>>)>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static HOLD_WAITERS: RefCell<Vec<(String, Waker)>> = const { RefCell::new(Vec::new()) }; }
+fn wake_holds() {
+    HOLD_WAITERS.with(|waiters| {
+        for (_, waker) in std::mem::take(&mut *waiters.borrow_mut()) {
+            waker.wake();
+        }
+    });
+}
+fn remove_waiter(id: &str) {
+    HOLD_WAITERS.with(|waiters| waiters.borrow_mut().retain(|(session, _)| session != id));
+}
 fn wake(queue: &Rc<RefCell<LiveQueue>>) {
     if let Some(w) = queue.borrow_mut().waker.take() {
         w.wake();
@@ -325,6 +363,7 @@ struct RoleCancel {
 }
 impl Drop for RoleCancel {
     fn drop(&mut self) {
+        remove_waiter(&self.id);
         if !self.active {
             return;
         }
@@ -386,8 +425,94 @@ impl ScriptGuest for Mock {
             subject,
             answer,
             failed,
+            outage: false,
         });
         save(&d);
+        Ok(())
+    }
+    fn allow(client: String, profile: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page allows clients".into());
+        }
+        if client.is_empty() || client.len() > 256 {
+            return Err("invalid client identity".into());
+        }
+        let mut d = load();
+        if !d.scripts.iter().any(|s| s.profile == profile) {
+            return Err("no installed role".into());
+        }
+        if !d
+            .allowed
+            .iter()
+            .any(|a| a.client == client && a.profile == profile)
+        {
+            d.allowed.push(Allowed { client, profile });
+            save(&d);
+        }
+        Ok(())
+    }
+    fn outage(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page scripts outages".into());
+        }
+        let mut d = load();
+        if !d.scripts.iter().any(|s| s.profile == profile) {
+            return Err("no installed role".into());
+        }
+        if subject.len() > 65536 {
+            return Err("invalid subject size".into());
+        }
+        d.scripts
+            .retain(|s| s.profile != profile || s.subject != subject);
+        d.scripts.push(Script {
+            profile,
+            subject,
+            answer: "[]".into(),
+            failed: false,
+            outage: true,
+        });
+        save(&d);
+        Ok(())
+    }
+    fn hold(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page holds scripts".into());
+        }
+        let mut d = load();
+        if !d.scripts.iter().any(|s| s.profile == profile) {
+            return Err("no installed role".into());
+        }
+        if subject.len() > 65536 {
+            return Err("invalid subject size".into());
+        }
+        if !d
+            .scripts
+            .iter()
+            .any(|s| s.profile == profile && s.subject == subject)
+        {
+            d.scripts.push(Script {
+                profile: profile.clone(),
+                subject: subject.clone(),
+                answer: "[]".into(),
+                failed: false,
+                outage: false,
+            });
+        }
+        if !held(&d, &profile, &subject) {
+            d.holds.push(Hold { profile, subject });
+        }
+        save(&d);
+        Ok(())
+    }
+    fn release(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page releases scripts".into());
+        }
+        let mut d = load();
+        d.holds
+            .retain(|h| h.profile != profile || h.subject != subject);
+        save(&d);
+        wake_holds();
         Ok(())
     }
     fn clear() -> Result<(), String> {
@@ -398,6 +523,7 @@ impl ScriptGuest for Mock {
             close_live(&s.id);
         }
         save(&Data::default());
+        wake_holds();
         Ok(())
     }
 }
@@ -438,15 +564,23 @@ impl Guest for Mock {
                 "caller: host cannot request a role turn".into(),
             ));
         }
+        if !permitted(&d, &who, &profile) {
+            return Err(RoleError::NotAllowed(
+                "profile: caller is not pinned to this role".into(),
+            ));
+        }
         let script = answer(&d, &profile, &text).map_err(|_| {
             RoleError::Refused("script-missing: no installed answer for role and subject".into())
         })?;
+        if script.outage {
+            return Err(RoleError::Unavailable("backend: scripted outage".into()));
+        }
         d.next += 1;
         let id = format!("mock-{}", d.next);
         let mut s = Session {
             id: id.clone(),
             owner: who.clone(),
-            profile,
+            profile: profile.clone(),
             title: String::new(),
             entries: vec![],
             turn: String::new(),
@@ -474,6 +608,33 @@ impl Guest for Mock {
             }
         })
         .await;
+        if held(&load(), &profile, &text) {
+            let mut cancelled = Box::pin(caller::on_cancel());
+            let dropped = poll_fn(|cx| {
+                if !held(&load(), &profile, &text) {
+                    return Poll::Ready(false);
+                }
+                if cancelled.as_mut().poll(cx).is_ready() || caller::cancelled() {
+                    return Poll::Ready(true);
+                }
+                HOLD_WAITERS.with(|waiters| {
+                    let mut waiters = waiters.borrow_mut();
+                    if let Some((_, waker)) = waiters.iter_mut().find(|(session, _)| session == &id)
+                    {
+                        *waker = cx.waker().clone();
+                    } else {
+                        waiters.push((id.clone(), cx.waker().clone()));
+                    }
+                });
+                Poll::Pending
+            })
+            .await;
+            if dropped {
+                return Err(RoleError::Failed(
+                    "cancelled: caller dropped role turn".into(),
+                ));
+            }
+        }
         if caller::cancelled() {
             return Err(RoleError::Failed(
                 "cancelled: caller dropped role turn".into(),
@@ -535,7 +696,13 @@ impl Guest for Mock {
     }
     async fn profiles() -> Vec<ProfileInfo> {
         let d = load();
-        let mut names: Vec<_> = d.scripts.iter().map(|s| s.profile.clone()).collect();
+        let who = owner();
+        let mut names: Vec<_> = d
+            .scripts
+            .iter()
+            .filter(|s| permitted(&d, &who, &s.profile))
+            .map(|s| s.profile.clone())
+            .collect();
         names.sort();
         names.dedup();
         names
@@ -548,7 +715,8 @@ impl Guest for Mock {
             .collect()
     }
     async fn check(profile: String, _overlay: String) -> Vec<Refusal> {
-        if load().scripts.iter().any(|s| s.profile == profile) {
+        let d = load();
+        if d.scripts.iter().any(|s| s.profile == profile) && permitted(&d, &owner(), &profile) {
             vec![]
         } else {
             vec![Refusal {
@@ -583,7 +751,13 @@ impl Guest for Mock {
         if serde_json::from_str::<serde_json::Value>(&overlay).is_err() {
             return Err(refusal("overlay", "invalid JSON"));
         }
+        if !permitted(&d, &who, &profile) {
+            return Err(refusal("profile", "caller is not pinned to this role"));
+        }
         let script = answer(&d, &profile, &input)?;
+        if script.outage {
+            return Err(Error::Backend("backend: scripted outage".into()));
+        }
         d.next += 1;
         let id = format!("mock-{}", d.next);
         let mut s = Session {
@@ -695,6 +869,9 @@ impl Guest for Mock {
         }
         let profile = get(&d, &session)?.profile.clone();
         let script = answer(&d, &profile, &input)?;
+        if script.outage {
+            return Err(Error::Backend("backend: scripted outage".into()));
+        }
         let s = get_mut(&mut d, &session)?;
         let before = s.entries.len();
         user_turn(s, &input);
@@ -805,6 +982,7 @@ mod tests {
                 subject: "[]".into(),
                 answer: r#"[{"type":"text","text":"yes"}]"#.into(),
                 failed: false,
+                outage: false,
             },
         );
         let p = page(&s, 0, None, 10).unwrap();
@@ -829,6 +1007,7 @@ mod tests {
                 subject: "[]".into(),
                 answer: "[]".into(),
                 failed: true,
+                outage: false,
             },
         );
         assert_eq!(
@@ -846,6 +1025,7 @@ mod tests {
                 subject: "[]".into(),
                 answer: "[]".into(),
                 failed: false,
+                outage: false,
             },
         );
         assert_eq!(page(&s, 0, None, 1).unwrap().last, 2);
@@ -895,6 +1075,9 @@ mod fake {
         }
         pub fn cancelled() -> bool {
             false
+        }
+        pub async fn on_cancel() {
+            std::future::pending::<()>().await
         }
     }
     pub mod state {
@@ -1044,6 +1227,125 @@ mod review_tests {
                 "fail".into()
             )),
             Err(RoleError::Unavailable(_))
+        ));
+    }
+    #[test]
+    fn ac2_pinned_role_denies_unpinned_client() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "item-1".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::allow("local/c5client".into(), "rater".into()).unwrap();
+        fake::who("local/c5observer");
+        assert!(ready(<Mock as Guest>::profiles()).is_empty());
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "denied".into(),
+                "rater".into(),
+                "item-1".into()
+            )),
+            Err(RoleError::NotAllowed(_))
+        ));
+        assert!(ready(<Mock as Guest>::list(None, 10)).unwrap().is_empty());
+        fake::who("local/c5client");
+        assert!(ready(<Mock as Guest>::role_turn(
+            "allowed".into(),
+            "rater".into(),
+            "item-1".into()
+        ))
+        .is_ok());
+    }
+    #[test]
+    fn ac2_scripted_outage_returns_unavailable_without_turn() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "item-1".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::outage("rater".into(), "item-outage".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "outage".into(),
+                "rater".into(),
+                "item-outage".into()
+            )),
+            Err(RoleError::Unavailable(_))
+        ));
+        assert!(ready(<Mock as Guest>::list(None, 10)).unwrap().is_empty());
+    }
+    #[test]
+    fn ac2_held_role_releases_or_cancels() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "item-cancel".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "item-cancel".into()).unwrap();
+        fake::who("local/c5client");
+        let mut future = Box::pin(<Mock as Guest>::role_turn(
+            "held".into(),
+            "rater".into(),
+            "item-cancel".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&load().sessions[0].turn).unwrap()["state"],
+            "running"
+        );
+        fake::who("page");
+        <Mock as ScriptGuest>::release("rater".into(), "item-cancel".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+    }
+    #[test]
+    fn ac2_drop_while_held_records_interrupted_turn() {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "item-cancel".into(), "[]".into(), false)
+            .unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "item-cancel".into()).unwrap();
+        fake::who("local/c5client");
+        let mut future = Box::pin(<Mock as Guest>::role_turn(
+            "held-drop".into(),
+            "rater".into(),
+            "item-cancel".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        drop(future);
+        let d = load();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&d.sessions[0].turn).unwrap()["stop"]["kind"],
+            "interrupted"
+        );
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "held-drop".into(),
+                "rater".into(),
+                "item-cancel".into()
+            )),
+            Err(RoleError::Failed(_))
         ));
     }
     #[test]

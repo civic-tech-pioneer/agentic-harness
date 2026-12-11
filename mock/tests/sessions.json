@@ -207,6 +207,36 @@
     {
       "call": "sessions.read",
       "args": {"session": "mock-2", "after": 0, "max": 10}
+    },
+    {
+      "call": "script.outage",
+      "args": {"profile": "rater", "subject": "item-outage"},
+      "returns": {"ok": null}
+    },
+    {
+      "call": "sessions.role-turn",
+      "args": {"key": "outage-key", "profile": "rater", "text": "item-outage"},
+      "returns": {"err": {"unavailable": "backend: scripted outage"}}
+    },
+    {
+      "call": "script.hold",
+      "args": {"profile": "rater", "subject": "item-cancel"},
+      "returns": {"ok": null}
+    },
+    {
+      "call": "script.release",
+      "args": {"profile": "rater", "subject": "item-cancel"},
+      "returns": {"ok": null}
+    },
+    {
+      "call": "script.allow",
+      "args": {"client": "local/c5client", "profile": "rater"},
+      "returns": {"ok": null}
+    },
+    {
+      "call": "sessions.role-turn",
+      "args": {"key": "denied-key", "profile": "rater", "text": "role prompt"},
+      "returns": {"err": {"not-allowed": "profile: caller is not pinned to this role"}}
     }
   ]
 }

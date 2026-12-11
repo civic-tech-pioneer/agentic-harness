@@ -32,6 +32,10 @@ interface sessions {
 
 interface script {
   install: func(profile: string, subject: string, answer: string, failed: bool) -> result<_, string>;
+  allow: func(client: string, profile: string) -> result<_, string>;
+  outage: func(profile: string, subject: string) -> result<_, string>;
+  hold: func(profile: string, subject: string) -> result<_, string>;
+  release: func(profile: string, subject: string) -> result<_, string>;
   clear: func() -> result<_, string>;
 }
 world mock {
