@@ -65,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - name: watane-dev from watane's Linux release (a mod's gate needs it)
-        if: needs.scope.outputs.code != 'false' && hashFiles('wit/world.wit') != ''
+        if: needs.scope.outputs.code != 'false' && hashFiles('kernel/wasm/wit/world.wit') != ''
         env:
           WATANE_VERSION: 0.1.5-rc.5
           # The archive's digest, pinned here: release assets can be replaced, a commit here cannot (S281 F1.1).
