@@ -359,7 +359,18 @@ fn ac4_idle_turn_entry_carries_seconds() {
 fn regress_s35_attach_mid_message_says_writing() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    // This accepted-limit check concerns the numbered host stream path. Direct
+    // start leaves no provider stream, so install the legacy seam explicitly.
+    let t = "t1".to_string();
+    let key = format!("stream/{t}");
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({"session": id, "kind": "provider"})).unwrap();
+    k.state.put(&key, bytes.clone()).unwrap();
+    let mut r = Record::load(&mut k.state, &id).unwrap();
+    r.add_stream(t.clone()).unwrap();
+    r.bytes += (key.len() + bytes.len()) as u64;
+    r.save(&mut k.state).unwrap();
+    k.host.next_stream = 1;
     let Attached::Live { stream: _ } = k.attach("alice", &id, 0).unwrap().value else {
         panic!("not live");
     };
