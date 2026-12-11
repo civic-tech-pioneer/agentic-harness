@@ -839,9 +839,11 @@ async fn drive_claude(
         Err(sessions::Error::Backend(cause.into()))
     }
     .await;
-    // Every non-completed exit after start owns an opaque provider session,
-    // including failed event setup, stopped checkpoints, and answer errors.
-    if result.is_err() {
+    // On caller cancellation Watane has already cancelled the nested provider call and
+    // aborted its host-owned Claude work. A new async mod call from this cancelled task
+    // cannot complete, so awaiting provider::interrupt here would strand the role key.
+    // Other non-completed exits still explicitly interrupt the provider session.
+    if result.is_err() && !caller::cancelled() {
         let _ = provider::interrupt(provider_session).await;
     }
     result
