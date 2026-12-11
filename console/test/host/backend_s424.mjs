@@ -106,9 +106,10 @@ try {
   const stopId = await until("second OpenAI session", async () => ok(await api(clientPage, "list"), "list").find((id) => id !== pausedId));
   await api(clientPage, "cancel", { session: stopId });
   const stopped = await spare.evaluate(() => window.__backendPending);
-  assert.ok(stopped?.err, `AGT-F-60: Stop returns typed failure: ${JSON.stringify(stopped)}`);
+  const stoppedKind = typeof stopped?.err === "string" ? stopped.err : Object.keys(stopped?.err ?? {})[0];
+  assert.equal(stoppedKind, "failed", `AGT-F-60: Stop returns failed role turn: ${JSON.stringify(stopped)}`);
   const stoppedPage = ok(await api(clientPage, "read", { session: stopId, after: 0, before: null, max: 256 }), "read stopped turn");
-  assert.ok(stoppedPage.entries.map((entry) => JSON.parse(entry)).some((entry) => entry.kind === "turn" && entry.body?.state === "idle"), "AGT-F-60: Stop leaves idle turn");
+  assert.ok(stoppedPage.entries.map((entry) => JSON.parse(entry)).some((entry) => entry.kind === "turn" && entry.body?.state === "idle" && entry.body?.stop?.kind === "interrupted"), "AGT-F-60: Stop records an interrupted turn");
   console.log("PASS S424 backend Stop cancels awaited OpenAI turn");
 
   ok(await call(manager, "manage.put-profile", { name: "stepcap", profile: '{"backend":"openai","model":"gpt-5","max-turns":1}' }), "store one-step profile");
