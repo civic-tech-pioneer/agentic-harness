@@ -1,12 +1,12 @@
 # Scripted agent sessions
 
-Test-only Watane mod exporting `mods:agent@0.1.0` `sessions`. It is installed in test homes and cloud previews, never published or offered as a participant backend. It has no provider, HTTP, or subscription grants.
+Test-only Watane mod exporting async `mods:agent/sessions@0.2.0`. It is installed in test homes and cloud previews, never published or offered as a participant backend. It has no provider, HTTP, or subscription grants.
 
 The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact `input` argument to `sessions.start` or `say`: ACP content blocks, or any other text, which is written as one text block. `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted start or `say` writes the user `message` and a running `turn` before the scripted agent `message` and `idle` `turn`, as the kernel does; input that is not a JSON array is written as one text block. `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
 
-To build and run its Watane contract test, use watane-dev built from Watane v0.1.5-rc.1
-(commit c480f1188516d0c5f7191084a07885f8f65c5d22). Older binaries, including the
-v0.1.5-rc.1 release archive's dev binary, rewrite `wit/deps/watane-host/host.wit` to an older copy. `watane-dev` builds the mock
+To build and run its Watane contract test, use watane-dev built from Watane v0.1.5-rc.5
+(commit 9a079907875ba54ebc81c80e6dc3d985b6c884e1). The source build embeds the
+host 0.2.0 WIT used by the mock. `watane-dev` builds the mock
 from vendored crates. A release install finds them beside its binary (`share/watane-dev/vendor`).
 A watane-dev built from source, or a release that lacks that folder (watane-dev then reports
 "the crate allowlist ... is missing"), needs the vendor folder made once per watane-dev version,
@@ -28,7 +28,7 @@ watane-dev test --json
 ```
 
 A capability test installs this mod in a disposable home, links its
-`mods:agent@0.1.0/sessions` import to the mock, opens the mock page to install
+`mods:agent/sessions@0.2.0` import to the mock, opens the mock page to install
 its role/subject answers, then runs its ordinary client calls. The production
 kernel is installed in a separate home and uses the same client WIT. The
 mock's `script` export is fixture control, not a capability client grant.
@@ -43,7 +43,7 @@ A capability's `watane-dev test` contract cannot call this other mod's page;
 use the served browser for script setup. The extra `script` import suggested
 by `watane-dev add` is fixture control and should not be imported by clients.
 
-`wit/deps/watane-host/host.wit` must stay byte for byte the copy the consumers (attitudes, rating)
-carry; otherwise their `watane-dev add` of the mock fails with "provider dependency differs".
+`wit/deps/watane-host/{host,accounts}.wit` must stay byte for byte the rc.5 copies
+carried by the kernel and providers; otherwise `watane-dev add` fails with "provider dependency differs".
 `factory/check-host-wit.sh` (in the gate) and mock-ci check it. `ui/page.test.mjs` pins the page's
 feedback (`node --test mock/ui/page.test.mjs`, in the gate).
