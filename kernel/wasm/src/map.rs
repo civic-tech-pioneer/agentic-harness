@@ -314,11 +314,10 @@ mod s170_tests {
             6,
             "without the forwarding it was not-owner"
         );
-        assert!(
-            h.calls
-                .iter()
-                .any(|c| matches!(c, HostCall::AccessAsk { .. }))
-        );
+        assert!(h
+            .calls
+            .iter()
+            .any(|c| matches!(c, HostCall::AccessAsk { .. })));
         assert!(st.get_keys().iter().any(|k| k == "manage-ask"));
     }
 
