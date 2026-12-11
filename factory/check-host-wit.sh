@@ -1,19 +1,19 @@
 #!/bin/sh
-# S287 (#241, #242): each host WIT this project's mods carry must be the bytes the consumers carry,
-# or a consumer's `watane-dev add` of the mock fails ("provider dependency differs"), and
-# watane-dev rewrites a copy in place (the C5 suite's `add` of provider/ did) and dirties the checkout.
-# The reference: watane v0.1.5-rc.1 host/wit/host.wit, the copy attitudes and rating carry on
-# main. When watane changes it, copy theirs to every file below byte for byte and update the hash;
-# mock-ci compares the mock's copy with their main copies too.
-want=79095112f9a9b10c7b904d10935dac654146fd66e71f893be0e852aae8346108
+# The canonical bytes are Watane v0.1.5-rc.5 host/wit/v0.2.0/{host,accounts}.wit.
+# Every mod carries host.wit; a mod importing accounts carries accounts.wit too.
+host_want=d5a21a902f375cee4b8ae11beaa636c8da552a178967896dbf3722bd307ecffe
+accounts_want=d2da13dd171dffe4ce0145f47f1f7b6f74aa460010e6023cdac94d88d0ca5303
 root=$(cd "$(dirname "$0")/.." && pwd)
 bad=0
-for mod in mock kernel/wasm provider provider-checked; do
-  file=$root/$mod/wit/deps/watane-host/host.wit
+check_copy() {
+  mod=$1
+  name=$2
+  want=$3
+  file=$root/$mod/wit/deps/watane-host/$name
   if [ ! -f "$file" ]; then
-    echo "$mod/wit/deps/watane-host/host.wit is missing" >&2
+    echo "$mod/wit/deps/watane-host/$name is missing" >&2
     bad=1
-    continue
+    return
   fi
   if command -v sha256sum >/dev/null 2>&1; then
     got=$(sha256sum "$file" | cut -d' ' -f1)
@@ -21,12 +21,18 @@ for mod in mock kernel/wasm provider provider-checked; do
     got=$(shasum -a 256 "$file" | cut -d' ' -f1)
   fi
   if [ "$got" != "$want" ]; then
-    echo "$mod/wit/deps/watane-host/host.wit differs from the consumers' copy: sha256 $got, want $want" >&2
+    echo "$mod/wit/deps/watane-host/$name differs from Watane rc.5: sha256 $got, want $want" >&2
     bad=1
+  fi
+}
+for mod in mock kernel/wasm provider provider-checked; do
+  check_copy "$mod" host.wit "$host_want"
+  if grep -Eq '^[[:space:]]*import[[:space:]]+watane:host/accounts@0\.2\.0' "$root/$mod/wit/world.wit"; then
+    check_copy "$mod" accounts.wit "$accounts_want"
   fi
 done
 if [ "$bad" != 0 ]; then
-  echo "copy wit/deps/watane-host/host.wit from attitudes or rating main over each file named above" >&2
+  echo "copy the named WIT files from Watane rc.5 host/wit/v0.2.0" >&2
   exit 1
 fi
-echo "host.wit copies match the consumers' copy"
+echo "host.wit and imported accounts.wit copies match Watane rc.5"
