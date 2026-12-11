@@ -5452,7 +5452,11 @@ impl<S: State, H: Host> Kernel<S, H> {
             if retry || resume {
                 // A driven response keeps its due time for the owner drive. Timer firings
                 // must never issue a model request outside that drive.
-                if !rec.drive_active {
+                if rec.drive_active && resume && !self.may_work(&rec.owner.clone(), &rec) {
+                    rec.deadlines.retain(|d| d.what != "resume");
+                    self.turn_to(&mut rec, acct.past, Turn::Paused { until: None }, now, work)?;
+                    rec.drive_active = false;
+                } else if !rec.drive_active {
                     let was = rec.turn.is_active();
                     rec.deadlines
                         .retain(|d| !(d.at <= now && (d.what == "retry" || d.what == "resume")));
