@@ -1,21 +1,25 @@
-package mods:c5client@0.1.0;
+package mods:c5client@0.2.0;
 
-/// Test-only C5 caller (S239). Every function forwards to the linked sessions provider.
+/// Test-only C5 caller (S424-14). Every function forwards to the linked sessions provider.
 interface api {
-  profiles: func() -> list<string>;
-  check: func(profile: string, overlay: string) -> list<string>;
-  start: func(key: string, profile: string, input: string) -> result<string, string>;
+  identity: async func() -> string;
+  record role-answer { session: string, turn: u64, answer: string }
+  variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
+  role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
+  profiles: async func() -> list<string>;
+  check: async func(profile: string, overlay: string) -> list<string>;
   record transcript-page { entries: list<string>, last: u64 }
-  read: func(session: string, after: u64, before: option<u64>, max: u32) -> result<transcript-page, string>;
-  attach: func(session: string, after: u64, caps: string) -> result<string, string>;
-  attach-items: func() -> list<string>;
-  delete: func(session: string) -> result<_, string>;
-  %list: func() -> result<list<string>, string>;
+  read: async func(session: string, after: u64, before: option<u64>, max: u32) -> result<transcript-page, string>;
+  say: async func(session: string, key: string, input: string) -> result<u64, string>;
+  attach: async func(session: string, after: u64, caps: string) -> stream<list<u8>>;
+  drive: async func(session: string) -> result<_, string>;
+  cancel: async func(session: string);
+  delete: async func(session: string) -> result<_, string>;
+  %list: async func() -> result<list<string>, string>;
 }
 
 world client {
-  import mods:agent/sessions@0.1.0;
-  import watane:host/state@0.1.0;
+  import mods:agent/sessions@0.2.0;
+  import watane:host/caller@0.2.0;
   export api;
-  export watane:host/stream-sink@0.1.0;
 }
