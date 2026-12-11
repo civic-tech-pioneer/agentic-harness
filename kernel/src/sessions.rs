@@ -264,6 +264,12 @@ enum RoleStored {
     },
 }
 
+#[derive(Clone, Copy)]
+enum StartKind<'a> {
+    Session(Option<&'a str>),
+    Role,
+}
+
 /// One owner-checked, read-only view for a direct attachment. The wrapper registers its
 /// watcher under the same order gate as this read, then sends replay and the current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -2359,7 +2365,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         overlay: &str,
         input: &str,
     ) -> Result<Called<String>, KernelError> {
-        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, None, false))
+        self.guarded(|k| {
+            k.start_call(
+                caller,
+                key,
+                profile,
+                overlay,
+                input,
+                StartKind::Session(None),
+            )
+        })
     }
 
     /// Commits the first, state-only role turn under its own durable key kind.
@@ -2508,7 +2523,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // literal text, never an input block supplied by the caller.
         let input = json!([{"type":"text","text":text}]).to_string();
         let started = self
-            .start_call(owner, key, profile, "{}", &input, None, true)
+            .start_call(owner, key, profile, "{}", &input, StartKind::Role)
             .map_err(RoleFailure::from_kernel)?;
         Ok(RoleBegin::Pending {
             session: started.value,
@@ -2732,7 +2747,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         input: &str,
         folder: &str,
     ) -> Result<Called<String>, KernelError> {
-        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, Some(folder), false))
+        self.guarded(|k| {
+            k.start_call(
+                caller,
+                key,
+                profile,
+                overlay,
+                input,
+                StartKind::Session(Some(folder)),
+            )
+        })
     }
 
     fn start_call(
@@ -2742,9 +2766,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         profile: &str,
         overlay: &str,
         input: &str,
-        folder: Option<&str>,
-        role: bool,
+        kind: StartKind<'_>,
     ) -> Result<Called<String>, KernelError> {
+        let role = matches!(kind, StartKind::Role);
+        let folder = match kind {
+            StartKind::Session(folder) => folder,
+            StartKind::Role => None,
+        };
         check_key(key)?;
         let _slots = self.begin()?;
         if !role {
