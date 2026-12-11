@@ -694,23 +694,37 @@ fn ac8_the_owner_streams_end_stores_later_drive_entries_without_pushing() {
 }
 
 #[test]
-fn ac9_after_a_restart_the_old_keys_go_and_attach_works() {
+fn ac9_after_a_restart_a_fresh_snapshot_replays_without_a_stale_watcher() {
     let mut k = kernel();
     let id = started(&mut k);
-    let o = attach(&mut k, &id, 0);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let before = k.attach_snapshot("alice", &id, 0).unwrap();
+    assert!(live(&mut k, &id).is_none());
     k.host.generation = 2;
     k.timer("restart");
     k.timer("restart");
-    assert!(live(&mut k, &id).is_none());
-    assert!(k.state.get(&format!("stream/{o}")).is_none());
+    assert!(!rec(&mut k, &id).drive_active);
+    assert_eq!(
+        k.drive_claude_event("alice", &id, turn, ProviderEvent::Out(message("late")))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
     let sent = k.host.calls.len();
     k.say("alice", &id, "q", "again").unwrap();
     assert!(!k.host.calls[sent..]
         .iter()
-        .any(|c| matches!(c, HostCall::Push { stream, .. } if *stream == o)));
-    let o2 = attach(&mut k, &id, 0);
-    assert_ne!(o2, o);
-    assert_eq!(live(&mut k, &id).as_deref(), Some(o2.as_str()));
+        .any(|c| matches!(c, HostCall::Push { .. })));
+    let after = k.attach_snapshot("alice", &id, before.through).unwrap();
+    assert!(after.through > before.through);
+    assert_eq!(after.replay.len() as u64, after.through - before.through);
+    assert!(after.replay.iter().any(|e| e.contains("again")));
+    assert_eq!(after.queue["inputs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        k.attach_snapshot("bob", &id, 0).unwrap_err().code(),
+        "not-owner"
+    );
+    assert!(live(&mut k, &id).is_none());
 }
 
 #[test]
