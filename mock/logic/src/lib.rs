@@ -937,8 +937,8 @@ impl Guest for Mock {
             .last()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
             .and_then(|v| {
-                (v["type"] == "synced")
-                    .then(|| v["through"].as_u64())
+                (v["_meta"]["watane"]["type"] == "synced")
+                    .then(|| v["_meta"]["watane"]["through"].as_u64())
                     .flatten()
             });
         let valid = through.is_some();
