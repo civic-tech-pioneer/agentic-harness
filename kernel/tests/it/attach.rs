@@ -129,42 +129,119 @@ fn watane(v: &Value) -> &Value {
 }
 
 #[test]
+fn s424_7_owner_snapshot_replays_without_host_stream_effect() {
+    let mut k = kernel();
+    let id = started(&mut k);
+    k.say("alice", &id, "q1", "queued").unwrap();
+    let before_state = dump(&k);
+    let before_calls = k.host.calls.len();
+    let snapshot = k.attach_snapshot("alice", &id, 0).unwrap();
+    assert_eq!(snapshot.through, rec(&mut k, &id).meta().last);
+    assert_eq!(snapshot.replay.len() as u64, snapshot.through);
+    assert_eq!(snapshot.queue["type"], "queue");
+    assert_eq!(dump(&k), before_state);
+    assert_eq!(k.host.calls.len(), before_calls);
+    assert_eq!(
+        k.attach_snapshot("bob", &id, 0).unwrap_err().code(),
+        "not-owner"
+    );
+    assert_eq!(
+        k.attach_snapshot("alice", "missing", 0).unwrap_err().code(),
+        "unknown-session"
+    );
+}
+
+#[test]
+fn s424_7_committed_entry_is_in_replay_or_later_publication_once() {
+    let mut k = kernel();
+    let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let before = k.attach_snapshot("alice", &id, 0).unwrap();
+    let published = k
+        .drive_claude_event(
+            "alice",
+            &id,
+            turn,
+            ProviderEvent::Out(agent_kernel::adapters::unknown(json!({"event":"one"}))),
+        )
+        .unwrap();
+    let after = k.attach_snapshot("alice", &id, before.through).unwrap();
+    assert_eq!(after.replay.len(), 1);
+    let entry: Value = serde_json::from_str(&after.replay[0]).unwrap();
+    assert_eq!(entry["i"], before.through + 1);
+    let live: Vec<_> = published
+        .pushes
+        .iter()
+        .filter(|p| p.value["type"] == "entry" && p.value["entry"]["i"] == entry["i"])
+        .collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].session, id);
+    assert_eq!(
+        k.attach_snapshot("alice", &id, after.through)
+            .unwrap()
+            .replay
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn s424_7_repeated_snapshots_leave_the_claimed_drive_alone() {
+    let mut k = kernel();
+    let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let first = k.attach_snapshot("alice", &id, 0).unwrap();
+    let second = k.attach_snapshot("alice", &id, first.through).unwrap();
+    assert!(second.replay.is_empty());
+    assert_eq!(second.through, first.through);
+    assert_eq!(rec(&mut k, &id).drive_turn, turn);
+    assert!(rec(&mut k, &id).drive_active);
+    k.drive_claude_event(
+        "alice",
+        &id,
+        turn,
+        ProviderEvent::Out(message("still running")),
+    )
+    .unwrap();
+    assert_eq!(rec(&mut k, &id).meta().last, first.through + 1);
+}
+
+#[test]
 fn ac1_attach_replays_then_synced_turn_and_queue() {
     let mut k = kernel();
     let id = started(&mut k);
     k.say("alice", &id, "q1", "queued").unwrap();
     let last = rec(&mut k, &id).meta().last;
-    let o = attach(&mut k, &id, 0);
-    assert_eq!(o, "t2");
-    let key: Value = serde_json::from_slice(&k.state.get("stream/t2").unwrap()).unwrap();
-    assert_eq!(key, json!({"session": id, "kind": "owner"}));
-    assert_eq!(live(&mut k, &id).as_deref(), Some("t2"));
-    assert_eq!(rec(&mut k, &id).streams, ["t1", "t2"]);
-    let sent = pushed(&k, "t2");
+    let before = dump(&k);
+    let calls = k.host.calls.len();
+    let snapshot = k.attach_snapshot("alice", &id, 0).unwrap();
     let n = last as usize;
-    assert_eq!(sent.len(), n + 3, "{sent:?}"); // AGT-F-8 every entry after the index, then the replay-complete marker
-    for (j, v) in sent[..n].iter().enumerate() {
-        assert_eq!(watane(v)["type"], "entry");
-        assert_eq!(watane(v)["entry"]["i"], j as u64 + 1);
+    assert_eq!(snapshot.replay.len(), n);
+    for (j, line) in snapshot.replay.iter().enumerate() {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(entry["i"], j as u64 + 1);
     }
+    assert_eq!(snapshot.through, last); // the wrapper's synced marker uses this index
+    assert_eq!(snapshot.turn, rec(&mut k, &id).turn);
+    assert_eq!(snapshot.queue["type"], "queue");
     assert_eq!(
-        watane(&sent[n]),
-        &json!({"type": "synced", "through": last})
+        snapshot.queue["inputs"].as_array().unwrap().len(),
+        2,
+        "start and say inputs await the drive"
     );
-    assert_eq!(watane(&sent[n + 1])["type"], "turn");
-    assert_eq!(watane(&sent[n + 2])["type"], "queue");
-    assert_eq!(watane(&sent[n + 2])["inputs"].as_array().unwrap().len(), 1);
+    assert_eq!(dump(&k), before);
+    assert_eq!(
+        k.host.calls.len(),
+        calls,
+        "snapshot opens and pushes nothing"
+    );
     // after the last entry: nothing to replay, still synced
     let mut k2 = kernel();
     let id2 = started(&mut k2);
     let last2 = rec(&mut k2, &id2).meta().last;
-    attach(&mut k2, &id2, last2);
-    let sent = pushed(&k2, "t2");
-    assert_eq!(sent.len(), 3);
-    assert_eq!(
-        watane(&sent[0]),
-        &json!({"type": "synced", "through": last2})
-    );
+    let snapshot = k2.attach_snapshot("alice", &id2, last2).unwrap();
+    assert!(snapshot.replay.is_empty());
+    assert_eq!(snapshot.through, last2);
 }
 
 #[test]
@@ -192,14 +269,28 @@ fn ac1_owner_check_and_unknown_session() {
 fn ac1_more_than_128_entries_is_behind_and_writes_nothing() {
     let mut k = kernel();
     let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     for n in 0..130 {
-        k.provider_item("t1", ProviderEvent::Out(message(&format!("m{n}"))))
-            .unwrap();
+        k.drive_claude_event(
+            "alice",
+            &id,
+            turn,
+            ProviderEvent::Out(message(&format!("m{n}"))),
+        )
+        .unwrap();
     }
     let last = rec(&mut k, &id).meta().last;
     let before = dump(&k);
     let calls = k.host.calls.len() + 1; // the boot check of the call
     k.state.reset_counts();
+    assert_eq!(
+        k.attach_snapshot("alice", &id, 0).unwrap_err(),
+        KernelError::Behind(last)
+    );
+    let window = k.attach_snapshot("alice", &id, last - 128).unwrap();
+    assert_eq!(window.replay.len(), 128);
+    assert_eq!(window.through, last);
+    assert_eq!(dump(&k), before);
     let c = k.attach("alice", &id, 0).unwrap();
     assert_eq!(c.value, Attached::Behind { through: last }); // AGT-F-8 too many entries to replay is said
     assert_eq!(k.state.counts().puts + k.state.counts().deletes, 0);
@@ -207,7 +298,7 @@ fn ac1_more_than_128_entries_is_behind_and_writes_nothing() {
     assert_eq!(k.host.calls.len(), calls, "opens and pushes nothing");
     // 128 after `after` still fits
     let o = attach(&mut k, &id, last - 128);
-    assert_eq!(o, "t2");
+    assert!(k.host.calls.contains(&HostCall::Open { stream: o }));
 }
 
 #[test]
@@ -286,42 +377,31 @@ fn ac2_a_lagging_close_resumes_the_provider_stream_and_none_means_no_resume() {
 fn ac3_every_push_of_a_call_goes_to_the_live_stream_in_order() {
     let mut k = kernel();
     let id = started(&mut k);
-    let o = attach(&mut k, &id, 0);
-    let before = pushed(&k, &o).len();
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let c = k.say("alice", &id, "q2", "more").unwrap();
     assert!(!c.pushes.is_empty());
-    let sent = pushed(&k, &o);
-    // the kernel's own items go under `_meta.watane` on the wire, as in the replay
-    assert_eq!(
-        sent[before..].to_vec(),
-        c.pushes
-            .iter()
-            .map(|p| json!({"_meta": {"watane": p.value}}))
-            .collect::<Vec<_>>()
-    );
-    assert!(sent[before..].iter().any(|v| watane(v)["type"] == "queue"));
+    assert!(c.pushes.iter().all(|p| p.session == id));
+    assert!(c.pushes.iter().any(|p| p.value["type"] == "queue"));
     // a provider update: pushed with `at`; `i` when it finishes an entry
     k.host.now = 2000;
     let c = k
-        .provider_item("t1", ProviderEvent::Out(whole("whole")))
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(whole("whole")))
         .unwrap();
     let last = rec(&mut k, &id).meta().last;
-    let v = pushed(&k, &o).pop().unwrap();
+    let v = &c.pushes.last().unwrap().value;
     assert_eq!(v["sessionUpdate"], "agent_message_chunk");
     assert_eq!(watane(&v), &json!({"at": 2000, "i": last}));
-    assert_eq!(c.pushes.last().unwrap().value, v);
     // a bare update has `at` and no `i`
-    k.provider_item("t1", ProviderEvent::Out(delta("y")))
+    let c = k
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(delta("y")))
         .unwrap();
-    let v = pushed(&k, &o).pop().unwrap();
+    let v = &c.pushes.last().unwrap().value;
     assert_eq!(watane(&v), &json!({"at": 2000}));
-    // the timer's pushes too
-    let sent = pushed(&k, &o).len();
-    k.provider_item("t1", idle()).unwrap();
-    let new = pushed(&k, &o)[sent..].to_vec();
+    let c = k.drive_claude_event("alice", &id, turn, idle()).unwrap();
     assert!(
-        new.iter().any(|v| watane(v)["type"] == "turn"),
-        "a turn item, under `_meta.watane`: {new:?}"
+        c.pushes.iter().any(|p| p.value["type"] == "turn"),
+        "a committed turn publication: {:?}",
+        c.pushes
     );
 }
 

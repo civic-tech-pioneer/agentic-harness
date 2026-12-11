@@ -212,6 +212,17 @@ pub enum Attached {
     Behind { through: u64 },
 }
 
+/// One owner-checked, read-only view for a direct attachment. The wrapper registers its
+/// watcher under the same order gate as this read, then sends replay and the current state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachSnapshot {
+    pub replay: Vec<String>,
+    pub through: u64,
+    pub turn: Turn,
+    pub queue: Value,
+    pub usage: Option<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// A turn's input for the session's live provider `stream` (`direct`: the host's own, 2.1).
@@ -4106,6 +4117,45 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(Called {
             value: intents,
             pushes: self.flush(work, live.as_deref()),
+        })
+    }
+
+    /// An owner-checked snapshot for a direct attachment. It opens no host stream and writes no
+    /// session state. The wrapper's order gate must cover this read and watcher registration.
+    pub fn attach_snapshot(
+        &mut self,
+        caller: &str,
+        session: &str,
+        after: u64,
+    ) -> Result<AttachSnapshot, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        let mut meta = rec.meta();
+        let replay = match Transcript::new(&mut self.state, &rec.id, &mut meta).replay(after) {
+            Replay::Entries(lines) => lines,
+            Replay::Behind { through } => return Err(KernelError::Behind(through)),
+        };
+        let queue = Queue::load(&mut self.state, &rec.id).push_value();
+        let mut turn = rec.turn.clone();
+        if rec.backend == "openai" {
+            if let Turn::Running { activity, .. } = &mut turn {
+                *activity = self.openai_activity(&rec);
+            }
+        }
+        if rec.requested_folder.is_some() {
+            if let Turn::Running { activity, .. } = &mut turn {
+                *activity = self
+                    .live_provider(&rec)
+                    .and_then(|stream| self.provider_key(&stream))
+                    .and_then(|key| key.consent)
+                    .map(|what| crate::record::Activity::Consent { what });
+            }
+        }
+        Ok(AttachSnapshot {
+            replay,
+            through: meta.last,
+            turn,
+            queue,
+            usage: rec.usage,
         })
     }
 
