@@ -2,25 +2,28 @@ import assert from "node:assert/strict";
 
 export const input = "item-1";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function bounded(what, read, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${what}`)), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function until(what, read, ms = 20_000) {
   const end = Date.now() + ms; let last;
   while (Date.now() < end) {
-    try { last = await read(); if (last) return last; } catch (error) { last = String(error); }
+    try { last = await bounded(what, read, Math.max(1, end - Date.now())); if (last) return last; } catch (error) { last = String(error); }
     await sleep(100);
   }
   throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
 }
 async function call(page, fn, args = {}) {
   const name = `${fn}${args.key ? ` key=${args.key}` : ""}${args.session ? ` session=${args.session}` : ""}`;
-  let timer;
-  try {
-    return await Promise.race([
-      page.evaluate(([method, value]) => window.watane.call(method, value), [fn, args]),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: C5 served call ${name}`)), 30_000); }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return bounded(`C5 served call ${name}`, () => page.evaluate(([method, value]) => window.watane.call(method, value), [fn, args]), 30_000);
 }
 const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
 

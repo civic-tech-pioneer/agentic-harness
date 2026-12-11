@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch } from "../slow-kit.mjs";
 import { NotRun } from "./outcome.mjs";
-import { conformance, input, ok } from "./c5_conformance.mjs";
+import { bounded, conformance, input, ok } from "./c5_conformance.mjs";
 
 const consoleDir = fileURLToPath(new URL("../..", import.meta.url));
 const root = join(consoleDir, "..");
@@ -29,7 +29,7 @@ function dev(dir, ...args) {
 async function until(what, f, ms = 20_000) {
   const end = Date.now() + ms; let last;
   while (Date.now() < end) {
-    try { last = await f(); if (last) return last; } catch (e) { last = e; }
+    try { last = await bounded(what, f, Math.max(1, end - Date.now())); if (last) return last; } catch (e) { last = e; }
     await sleep(200);
   }
   throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
@@ -55,7 +55,7 @@ async function pageAt(browser, url, label) {
   }
   return page;
 }
-const call = (page, fn, args = {}) => page.evaluate(([fn, args]) => window.watane.call(fn, args), [fn, args]);
+const call = (page, fn, args = {}) => bounded(`C5 setup call ${fn}`, () => page.evaluate(([method, value]) => window.watane.call(method, value), [fn, args]), 30_000);
 const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
 
 let browser, preview, activeClient;
@@ -72,6 +72,7 @@ try {
   if (!existsSync(mockBuilt)) dev(join(root, "mock"), "test");
   const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
   for (const label of legs) {
+    console.log(`C5 ${label}: staging served fixture`);
     const folder = join(temp, label); const agent = join(folder, "agent");
     const client = join(folder, "c5client");
     stage(join(root, label === "mock" ? "mock" : "kernel/wasm"), agent);
@@ -94,6 +95,7 @@ try {
       assert.equal(contract.failed, 0, `c5client contract: ${JSON.stringify(contract.failures)}`);
     }
     preview = dev(client, "serve", "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
+    console.log(`C5 ${label}: preview ready`);
     activeClient = client;
     const clientPage = await pageAt(browser, pageOf(preview, "c5client"), "C5 client");
     const sparePage = await pageAt(browser, pageOf(preview, "c5client"), "second C5 client tab");
@@ -138,6 +140,7 @@ try {
       };
     }
     await conformance(clientPage, label, agentPage, sparePage, prepareCase);
+    console.log(`C5 ${label}: stopping preview`);
     await prepareCase("item-cancel"); // restores a parked fake binary after an outage
     await clientPage.close(); await agentPage.close();
     dev(client, "serve", "--stop");
