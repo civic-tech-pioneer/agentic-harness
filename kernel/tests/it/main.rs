@@ -22,6 +22,7 @@ mod asks;
 mod attach;
 mod broker;
 mod check;
+mod drive_resume;
 mod errors;
 mod example;
 mod fixture_access;
