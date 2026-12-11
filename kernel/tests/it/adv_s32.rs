@@ -2,6 +2,7 @@
 
 use agent_kernel::active::Slots;
 use agent_kernel::*;
+use serde_json::json;
 
 type K = Kernel<MemState, FakeHost>;
 
@@ -33,30 +34,38 @@ fn claude_kernel() -> K {
     k
 }
 
-/// `stream-sink.ended` returns nothing, so it cannot defer (host 19.1); the wrapper
-/// (`kernel/wasm/src/component.rs`) maps it to `provider_item(s, Ended)` and drops the answer.
-/// With the owner's live stream full (a page that stopped reading), `provider_item` answers
-/// `Defer` and discards every write: the provider stream's end is lost for good. The session
-/// stays `running` with nothing driving it, the dead stream keeps its `stream/` key and its
-/// provider slot (kernel's and owner's), against 9.4 "Outside an item call it cannot defer:
-/// it closes that stream `lagging`".
-#[test]
-fn adv_s32_ended_on_a_full_owner_stream_is_lost() {
-    let mut k = claude_kernel();
+// Numbered provider callbacks remain a compatibility seam. A direct drive does not create
+// `stream/t1`, so these adversarial tests install that old stream explicitly.
+fn legacy_provider(k: &mut K, id: &str) {
+    let bytes = serde_json::to_vec(&json!({"session": id, "kind": "provider"})).unwrap();
+    k.state.put("stream/t1", bytes.clone()).unwrap();
+    let mut rec = Record::load(&mut k.state, id).unwrap();
+    rec.add_stream("t1".into()).unwrap();
+    rec.bytes += ("stream/t1".len() + bytes.len()) as u64;
+    rec.save(&mut k.state).unwrap();
+    k.host.next_stream = 1;
+}
+
+fn started_legacy(k: &mut K) -> (String, String, String) {
     let id = k
         .start("alice", "k1", "p", "{}", r#"[{"type":"text","text":"hi"}]"#)
         .unwrap()
         .value;
-    let o = match k.attach("alice", &id, 0).unwrap().value {
+    k.drive_begin("alice", &id).unwrap();
+    legacy_provider(k, &id);
+    let owner = match k.attach("alice", &id, 0).unwrap().value {
         Attached::Live { stream } => stream,
         other => panic!("{other:?}"),
     };
-    let t = Record::load(&mut k.state, &id)
-        .unwrap()
-        .streams
-        .into_iter()
-        .find(|s| *s != o)
-        .expect("the provider stream");
+    (id, owner, "t1".into())
+}
+
+/// A full owner stream must not defer an ended callback that cannot be replayed. The legacy
+/// provider key and slot go away, and the turn leaves running/waiting.
+#[test]
+fn adv_s32_ended_on_a_full_owner_stream_is_not_lost() {
+    let mut k = claude_kernel();
+    let (id, o, t) = started_legacy(&mut k);
     k.host.full.insert(o.clone());
     let r = k.provider_item(&t, ProviderEvent::Ended).unwrap().value;
     let rec = Record::load(&mut k.state, &id).unwrap();
@@ -79,20 +88,7 @@ fn adv_s32_ended_on_a_full_owner_stream_is_lost() {
 #[test]
 fn validator_s32_fix1_ended_closes_a_full_owner_stream_lagging() {
     let mut k = claude_kernel();
-    let id = k
-        .start("alice", "k1", "p", "{}", r#"[{"type":"text","text":"hi"}]"#)
-        .unwrap()
-        .value;
-    let o = match k.attach("alice", &id, 0).unwrap().value {
-        Attached::Live { stream } => stream,
-        other => panic!("{other:?}"),
-    };
-    let t = Record::load(&mut k.state, &id)
-        .unwrap()
-        .streams
-        .into_iter()
-        .find(|s| *s != o)
-        .expect("the provider stream");
+    let (id, o, t) = started_legacy(&mut k);
     let last = Record::load(&mut k.state, &id).unwrap().next_index;
     k.host.full.insert(o.clone());
     let c = k.provider_ended(&t).unwrap();
