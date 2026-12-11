@@ -216,11 +216,31 @@ fn calls_of(k: &mut K, root: &str) -> usize {
 
 /// The outputs the root's next request carries after the owner says something to it.
 fn root_outputs_after_say(k: &mut K, root: &str) -> Vec<(String, String)> {
-    let n = bodies(k).len();
     k.say("alice", root, "after", MORE).unwrap();
-    let b = bodies(k);
-    assert_eq!(b.len(), n + 1, "the say sends one request");
-    outputs(b.last().unwrap())
+    let intent = k.drive_begin("alice", root).unwrap();
+    let request: Value =
+        serde_json::from_str(intent.request.as_deref().expect("driven request")).unwrap();
+    let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    outputs(&body)
+}
+
+fn complete_child(k: &mut K, child: &str, message: &str) {
+    let turn = k.drive_begin("alice", child).unwrap().turn;
+    k.drive_openai_head("alice", child, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", child, turn, &done(&[text(message)], Some((10, 5))))
+        .unwrap();
+}
+
+fn root_followup_outputs(k: &mut K, root: &str) -> Vec<(String, String)> {
+    let turn = rec(k, root).drive_turn;
+    let next = k.drive_openai_end("alice", root, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected root follow-up: {next:?}")
+    };
+    let request: Value = serde_json::from_str(&request).unwrap();
+    let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    outputs(&body)
 }
 
 fn out(o: &[(String, String)], call: &str) -> String {
@@ -374,20 +394,18 @@ fn ac2_delete_of_a_root_cancels_each_child_and_keeps_their_records() {
 fn ac3_cancel_of_a_live_child_aborts_the_roots_call_once_and_the_root_goes_on() {
     let mut k = kernel("");
     let (root, a, b) = root_with_two(&mut k);
+    k.drive_begin("alice", &a).unwrap();
     let by = start_bystander(&mut k);
     k.state.reset_counts();
     k.cancel("alice", &a).unwrap();
     assert_bounded(&k, &by);
     assert_eq!(calls_of(&mut k, &root), 1);
     assert_eq!(children(&mut k, &root), std::slice::from_ref(&b));
-    let n = bodies(&k).len();
     // No request yet: the other call is still out. A second cancel resolves nothing.
     k.cancel("alice", &a).unwrap();
     assert_eq!(calls_of(&mut k, &root), 1);
-    reply(&mut k, &b, &[text("B done")]);
-    let bs = bodies(&k);
-    assert_eq!(bs.len(), n + 1, "the root's one follow-up request");
-    let o = outputs(bs.last().unwrap());
+    complete_child(&mut k, &b, "B done");
+    let o = root_followup_outputs(&mut k, &root);
     assert_eq!(out(&o, "c1"), "aborted");
     assert!(out(&o, "c2").contains("B done"));
     assert_eq!(o.len(), 2);
@@ -397,12 +415,12 @@ fn ac3_cancel_of_a_live_child_aborts_the_roots_call_once_and_the_root_goes_on() 
 fn ac3_delete_of_a_live_child_aborts_the_roots_call_once() {
     let mut k = kernel("");
     let (root, a, b) = root_with_two(&mut k);
+    k.drive_begin("alice", &a).unwrap();
     k.delete("alice", &a).unwrap();
     assert_eq!(calls_of(&mut k, &root), 1);
     assert_eq!(children(&mut k, &root), std::slice::from_ref(&b));
-    reply(&mut k, &b, &[text("B done")]);
-    let bs = bodies(&k);
-    let o = outputs(bs.last().unwrap());
+    complete_child(&mut k, &b, "B done");
+    let o = root_followup_outputs(&mut k, &root);
     assert_eq!(out(&o, "c1"), "aborted");
     assert!(out(&o, "c2").contains("B done"));
 }
@@ -411,10 +429,11 @@ fn ac3_delete_of_a_live_child_aborts_the_roots_call_once() {
 fn ac3_interrupt_of_a_live_child_resolves_the_call_interrupted() {
     let mut k = kernel("");
     let (root, a, b) = root_with_two(&mut k);
+    k.drive_begin("alice", &a).unwrap();
     k.interrupt("alice", &a, None).unwrap();
     assert_eq!(stop_of(&mut k, &a), Stop::Interrupted);
-    reply(&mut k, &b, &[text("B done")]);
-    let o = outputs(bodies(&k).last().unwrap());
+    complete_child(&mut k, &b, "B done");
+    let o = root_followup_outputs(&mut k, &root);
     assert_eq!(
         serde_json::from_str::<Value>(&out(&o, "c1")).unwrap(),
         json!({"err":{"code":"interrupted","session":a}})

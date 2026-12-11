@@ -223,6 +223,31 @@ fn root_with_two(k: &mut K) -> (String, String, String) {
     (root, kids[0].clone(), kids[1].clone())
 }
 
+fn one_driven_child(k: &mut K) -> (String, String) {
+    let root = start_root(k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[task("c1", "foreman", "x")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
+    let child = children(k, &root).pop().expect("delegated child");
+    (root, child)
+}
+
+fn complete_driven_child(k: &mut K, child: &str, output: &[Value]) {
+    let turn = k.drive_begin("alice", child).unwrap().turn;
+    k.drive_openai_head("alice", child, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", child, turn, &done(output, Some((10, 5))))
+        .unwrap();
+}
+
 fn pushed_entries(k: &K, stream: &str, kind: &str) -> Vec<Value> {
     k.host
         .calls
@@ -355,14 +380,23 @@ fn ac2_two_calls_start_two_children_with_entries_and_open_calls() {
     let mut k = kernel("");
     let root = start_root(&mut k);
     let AttachedLive(stream) = attach_live(&mut k, &root);
-    reply(
-        &mut k,
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
         &root,
-        &[
-            task("c1", "foreman", "do A"),
-            task("c2", "validator", "do B"),
-        ],
-    );
+        turn,
+        &done(
+            &[
+                task("c1", "foreman", "do A"),
+                task("c2", "validator", "do B"),
+            ],
+            Some((10, 5)),
+        ),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let kids = children(&mut k, &root);
     assert_eq!(kids.len(), 2);
     for (kid, profile, call) in [(&kids[0], "foreman", "c1"), (&kids[1], "validator", "c2")] {
@@ -374,7 +408,14 @@ fn ac2_two_calls_start_two_children_with_entries_and_open_calls() {
         assert!(r.workspace.is_none() && r.handle.is_none() && r.folder.is_none()); // AGT-F-37 no workspace
         assert!(r.requested_folder.is_none());
         assert_eq!(r.task_call.as_deref(), Some(call));
-        assert!(matches!(r.turn, Turn::Running { .. }));
+        assert!(matches!(
+            r.turn,
+            Turn::Idle {
+                stop: Stop::AwaitingDrive,
+                ..
+            }
+        ));
+        assert_eq!(k.queued("alice", kid).unwrap().len(), 1);
     }
     // The root waits in `tools` with both calls open as `child` states.
     let l = lp(&mut k, &root);
@@ -399,17 +440,18 @@ fn ac2_two_calls_start_two_children_with_entries_and_open_calls() {
     let live = pushed_entries(&k, &stream, "child");
     assert_eq!(live.len(), 2);
     assert_eq!(live[0]["body"]["session"], kids[0].as_str());
-    // Each child's first turn runs the call's input as its user message.
-    let reqs = bodies(&k);
-    assert_eq!(reqs.len(), 3);
+    // Each child's first drive sends the call's input as its user message.
+    let first_child = k.drive_begin("alice", &kids[0]).unwrap().request.unwrap();
+    let second_child = k.drive_begin("alice", &kids[1]).unwrap().request.unwrap();
+    let reqs = [driven_body(&first_child), driven_body(&second_child)];
     let first = |r: &Value| {
         r["input"][0]["content"][0]["text"]
             .as_str()
             .map(str::to_string)
     };
-    assert_eq!(first(&reqs[1]).as_deref(), Some("do A"));
-    assert_eq!(first(&reqs[2]).as_deref(), Some("do B"));
-    assert_eq!(reqs[1]["prompt_cache_key"], kids[0].as_str());
+    assert_eq!(first(&reqs[0]).as_deref(), Some("do A"));
+    assert_eq!(first(&reqs[1]).as_deref(), Some("do B"));
+    assert_eq!(reqs[0]["prompt_cache_key"], kids[0].as_str());
     let msgs = kind_entries(&mut k, &kids[0], "message");
     assert_eq!(msgs[0]["body"]["role"], "user");
     assert_eq!(msgs[0]["body"]["content"][0]["text"], "do A");
@@ -441,19 +483,31 @@ fn attach_live(k: &mut K, id: &str) -> AttachedLive {
 fn ac3_a_completed_child_resolves_its_call_and_the_root_goes_on() {
     let mut k = kernel("");
     let (root, a, b) = root_with_two(&mut k);
-    reply(&mut k, &a, &[text("A done")]);
+    let a_turn = k.drive_begin("alice", &a).unwrap().turn;
+    k.drive_openai_head("alice", &a, a_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &a, a_turn, &done(&[text("A done")], Some((10, 5))))
+        .unwrap();
     // One call is still open: the root sends nothing yet.
-    assert_eq!(bodies(&k).len(), 3);
+    assert_eq!(lp(&mut k, &root)["state"], "tools");
     assert_eq!(lp(&mut k, &root)["calls"].as_array().unwrap().len(), 1);
     assert_eq!(rec(&mut k, &root).children, std::slice::from_ref(&b));
     assert_eq!(rec(&mut k, &a).task_call, None);
     assert_eq!(stop_of(&mut k, &a), Stop::Completed);
-    reply(&mut k, &b, &[text("B done")]);
-    let reqs = bodies(&k);
-    assert_eq!(reqs.len(), 4, "the root's follow-up");
-    assert_eq!(reqs[3]["prompt_cache_key"], root.as_str());
+    let b_turn = k.drive_begin("alice", &b).unwrap().turn;
+    k.drive_openai_head("alice", &b, b_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &b, b_turn, &done(&[text("B done")], Some((10, 5))))
+        .unwrap();
+    let root_turn = rec(&mut k, &root).drive_turn;
+    let next = k.drive_openai_end("alice", &root, root_turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected root follow-up: {next:?}")
+    };
+    let body = driven_body(&request);
+    assert_eq!(body["prompt_cache_key"], root.as_str());
     assert_eq!(
-        outputs(&reqs[3]),
+        outputs(&body),
         [
             (
                 "c1".to_string(),
@@ -466,7 +520,15 @@ fn ac3_a_completed_child_resolves_its_call_and_the_root_goes_on() {
         ]
     );
     assert!(children(&mut k, &root).is_empty());
-    reply(&mut k, &root, &[text("all done")]);
+    k.drive_openai_head("alice", &root, root_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        root_turn,
+        &done(&[text("all done")], Some((10, 5))),
+    )
+    .unwrap();
     assert_eq!(stop_of(&mut k, &root), Stop::Completed);
     // Shown as the tool entries.
     let tools = kind_entries(&mut k, &root, "tool");
@@ -503,7 +565,17 @@ fn one_child(root_extra: &str, child_extra: &str) -> (K, String, String) {
         .put("profile/foreman", openai(child_extra).into_bytes())
         .unwrap();
     let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[task("c1", "foreman", "go")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let kid = children(&mut k, &root)[0].clone();
     (k, root, kid)
 }
@@ -657,11 +729,34 @@ fn refused_for(k: &mut K, calls: &[Value]) -> (String, Value) {
     (root, b)
 }
 
+fn refused_driven(k: &mut K, calls: &[Value]) -> (String, Value) {
+    let root = start_root(k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    let event = k
+        .drive_openai_event("alice", &root, turn, &done(calls, Some((10, 5))))
+        .unwrap();
+    let request = match event.value {
+        Some(agent_kernel::openai::OpenAiNext::Request(request)) => request,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools) => {
+            k.tool_calls_ready("alice", &root, turn).unwrap();
+            let next = k.drive_openai_end("alice", &root, turn, None).unwrap();
+            let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+                panic!("expected refusal follow-up: {next:?}")
+            };
+            request
+        }
+        other => panic!("expected refusal follow-up: {other:?}"),
+    };
+    (root, driven_body(&request))
+}
+
 #[test]
 fn ac5_a_name_outside_delegates_and_a_missing_profile_are_refused_on_profile() {
     let mut k = kernel("");
     let ids = k.host.next_id;
-    let (root, b) = refused_for(
+    let (root, b) = refused_driven(
         &mut k,
         &[task("c1", "scratch", "x"), task("c2", "ghost", "x")],
     );
@@ -674,7 +769,7 @@ fn ac5_a_name_outside_delegates_and_a_missing_profile_are_refused_on_profile() {
     assert_eq!(k.list("alice", None, 10).unwrap().len(), 1);
     let mut k2 = kernel("");
     k2.state.delete("profile/validator");
-    let (_, b) = refused_for(&mut k2, &[task("c1", "validator", "x")]);
+    let (_, b) = refused_driven(&mut k2, &[task("c1", "validator", "x")]);
     assert_eq!(first_refusals(&output_of(&b, "c1")), ["profile"]);
 }
 
@@ -717,7 +812,7 @@ fn ac5_a_widening_candidate_is_refused_on_its_field() {
             openai(r#","allow":["task","Bash"]"#).into_bytes(),
         )
         .unwrap();
-    let (root, b) = refused_for(&mut k, &[task("c1", "foreman", "x")]);
+    let (root, b) = refused_driven(&mut k, &[task("c1", "foreman", "x")]);
     assert_eq!(first_refusals(&output_of(&b, "c1")), ["allow"]); // AGT-F-37 a widening is refused by field
     assert!(children(&mut k, &root).is_empty());
 }
@@ -732,12 +827,41 @@ fn ac5_a_task_call_of_a_child_is_refused_on_depth() {
         )
         .unwrap();
     let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let root_turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, root_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        root_turn,
+        &done(&[task("c1", "foreman", "go")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, root_turn).unwrap();
     let kid = children(&mut k, &root)[0].clone();
     let ids = k.host.next_id;
-    reply(&mut k, &kid, &[task("g1", "validator", "deeper")]);
+    let turn = k.drive_begin("alice", &kid).unwrap().turn;
+    k.drive_openai_head("alice", &kid, turn, 200, "text/event-stream")
+        .unwrap();
+    let event = k
+        .drive_openai_event(
+            "alice",
+            &kid,
+            turn,
+            &done(&[task("g1", "validator", "deeper")], Some((10, 5))),
+        )
+        .unwrap();
+    assert!(matches!(
+        event.value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    ));
+    k.tool_calls_ready("alice", &kid, turn).unwrap();
+    let next = k.drive_openai_end("alice", &kid, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected child refusal follow-up: {next:?}")
+    };
     assert_eq!(k.host.next_id, ids, "no id taken");
-    let last = bodies(&k).last().unwrap().clone();
+    let last = driven_body(&request);
     assert_eq!(last["prompt_cache_key"], kid.as_str());
     assert_eq!(
         first_refusals(&output_of(&last, "g1")),
@@ -782,10 +906,8 @@ fn ac6_the_task_call_after_revocation_gets_the_profile_refusal() {
 #[test]
 fn ac6_a_child_whose_root_is_missing_is_refused_for_say() {
     let mut k = kernel("");
-    let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "x")]);
-    let kid = children(&mut k, &root)[0].clone();
-    reply(&mut k, &kid, &[text("done")]);
+    let (root, kid) = one_driven_child(&mut k);
+    complete_driven_child(&mut k, &kid, &[text("done")]);
     k.delete("alice", &root).unwrap();
     let err = k.say("alice", &kid, "s", MORE).unwrap_err();
     assert!(
@@ -798,10 +920,8 @@ fn ac6_a_child_whose_root_is_missing_is_refused_for_say() {
 #[test]
 fn ac6_a_child_says_on_the_roots_access_not_its_own() {
     let mut k = kernel("");
-    let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "x")]);
-    let kid = children(&mut k, &root)[0].clone();
-    reply(&mut k, &kid, &[text("done")]);
+    let (_root, kid) = one_driven_child(&mut k);
+    complete_driven_child(&mut k, &kid, &[text("done")]);
     // `foreman` is on no access list, yet the owner may continue the child.
     k.say("alice", &kid, "s", MORE).unwrap();
 }
@@ -885,7 +1005,7 @@ fn ac7_a_task_in_a_call_that_may_be_another_owners_is_busy() {
 #[test]
 fn ac8_a_deny_rule_for_task_gives_the_profile_denial() {
     let mut k = kernel(r#","deny":["task"]"#);
-    let (root, b) = refused_for(&mut k, &[task("c1", "foreman", "x")]);
+    let (root, b) = refused_driven(&mut k, &[task("c1", "foreman", "x")]);
     assert_eq!(
         output_of(&b, "c1"),
         json!({"error": "denied by the profile"})
@@ -1136,7 +1256,17 @@ fn ac10_the_child_entry_has_the_documented_shape_live_and_stored() {
     let mut k = kernel("");
     let root = start_root(&mut k);
     let AttachedLive(stream) = attach_live(&mut k, &root);
-    reply(&mut k, &root, &[task("c1", "foreman", "x")]);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(&[task("c1", "foreman", "x")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let kid = children(&mut k, &root)[0].clone();
     let live = pushed_entries(&k, &stream, "child");
     assert_eq!(live.len(), 1);

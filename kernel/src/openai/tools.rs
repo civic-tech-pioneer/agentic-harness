@@ -1026,7 +1026,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 wait: None,
                 attempt: 0,
             };
-            if !initial {
+            if !initial && !rec.drive_active {
                 self.go(rec, ls, cx, Pending::default(), None, 0)?;
             }
             return Ok(());
