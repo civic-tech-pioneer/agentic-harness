@@ -41,6 +41,7 @@ fn started(k: &mut K, owner: &str, key: &str) -> String {
     .unwrap();
     let id = k.start(owner, key, "p", "{}", IN).unwrap().value;
     k.attach(owner, &id, 0).unwrap();
+    k.drive_begin(owner, &id).unwrap();
     id
 }
 
@@ -48,22 +49,9 @@ fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
-/// The launch and the input of the one provider `start` since the calls were cleared.
-fn start_of(k: &K) -> (Value, String) {
-    let all: Vec<_> = k
-        .host
-        .calls
-        .iter()
-        .filter_map(|c| match c {
-            HostCall::StartProvider { launch, input } => Some((
-                serde_json::from_str::<Value>(launch).unwrap(),
-                input.clone(),
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(all.len(), 1, "{all:?}");
-    all.into_iter().next().unwrap()
+fn provider(k: &mut K, id: &str, event: ProviderEvent) -> Called<Vec<AnswerIntent>> {
+    let turn = rec(k, id).drive_turn;
+    k.drive_claude_event("alice", id, turn, event).unwrap()
 }
 
 fn ask(id: &str, expires: u64) -> ProviderEvent {
@@ -101,8 +89,8 @@ fn restart_timers(k: &K) -> usize {
 /// A running Claude session with two open asks, a stream, a live key and a queued input.
 fn busy(k: &mut K) -> String {
     let id = started(k, "alice", "k");
-    k.provider(&id, ask("a1", 9000)).unwrap();
-    k.provider(&id, ask("a2", 7000)).unwrap();
+    provider(k, &id, ask("a1", 9000));
+    provider(k, &id, ask("a2", 7000));
     k.say("alice", &id, "q", "queued one").unwrap();
     let mut r = rec(k, &id);
     r.streams = vec!["x1".into()];
@@ -153,7 +141,7 @@ fn ac1_every_call_reads_the_boot_and_a_change_starts_the_pass() {
     // the provider's item call reads neither
     let id = started(&mut k, "alice", "k5");
     k.host.calls.clear();
-    k.provider(&id, ask("a1", 5)).unwrap();
+    provider(&mut k, &id, ask("a1", 5));
     assert!(!k.host.calls.contains(&HostCall::Generation));
     // a change of boot
     k.host.generation = 2;
@@ -187,6 +175,8 @@ fn ac2_the_pass_steps_one_session_per_firing_case_68() {
     k.limits.provider = 4096;
     k.limits.owner_provider = 4096;
     k.limits.owner_sessions = 256;
+    k.limits.timers = 4096;
+    k.limits.owner_timers = 256;
     let mut ids = Vec::new();
     for o in 0..4 {
         for n in 0..256 {
@@ -261,6 +251,8 @@ fn ac2_a_second_boot_change_restarts_the_pass_from_page_zero() {
     k.limits.provider = 4096;
     k.limits.owner_provider = 4096;
     k.limits.owner_sessions = 256;
+    k.limits.timers = 4096;
+    k.limits.owner_timers = 256;
     let ids: Vec<String> = (0..300)
         .map(|n| started(&mut k, &format!("o{}", n / 200), &format!("k{n}")))
         .collect();
@@ -292,7 +284,8 @@ fn ac3_the_step_settles_a_claude_turn_case_69() {
     let mut k = kernel();
     let id = busy(&mut k);
     // an open check is denied too (fail closed), in the same decision shape
-    k.provider(
+    provider(
+        &mut k,
         &id,
         ProviderEvent::Out(Out {
             entry: Some(Entry {
@@ -303,8 +296,7 @@ fn ac3_the_step_settles_a_claude_turn_case_69() {
             }),
             ..Out::default()
         }),
-    )
-    .unwrap();
+    );
     restart_host(&mut k, 2);
     let c = k.timer("restart");
     assert_eq!(
@@ -326,7 +318,10 @@ fn ac3_the_step_settles_a_claude_turn_case_69() {
     assert_eq!(c.pushes[0].session, id);
     let r = rec(&mut k, &id);
     assert_eq!((r.boot, r.turn.clone()), (2, Turn::Unknown)); // AGT-F-10 after a restart no turn shows as running
-    assert!(r.open.is_empty() && r.streams.is_empty() && r.deadlines.is_empty());
+    assert!(
+        r.open.is_empty() && r.streams.is_empty() && r.deadlines.is_empty(),
+        "{r:?}"
+    );
     assert_eq!(r.active_page, None);
     assert!(k.state.get("stream/x1").is_none());
     assert!(k.state.get(&format!("live/{id}")).is_none());
@@ -366,8 +361,11 @@ fn ac3_paused_openai_and_settled_sessions_change_only_what_the_table_says() {
     let mut k = kernel();
     // paused: unchanged but for the boot
     let p = started(&mut k, "alice", "k1");
-    k.provider(&p, ProviderEvent::Turn(Turn::Paused { until: Some(5000) }))
-        .unwrap();
+    provider(
+        &mut k,
+        &p,
+        ProviderEvent::Turn(Turn::Paused { until: Some(5000) }),
+    );
     // an OpenAI running session
     let o = started(&mut k, "alice", "k2");
     let mut r = rec(&mut k, &o);
@@ -377,8 +375,7 @@ fn ac3_paused_openai_and_settled_sessions_change_only_what_the_table_says() {
     k.state.put("stream/x2", b"{}".to_vec()).unwrap();
     // an idle one with a stale stream
     let i = started(&mut k, "alice", "k3");
-    k.provider(&i, ProviderEvent::Turn(Turn::default()))
-        .unwrap();
+    provider(&mut k, &i, ProviderEvent::Turn(Turn::default()));
     let mut r = rec(&mut k, &i);
     r.streams = vec!["x3".into()];
     r.save(&mut k.state).unwrap();
@@ -411,8 +408,9 @@ fn ac4_a_step_writes_no_more_than_the_bound() {
     k.state.reset_counts();
     k.read("alice", &id, 0, None, 1).unwrap();
     let c = k.state.counts();
-    // record, slots, page, two decisions and the turn entry, and the two accounts
-    assert!(c.puts <= 8, "{c:?}");
+    // record, slots, page, two decisions and the turn entry, two accounts, and
+    // the direct drive's deadline timer accounting.
+    assert!(c.puts <= 9, "{c:?}");
     assert_eq!(c.deletes, 2);
 }
 
@@ -428,9 +426,10 @@ fn ac5_say_on_unknown_resumes() {
     assert_eq!(rec(&mut k, &id).turn, Turn::Unknown);
     k.host.calls.clear();
     k.say("alice", &id, "s", "go on").unwrap();
-    // S35: the new provider stream's `start` carries the input and the resume (4.1, R5).
-    let (launch, input) = start_of(&k);
-    assert_eq!(input, "go on"); // AGT-F-38 after a restart the owner continues by sending input
+    // The owner drive consumes the queued input with the stored resume identity.
+    let intent = k.drive_begin("alice", &id).unwrap();
+    let launch: Value = serde_json::from_str(intent.launch.as_ref().unwrap()).unwrap();
+    assert_eq!(intent.input, "go on"); // AGT-F-38 after a restart the owner continues by sending input
     assert_eq!(
         launch["session"],
         json!({"resume": "11111111-2222-3333-4444-555555555555"})
@@ -441,8 +440,7 @@ fn ac5_say_on_unknown_resumes() {
         .iter()
         .any(|c| matches!(c, HostCall::Request(Request::Turn { .. }))));
     assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
-    k.provider(&id, ProviderEvent::Turn(Turn::ResumeLost))
-        .unwrap();
+    provider(&mut k, &id, ProviderEvent::Turn(Turn::ResumeLost));
     assert_eq!(rec(&mut k, &id).turn, Turn::ResumeLost); // AGT-F-38 a session claude no longer has is marked lost
 }
 
@@ -454,11 +452,12 @@ fn ac5_with_inputs_queued_the_oldest_starts_and_the_say_joins_the_end() {
     k.timer("restart");
     k.host.calls.clear();
     let n = k.say("alice", &id, "s", "later").unwrap().value;
-    assert_eq!(n, 2);
-    assert_eq!(start_of(&k).1, "queued one");
+    assert_eq!(n, 3);
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.input, "queued one");
     let q = k.queued("alice", &id).unwrap();
     assert_eq!(q.len(), 1);
-    assert_eq!((q[0].n, q[0].input.as_str()), (2, "later"));
+    assert_eq!((q[0].n, q[0].input.as_str()), (3, "later"));
 }
 
 #[test]
@@ -502,11 +501,13 @@ fn ac6_every_session_call_but_delete_steps_a_stale_record_first() {
         match call {
             "say" => {
                 k.say("alice", &id, "s", "x").unwrap();
+                let intent = k.drive_begin("alice", &id).unwrap();
+                assert_eq!(intent.input, "queued one");
                 assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
             }
             "queued" => drop(k.queued("alice", &id).unwrap()),
             "unqueue" => {
-                let c = k.unqueue("alice", &id, 1).unwrap();
+                let c = k.unqueue("alice", &id, 2).unwrap();
                 assert_eq!(
                     c.pushes
                         .iter()
@@ -553,9 +554,9 @@ fn ac6_list_reports_unknown_for_a_stale_turn_and_writes_nothing() {
 fn ac7_expires_at_is_the_earliest_open_ask_after_one_is_answered() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    k.provider(&id, ask("a1", 9000)).unwrap();
-    k.provider(&id, ask("a2", 7000)).unwrap();
-    k.provider(&id, ask("a3", 8000)).unwrap();
+    provider(&mut k, &id, ask("a1", 9000));
+    provider(&mut k, &id, ask("a2", 7000));
+    provider(&mut k, &id, ask("a3", 8000));
     let raw: Value =
         serde_json::from_slice(&k.state.get(&format!("session/{id}")).unwrap()).unwrap();
     assert_eq!(raw["open"][1]["expires-at"], 7000);
