@@ -610,9 +610,18 @@ impl<S: State, H: Host> Kernel<S, H> {
         if slots.request >= self.limits.request
             || acct.owner.request_at(slots.boot) >= self.limits.owner_request
         {
-            return Err(KernelError::Busy("no OpenAI request slot is free".into()));
+            self.drive_end(
+                owner,
+                session,
+                turn,
+                crate::sessions::DriveOutcome::Limit("busy".into()),
+            )?;
+            return Ok(Called {
+                value: Some(OpenAiNext::Done),
+                pushes: Vec::new(),
+            });
         }
-        if !ls.held.is_empty() {
+        if ls.calls.is_empty() && !ls.held.is_empty() {
             let held = std::mem::take(&mut ls.held);
             ls.wire
                 .append(&mut self.state, session, ls.wire.steps, None, held)?;

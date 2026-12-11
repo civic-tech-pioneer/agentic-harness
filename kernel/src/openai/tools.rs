@@ -257,13 +257,15 @@ impl<S: State, H: Host> Kernel<S, H> {
         cause: &str,
     ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
         self.driven_step(owner, session, turn, |this, rec, ls, cx| {
-            this.drive_release(cx, rec);
             if let Some(what) = consent_pending(cause) {
                 ls.consent = Some(what);
             }
-            let failure = if cause.starts_with("consent-pending(") || cause == "opening toolset" {
+            let retryable = cause.starts_with("consent-pending(") || cause == "opening toolset";
+            let failure = if retryable {
+                this.drive_release(cx, rec);
                 Failure::Retryable(cause.to_owned())
             } else {
+                this.openai_stop(rec, ls, cx)?;
                 Failure::Fatal(cause.to_owned())
             };
             this.apply_failure(rec, ls, cx, failure)
@@ -295,6 +297,16 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Err(KernelError::Busy(
                 "the toolset was already described".into(),
             ));
+        }
+        if let Some(cached) = &ls.tools {
+            for tool in &cached.info {
+                if builtin_task(&rec, &ls, &tool.name) || builtin_skill(&ls, &tool.name) {
+                    return Err(KernelError::Backend(format!(
+                        "toolsets: the function {} collides with a built-in of the kernel",
+                        tool.name
+                    )));
+                }
+            }
         }
         Ok((!ls.policy.toolsets.is_empty()).then_some(ls.policy.toolsets))
     }

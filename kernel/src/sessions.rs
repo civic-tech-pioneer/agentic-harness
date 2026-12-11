@@ -3779,10 +3779,34 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             }
         }
+        let discard_awaiting_reissue = !was
+            && replacement.is_some()
+            && openai.as_ref().is_some_and(|p| {
+                p.ls.calls
+                    .iter()
+                    .any(|call| call.st == crate::openai::tools::CallState::Reissue)
+            });
+        if discard_awaiting_reissue {
+            if let Some(p) = openai.as_mut() {
+                let mut cx = Cx {
+                    slots: &mut slots,
+                    a: &mut acct,
+                    work: &mut work,
+                    past,
+                    now,
+                    dirty: false,
+                };
+                self.openai_stop(&mut rec, &mut p.ls, &mut cx)?;
+                sent |= cx.dirty;
+            }
+        }
         let (open, resume) = plan;
         if let Some(input) = replacement {
             if rec.backend == "openai" || rec.backend == "claude" {
                 let mut q = Queue::load(&mut self.state, session);
+                if discard_awaiting_reissue {
+                    q.take_oldest();
+                }
                 q.push(input.to_string())?;
                 q.save(&mut self.state, session)?;
                 self.append_live(
