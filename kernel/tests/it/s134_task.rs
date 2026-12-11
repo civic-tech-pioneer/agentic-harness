@@ -1775,6 +1775,10 @@ fn skill_definition(req: &Value) -> Option<&Value> {
 
 fn driven_builtin_step(k: &mut K, id: &str, calls: &[Value]) -> Value {
     let turn = k.drive_begin("alice", id).unwrap().turn;
+    driven_builtin_response(k, id, turn, calls)
+}
+
+fn driven_builtin_response(k: &mut K, id: &str, turn: u64, calls: &[Value]) -> Value {
     k.drive_openai_head("alice", id, turn, 200, "text/event-stream")
         .unwrap();
     let event = k
@@ -1788,6 +1792,12 @@ fn driven_builtin_step(k: &mut K, id: &str, calls: &[Value]) -> Value {
                 .unwrap()
                 .value
                 .is_empty());
+            if lp(k, id)["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+            {
+                return json!({}); // A delegated child is still running; there is no follow-up yet.
+            }
             let next = k.drive_openai_end("alice", id, turn, None).unwrap();
             let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
                 panic!("expected built-in follow-up: {next:?}")
@@ -1939,6 +1949,7 @@ fn s148_ac3_children_receive_only_their_exact_subset() {
     let two = skill_profile("two", "---\ndescription: Second\n---\nBody two");
     set_skills(&mut k, "root", &[one.clone(), two]);
     let root = start_root(&mut k);
+    let root_turn = k.drive_begin("alice", &root).unwrap().turn;
     for (i, skill) in [
         skill_profile("one", "Changed"),
         skill_profile("three", "New"),
@@ -1948,10 +1959,11 @@ fn s148_ac3_children_receive_only_their_exact_subset() {
     {
         set_skills(&mut k, "validator", &[skill]);
         let call = format!("bad{i}");
-        reply(&mut k, &root, &[task(&call, "validator", "x")]);
+        let response =
+            driven_builtin_response(&mut k, &root, root_turn, &[task(&call, "validator", "x")]);
         assert!(children(&mut k, &root).is_empty());
         assert_eq!(
-            output_of(bodies(&k).last().unwrap(), &call)["err"]["refusals"][0]["field"],
+            output_of(&response, &call)["err"]["refusals"][0]["field"],
             "skills"
         );
     }
@@ -1963,32 +1975,34 @@ fn s148_ac3_children_receive_only_their_exact_subset() {
         .put(key, serde_json::to_vec(&child).unwrap())
         .unwrap();
     k.state.reset_counts();
-    reply(&mut k, &root, &[task("good", "foreman", "x")]);
+    let _ = driven_builtin_response(&mut k, &root, root_turn, &[task("good", "foreman", "x")]);
     assert!(!k.state.get_keys().contains(&format!("skills/{root}/one")));
     let kids = children(&mut k, &root);
     assert_eq!(kids.len(), 1);
-    let reqs = bodies(&k);
-    let listing = skill_definition(reqs.last().unwrap()).unwrap()["description"]
+    let child_request = k.drive_begin("alice", &kids[0]).unwrap().request.unwrap();
+    let child_body = driven_body(&child_request);
+    let listing = skill_definition(&child_body).unwrap()["description"]
         .as_str()
         .unwrap();
     assert!(
         listing.contains("First") && !listing.contains("Second"),
         "{listing}"
     );
-    reply(
+    let child_turn = rec(&mut k, &kids[0]).drive_turn;
+    let child_response = driven_builtin_response(
         &mut k,
         &kids[0],
+        child_turn,
         &[
             skill_call("outside", json!({"name":"two"})),
             skill_call("inside", json!({"name":"one"})),
         ],
     );
-    let reqs = bodies(&k);
-    assert!(output_of(reqs.last().unwrap(), "outside")
+    assert!(output_of(&child_response, "outside")
         .to_string()
         .contains("not in"));
     assert_eq!(
-        output_of(reqs.last().unwrap(), "inside"),
+        output_of(&child_response, "inside"),
         one["files"]["SKILL.md"]
     );
     let child = &kids[0];
@@ -2044,8 +2058,9 @@ fn s148_ac2_the_broker_can_deny_a_named_skill() {
 #[test]
 fn s148_ac4_skill_collides_with_fresh_and_cached_descriptions_only_when_active() {
     let mut k = kernel("");
-    let _ = start_root(&mut k);
-    assert!(skill_definition(&bodies(&k)[0]).is_none());
+    let id = start_root(&mut k);
+    let first = k.drive_begin("alice", &id).unwrap().request.unwrap();
+    assert!(skill_definition(&driven_body(&first)).is_none());
 
     for cached in [false, true] {
         let mut k = kernel(r#","toolsets":["notes"]"#);
@@ -2054,10 +2069,15 @@ fn s148_ac4_skill_collides_with_fresh_and_cached_descriptions_only_when_active()
             k.host.tools = vec![tool("skill", true)];
         }
         let id = start_root(&mut k);
-        let sent = bodies(&k).len();
+        let first = k.drive_begin("alice", &id).unwrap();
+        let mut turn = first.turn;
         if cached {
-            assert_eq!(sent, 1);
-            reply(&mut k, &id, &[]);
+            k.toolset_described("alice", &id, turn, vec![tool("notes_a", true)])
+                .unwrap();
+            k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+                .unwrap();
+            k.drive_openai_event("alice", &id, turn, &done(&[], Some((10, 5))))
+                .unwrap();
             let key = format!("loop/{id}");
             let mut stored = lp(&mut k, &id);
             stored["tools"]["info"]
@@ -2068,10 +2088,15 @@ fn s148_ac4_skill_collides_with_fresh_and_cached_descriptions_only_when_active()
                 .put(&key, serde_json::to_vec(&stored).unwrap())
                 .unwrap();
             k.say("alice", &id, "s2", MORE).unwrap();
-            assert_eq!(bodies(&k).len(), sent);
-        } else {
-            assert_eq!(sent, 0);
+            turn = k.drive_begin("alice", &id).unwrap().turn;
         }
+        let error = k
+            .toolset_described("alice", &id, turn, k.host.tools.clone())
+            .unwrap_err();
+        assert!(error.to_string().contains("skill"), "{error:?}");
+        assert!(bodies(&k).is_empty(), "the collision sends no request");
+        k.drive_end("alice", &id, turn, DriveOutcome::Failed(error.to_string()))
+            .unwrap();
         match stop_of(&mut k, &id) {
             Stop::Failed { error, .. } => assert!(
                 error.contains("toolsets") && error.contains("skill"),
@@ -2114,12 +2139,11 @@ fn regress_s148_skill_bytes_per_step() {
     let md = format!("---\ndescription: big\n---\n{}", "a".repeat(1000 * 1024));
     set_skills(&mut k, "root", &[skill_profile("one", &md)]);
     let id = k.start("alice", "k", "root", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let c0 = k.state.counts();
-    reply(
-        &mut k,
-        &id,
-        &[json!({"type":"function_call","id":"t","call_id":"t","name":"nothing","arguments":"{}"})],
-    );
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &id, turn, &done(&[json!({"type":"function_call","id":"t","call_id":"t","name":"nothing","arguments":"{}"})], Some((10,5)))).unwrap();
     let c1 = k.state.counts();
     let step = (c1.bytes_read - c0.bytes_read) + (c1.bytes_written - c0.bytes_written);
     assert!(step < 4 * 1024 * 1024, "{step} bytes in one step");
@@ -2230,12 +2254,11 @@ fn regress_s148_description_bytes_per_step() {
     let md = format!("---\ndescription: {}\n---\nbody", "a".repeat(1024));
     set_skills(&mut k, "root", &[skill_profile("one", &md)]);
     let id = k.start("alice", "k", "root", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let c0 = k.state.counts();
-    reply(
-        &mut k,
-        &id,
-        &[json!({"type":"function_call","id":"t","call_id":"t","name":"nothing","arguments":"{}"})],
-    );
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &id, turn, &done(&[json!({"type":"function_call","id":"t","call_id":"t","name":"nothing","arguments":"{}"})], Some((10,5)))).unwrap();
     let c1 = k.state.counts();
     let step = (c1.bytes_read - c0.bytes_read) + (c1.bytes_written - c0.bytes_written);
     assert!(step < 4 * 1024 * 1024, "{step} bytes in one step");
