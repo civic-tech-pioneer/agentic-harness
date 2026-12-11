@@ -1003,15 +1003,16 @@ wire") are this JSON; the entry has no `activity`.
 - **Deadlines and the session timer.** The kernel holds one host timer per
   session, `s/<session id>` (7), due at the session's earliest deadline. A
   deadline is `{what, at}`, `what` one of `ask <ask id>` (9.6, `ask-expiry`),
-  `retry` and `resume` (9.5), `idle` (9.5, the 10-minute release); at most 64
-  (one per open ask plus the three others: a 62nd open ask with a deadline is
-  denied `timers`). When the timer fires, the kernel handles every due
+  `retry` and `resume` (9.5), `idle` (legacy provider-stream release), or
+  `turn-deadline` (9.5, the active owner drive); at most 64. Admission
+  reserves room for the active turn deadline alongside other deadlines;
+  an ask that would exceed 64 is denied `timers`. When the timer fires, the kernel handles every due
   deadline and sets the timer for the next one, or cancels it; a session
   whose deadlines are all gone frees its timer. OpenAI firings are subject
   to the owner check in 9.5. Live session timers are at
   most 240 kernel-wide (the host allows 256 per mod, 7; 16 are kept for the
   kernel's own use); the count is in `slots` (9.1) beside live drive and operation reservations
-  and, unlike older-boot reservations, is not reset at a restart: timers are kept across restarts (7), so the count stays true without a scan. One owner holds at most 120 of the 240 (half, as the slots of 9.5); a child session counts against its root's owner (as 9.5). At the owner's cap the same four outcomes follow as at the kernel's cap.
+  and, unlike older-boot reservations, is not reset at a restart: timers are kept across restarts (7), so the count stays true without a scan. One owner holds at most 120 of the 240 (half, as the slots of 9.5); a child session counts against its root's owner (as 9.5). At either cap, `drive_begin` refuses `busy` before consuming queued input; the other deadline-specific outcomes below still apply.
   A session that needs a timer at the cap (and at the host's `too-many`, if it
   ever comes) gets, by deadline: an ask, denied at once, reason `timers`; a
   retry, the turn ends `idle {failed {timers}}`; a usage limit, `paused` with
