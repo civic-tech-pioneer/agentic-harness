@@ -65,10 +65,6 @@ fn lp(k: &mut K, id: &str) -> Value {
     serde_json::from_slice(&k.state.get(&format!("loop/{id}")).unwrap()).unwrap()
 }
 
-fn stream_of(k: &mut K, id: &str) -> String {
-    lp(k, id)["stream"].as_str().unwrap().to_string()
-}
-
 fn bodies(k: &K) -> Vec<Value> {
     k.host
         .calls
@@ -121,19 +117,36 @@ fn last_seq(k: &mut K, s: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Delivers the head and a completed response on the session's current request, without ending
-/// the stream.
-fn deliver(k: &mut K, id: &str, output: &[Value], usage: Option<(u64, u64)>) -> String {
-    let s = stream_of(k, id);
-    let n = last_seq(k, &s);
-    k.provider_lines(&s, vec![(n + 1, sse_head()), (n + 2, done(output, usage))])
+// Numbered request batches remain a native compatibility seam. A direct drive has no durable
+// request stream key, so tests of legacy batch atomicity install that key explicitly.
+fn legacy_request_stream(k: &mut K, id: &str) -> String {
+    let turn = k.drive_begin("alice", id).unwrap().turn;
+    if lp(k, id)["policy"]["toolsets"]
+        .as_array()
+        .is_some_and(|tools| !tools.is_empty())
+    {
+        k.toolset_described("alice", id, turn, k.host.tools.clone())
+            .unwrap();
+    }
+    let stream = format!("legacy-{id}");
+    let key = format!("stream/{stream}");
+    let bytes = serde_json::to_vec(&json!({"session":id,"kind":"request"})).unwrap();
+    k.state.put(&key, bytes.clone()).unwrap();
+    let mut record = rec(k, id);
+    record.add_stream(stream.clone()).unwrap();
+    record.bytes += (key.len() + bytes.len()) as u64;
+    record.save(&mut k.state).unwrap();
+    let mut loop_state = lp(k, id);
+    loop_state["state"] = json!("requesting");
+    loop_state["stream"] = json!(stream);
+    loop_state.as_object_mut().unwrap().remove("turn");
+    k.state
+        .put(
+            &format!("loop/{id}"),
+            serde_json::to_vec(&loop_state).unwrap(),
+        )
         .unwrap();
-    s
-}
-
-fn reply(k: &mut K, id: &str, output: &[Value]) {
-    let s = deliver(k, id, output, Some((10, 5)));
-    k.provider_ended_with(&s, None).unwrap();
+    stream
 }
 
 fn start_root(k: &mut K) -> String {
@@ -692,33 +705,56 @@ fn ac4_a_child_request_that_stops_busy_gives_busy() {
     crate::fixture_access::put(&mut k.state, "access/alice", br#"["root","o"]"#.to_vec()).unwrap();
     k.limits.owner_request = 3;
     let root = start_root(&mut k);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
+    let root_turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.toolset_described("alice", &root, root_turn, k.host.tools.clone())
+        .unwrap();
+    k.drive_openai_head("alice", &root, root_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        root_turn,
+        &done(&[task("c1", "foreman", "go")], Some((10, 5))),
+    )
+    .unwrap();
+    k.tool_calls_ready("alice", &root, root_turn).unwrap();
     let kid = children(&mut k, &root)[0].clone();
     // The child calls a tool; its request stream is held while two other sessions fill alice's
     // request slots.
-    let s = deliver(
-        &mut k,
-        &kid,
-        &[
-            json!({"type":"function_call","id":"f","call_id":"t1","name":"notes_a","arguments":"{}"}),
-        ],
-        Some((10, 5)),
-    );
+    let s = legacy_request_stream(&mut k, &kid);
+    let n = last_seq(&mut k, &s);
+    k.provider_lines(
+        &s,
+        vec![(n + 1, sse_head()), (n + 2, done(
+            &[json!({"type":"function_call","id":"f","call_id":"t1","name":"notes_a","arguments":"{}"})],
+            Some((10,5)),
+        ))],
+    ).unwrap();
     crate::fixture_access::put(&mut k.state, "access/alice", br#"["root","o"]"#.to_vec()).unwrap();
-    k.start("alice", "o1", "o", "{}", IN).unwrap();
+    let o1 = k.start("alice", "o1", "o", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &o1).unwrap();
     k.provider_ended_with(&s, None).unwrap();
-    k.start("alice", "o2", "o", "{}", IN).unwrap();
-    k.start("alice", "o3", "o", "{}", IN).unwrap();
+    for key in ["o2", "o3"] {
+        let id = k.start("alice", key, "o", "{}", IN).unwrap().value;
+        k.drive_begin("alice", &id).unwrap();
+    }
     // The child's job ends; its next request finds no slot: its turn stops busy.
-    let job = lp(&mut k, &kid)["calls"][0]["stream"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    k.provider_lines(&job, vec![(1, br#"{"ok":1}"#.to_vec())])
+    let child_turn = rec(&mut k, &kid).drive_turn;
+    let jobs = k.tool_calls_ready("alice", &kid, child_turn).unwrap();
+    assert_eq!(jobs.value.len(), 1);
+    assert_eq!(jobs.value[0].tool, "notes_a");
+    k.tool_call_end("alice", &kid, child_turn, "t1", Ok("{\"ok\":1}".into()))
         .unwrap();
-    k.provider_ended_with(&job, None).unwrap();
+    assert_eq!(
+        k.drive_openai_end("alice", &kid, child_turn, None)
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
     assert!(matches!(stop_of(&mut k, &kid), Stop::Stopped { limit } if limit == "busy"));
     // The root's follow-up finds no slot either: its turn stops busy, the output is stored.
+    let root_end = k.drive_openai_end("alice", &root, root_turn, None).unwrap();
+    assert_eq!(root_end.value, Some(agent_kernel::openai::OpenAiNext::Done));
     assert!(matches!(stop_of(&mut k, &root), Stop::Stopped { limit } if limit == "busy"));
     let tools = kind_entries(&mut k, &root, "tool");
     let shown = tools[0]["body"]["content"][0]["content"]["text"]
@@ -1048,34 +1084,64 @@ fn ac7_a_task_in_a_call_that_may_be_another_owners_is_busy() {
     // Bob holds the one job slot.
     let bob = k.start("bob", "b", "o", "{}", IN).unwrap().value;
     let call = |id: &str, name: &str| json!({"type":"function_call","id":"f","call_id":id,"name":name,"arguments":"{}"});
-    reply(&mut k, &bob, &[call("b1", "notes_a")]);
+    let bob_turn = k.drive_begin("bob", &bob).unwrap().turn;
+    k.toolset_described("bob", &bob, bob_turn, k.host.tools.clone())
+        .unwrap();
+    k.drive_openai_head("bob", &bob, bob_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "bob",
+        &bob,
+        bob_turn,
+        &done(&[call("b1", "notes_a")], Some((10, 5))),
+    )
+    .unwrap();
+    assert_eq!(
+        k.tool_calls_ready("bob", &bob, bob_turn)
+            .unwrap()
+            .value
+            .len(),
+        1
+    );
     // Alice's serial step: a job that waits for a slot, then a `task`.
     let root = start_root(&mut k);
-    reply(
-        &mut k,
+    let root_turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.toolset_described("alice", &root, root_turn, k.host.tools.clone())
+        .unwrap();
+    k.drive_openai_head("alice", &root, root_turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
         &root,
-        &[call("j1", "notes_b"), task("c1", "foreman", "x")],
-    );
+        root_turn,
+        &done(
+            &[call("j1", "notes_b"), task("c1", "foreman", "x")],
+            Some((10, 5)),
+        ),
+    )
+    .unwrap();
+    assert!(k
+        .tool_calls_ready("alice", &root, root_turn)
+        .unwrap()
+        .value
+        .is_empty());
     assert!(lp(&mut k, &root)["calls"][0]["st"] == "pending");
-    // Bob's job ends; the FIFO starts alice's job in bob's call, so its item is not alice's origin.
-    let bj = lp(&mut k, &bob)["calls"][0]["stream"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    k.provider_lines(&bj, vec![(1, br#"{"ok":1}"#.to_vec())])
+    // The old FIFO drain callback ran in Bob's origin. In the direct seam, Bob's completion
+    // frees the slot but cannot dispatch Alice's pending job or the following task.
+    k.tool_call_end("bob", &bob, bob_turn, "b1", Ok("{\"ok\":1}".into()))
         .unwrap();
-    k.provider_ended_with(&bj, None).unwrap();
-    let aj = lp(&mut k, &root)["calls"][0]["stream"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    k.provider_lines(&aj, vec![(1, br#"{"ok":2}"#.to_vec())])
-        .unwrap();
-    k.provider_ended_with(&aj, None).unwrap();
+    assert_eq!(
+        k.tool_calls_ready("bob", &root, root_turn).unwrap_err(),
+        KernelError::NotOwner
+    );
     assert!(
         children(&mut k, &root).is_empty(),
         "no child in another origin's call"
     );
+    assert_eq!(lp(&mut k, &root)["calls"][0]["st"], "pending");
+    let alice_jobs = k.tool_calls_ready("alice", &root, root_turn).unwrap();
+    assert_eq!(alice_jobs.value.len(), 1);
+    assert_eq!(alice_jobs.value[0].tool, "notes_b");
 }
 
 // ---- AC8: the broker's rules for `task`
@@ -1529,12 +1595,10 @@ fn a_resolution_pushes_the_roots_output_on_the_roots_stream() {
 #[test]
 fn a_full_root_stream_defers_the_whole_resolution() {
     let mut k = kernel("");
-    let root = start_root(&mut k);
+    let (root, kid) = one_driven_child(&mut k);
     let AttachedLive(rs) = attach_live(&mut k, &root);
-    reply(&mut k, &root, &[task("c1", "foreman", "go")]);
-    let kid = children(&mut k, &root)[0].clone();
+    let s = legacy_request_stream(&mut k, &kid);
     k.host.full.insert(rs.clone());
-    let s = stream_of(&mut k, &kid);
     let n = last_seq(&mut k, &s);
     let out = k
         .provider_lines(
