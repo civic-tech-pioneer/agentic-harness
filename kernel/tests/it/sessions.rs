@@ -145,7 +145,7 @@ fn ac1_start_in_folder_prepares_without_provider_effect() {
         .unwrap()
         .value;
     assert_eq!(rec(&mut k, &id).requested_folder.as_deref(), Some("/work"));
-    assert_eq!(k.drive_begin("alice", &id).unwrap().launch.is_some(), true);
+    assert!(k.drive_begin("alice", &id).unwrap().launch.is_some());
     assert!(!k
         .host
         .calls
@@ -625,7 +625,7 @@ fn ac5_active_index_follows_the_turn() {
     let turn = k.drive_begin("alice", &id).unwrap().turn;
     assert_eq!(rec(&mut k, &id).active_page, Some(0));
     assert_eq!(Slots::load(&mut k.state).active, [1, 0, 0, 0]);
-    assert_eq!(page0(&mut k), [id.clone()]);
+    assert_eq!(page0(&mut k).as_slice(), std::slice::from_ref(&id));
     k.state.reset_counts();
     k.drive_end("alice", &id, turn, DriveOutcome::Completed)
         .unwrap();

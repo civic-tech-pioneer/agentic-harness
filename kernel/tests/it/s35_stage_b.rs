@@ -504,7 +504,7 @@ fn ac5_adapter_state_stays_in_the_drive_and_is_not_durable() {
     let tu2 = tu.replace("tu1", "tu2");
     let tu3 = tu.replace("tu1", "tu3");
     driven_lines(&mut k, &t, lines(&[tu, &tu2, &tu3], 1)).unwrap();
-    assert!(k.state.adapters.get(&t).is_some());
+    assert!(k.state.adapters.contains_key(&t));
     assert!(k.state.get(&format!("adapter/{t}")).is_none());
     let saved = String::from_utf8_lossy(&k.state.adapters[&t]);
     for tool in ["tu1", "tu2", "tu3"] {
