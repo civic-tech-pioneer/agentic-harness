@@ -238,6 +238,43 @@ export!(Mod);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct Never<'a>(&'a Cell<bool>);
+    impl Future for Never<'_> {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Pending
+        }
+    }
+    impl Drop for Never<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    #[test]
+    fn cancelled_start_drops_the_pending_host_future() {
+        let dropped = Cell::new(false);
+        let result = futures::executor::block_on(until_cancel(
+            Never(&dropped),
+            futures::future::ready(()),
+        ));
+        assert!(result.is_none());
+        assert!(dropped.get());
+    }
+
+    #[test]
+    fn completed_start_wins_before_cancellation() {
+        let result = futures::executor::block_on(until_cancel(
+            futures::future::ready(7),
+            futures::future::pending(),
+        ));
+        assert_eq!(result, Some(7));
+    }
 
     #[test]
     fn ac1_exact_kernel_identity() {
