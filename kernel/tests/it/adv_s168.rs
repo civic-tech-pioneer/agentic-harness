@@ -1,7 +1,7 @@
 use agent_kernel::active::Slots;
 use agent_kernel::manage::OfferedProfile;
 use agent_kernel::*;
-use serde_json::{json, Value};
+use serde_json::json;
 
 const IN: &str = r#"[{"type":"text","text":"hi"}]"#;
 fn openai(x: &str) -> String {
@@ -74,19 +74,13 @@ fn stale_delegate_starts_no_child() {
         .iter()
         .any(|r| r.name == "helper" && r.stale));
     let id = k.start("local/c", "k", "root", "{}", IN).unwrap().value;
-    let lp: Value = serde_json::from_slice(&k.state.get(&format!("loop/{id}")).unwrap()).unwrap();
-    let stream = lp["stream"].as_str().unwrap().to_string();
-    let head = json!({"status":200,"headers":{"content-type":"text/event-stream"}});
+    let turn = k.drive_begin("local/c", &id).unwrap().turn;
+    k.drive_openai_head("local/c", &id, turn, 200, "text/event-stream")
+        .unwrap();
     let call = json!({"type":"function_call","id":"fc","call_id":"c1","name":"task","arguments": json!({"profile":"helper","input":"x"}).to_string()});
     let done = json!({"type":"response.completed","response":{"id":"r","output":[call],"usage":{"input_tokens":1,"output_tokens":1}}});
-    k.provider_lines(
-        &stream,
-        vec![
-            (1, head.to_string().into_bytes()),
-            (2, done.to_string().into_bytes()),
-        ],
-    )
-    .unwrap();
+    k.drive_openai_event("local/c", &id, turn, done.to_string().as_bytes())
+        .unwrap();
     assert!(
         Record::load(&mut k.state, &id).unwrap().children.is_empty(),
         "stale delegate admitted"
