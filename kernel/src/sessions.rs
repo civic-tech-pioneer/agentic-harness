@@ -1640,6 +1640,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         let past = a.past;
         let now = self.host.now();
+        let before_deadlines = rec.deadlines.clone();
         rec.boot = slots.boot;
         let stale_streams = std::mem::take(&mut rec.streams);
         rec.live = None;
@@ -1664,6 +1665,10 @@ impl<S: State, H: Host> Kernel<S, H> {
             rec.drive_active = false;
             rec.claude_launching = false;
             rec.claude_consent = None;
+            rec.deadlines.clear();
+            if self.sync_timer(rec, slots, a, &before_deadlines, now, false) {
+                slots.save(&mut self.state)?;
+            }
         }
         for s in stale_streams {
             self.state.delete(&stream_key(&s));
