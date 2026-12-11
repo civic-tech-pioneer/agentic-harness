@@ -13,7 +13,7 @@ const P: &str =
 const IN: &str = r#"[{"type":"text","text":"hello"}]"#;
 const WS: &str = "scratch:0123456789abcdef0123456789abcdef";
 const UUID: &str = "5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b11";
-thread_local! { static ADAPTERS: RefCell<BTreeMap<String, Vec<u8>>> = RefCell::new(BTreeMap::new()); }
+thread_local! { static ADAPTERS: RefCell<BTreeMap<String, Vec<u8>>> = const { RefCell::new(BTreeMap::new()) }; }
 
 fn begin(k: &mut K, id: &str) -> DriveIntent {
     k.drive_begin("alice", id).unwrap()

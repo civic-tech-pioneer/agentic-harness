@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 const FOLDER: &str = "/home/alice/notes";
 const WHAT: &str = "workspace:/home/alice/notes";
 
-thread_local! { static ADAPTERS: RefCell<BTreeMap<String, Vec<u8>>> = RefCell::new(BTreeMap::new()); }
+thread_local! { static ADAPTERS: RefCell<BTreeMap<String, Vec<u8>>> = const { RefCell::new(BTreeMap::new()) }; }
 
 fn begin(k: &mut Kernel<MemState, FakeHost>, id: &str) -> String {
     let intent = k.drive_begin("page", id).unwrap();
