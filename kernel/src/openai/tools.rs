@@ -473,6 +473,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 ls.jobs = ls.jobs.saturating_sub(1);
                 let (out, ok) = match result {
                     Ok(text) => (text, true),
+                    Err(f) if f.code == "aborted" => ("aborted".into(), false),
                     Err(f) => (error_text(&format!("{}: {}", f.code, f.message)), false),
                 };
                 this.put_output(rec, ls, cx, &call.item, out, ok)?;

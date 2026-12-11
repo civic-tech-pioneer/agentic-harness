@@ -348,6 +348,17 @@ fn ac3_driven_restart_reissues_only_idempotent_call_under_same_key() {
     let reissued = k.tool_calls_ready("alice", &id, next.turn).unwrap();
     assert_eq!(reissued.value.len(), 1);
     assert_eq!(reissued.value[0].key, format!("{id}/a"));
+    let continuation = k
+        .tool_call_end("alice", &id, next.turn, "a", Ok("7".into()))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = continuation.value else {
+        panic!("expected model continuation")
+    };
+    let output = outputs(&serde_json::from_str::<Value>(&request).unwrap());
+    assert_eq!(
+        output,
+        [("b".into(), "aborted".into()), ("a".into(), "7".into()),]
+    );
     assert!(k
         .host
         .calls
@@ -378,6 +389,23 @@ fn session_with_calls(k: &mut K, owner: &str, key: &str, calls: &[Value]) -> Str
     feed(k, &s, vec![sse_head(), completed(calls)]);
     k.provider_ended_with(&s, None).unwrap();
     id
+}
+
+fn session_with_driven_calls(k: &mut K, owner: &str, key: &str, calls: &[Value]) -> (String, u64) {
+    let id = k.start(owner, key, "o", "{}", IN).unwrap().value;
+    let turn = k.drive_begin(owner, &id).unwrap().turn;
+    k.toolset_described(
+        owner,
+        &id,
+        turn,
+        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+    )
+    .unwrap();
+    k.drive_openai_head(owner, &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(owner, &id, turn, &completed(calls))
+        .unwrap();
+    (id, turn)
 }
 
 fn attached(k: &mut K, owner: &str, id: &str) {
@@ -1273,11 +1301,40 @@ fn ac4_a_job_s_item_becomes_the_output_and_the_next_request_goes() {
 #[test]
 fn ac4_a_job_that_ends_with_no_item_is_aborted() {
     let mut k = kernel();
-    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
-    let j = jobs(&mut k, &id);
-    job_ended(&mut k, &j[0].1);
+    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, claim, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &id,
+        claim,
+        &completed(&[call_of("c1", "notes_a", "{}")]),
+    )
+    .unwrap();
     assert_eq!(
-        outputs(&starts(&k)[1]),
+        k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+        1
+    );
+    let next = k
+        .tool_call_end(
+            "alice",
+            &id,
+            claim,
+            "c1",
+            Err(agent_kernel::openai::tools::ToolFailure {
+                code: "aborted".into(),
+                message: "".into(),
+            }),
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(next)) = next.value else {
+        panic!("expected continuation")
+    };
+    assert_eq!(
+        outputs(&serde_json::from_str::<Value>(&next).unwrap()),
         [("c1".to_string(), "aborted".to_string())]
     );
     assert_eq!(slots(&mut k).job, 0);
@@ -1286,29 +1343,32 @@ fn ac4_a_job_that_ends_with_no_item_is_aborted() {
 #[test]
 fn ac4_the_turn_counts_its_calls() {
     let mut k = kernel();
-    let id = session_with_calls(
-        &mut k,
+    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, claim, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
         "alice",
-        "k",
-        &[
+        &id,
+        claim,
+        &completed(&[
             call_of("c1", "notes_a", "{}"),
             call_of("c2", "notes_a", "{}"),
-        ],
-    );
-    for (_, s) in jobs(&mut k, &id) {
-        finish(&mut k, &s, json!(1));
-    }
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![
-            sse_head(),
-            completed(&[
-                json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}),
-            ]),
-        ],
-    );
+        ]),
+    )
+    .unwrap();
+    let intents = k.tool_calls_ready("alice", &id, claim).unwrap().value;
+    assert_eq!(intents.len(), 2);
+    k.tool_call_end("alice", &id, claim, "c1", Ok("1".into()))
+        .unwrap();
+    k.tool_call_end("alice", &id, claim, "c2", Ok("1".into()))
+        .unwrap();
+    k.drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &id, claim, &completed(&[
+        json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})])).unwrap();
     match turn(&mut k, &id) {
         Turn::Idle {
             stop: Stop::Completed,
@@ -1322,13 +1382,34 @@ fn ac4_the_turn_counts_its_calls() {
 #[test]
 fn ac4_a_tool_the_host_does_not_describe_is_not_run() {
     let mut k = kernel();
-    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "nope", "{}")]);
+    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    k.toolset_described("alice", &id, claim, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head("alice", &id, claim, 200, "text/event-stream")
+        .unwrap();
+    let next = k
+        .drive_openai_event(
+            "alice",
+            &id,
+            claim,
+            &completed(&[call_of("c1", "nope", "{}")]),
+        )
+        .unwrap();
+    assert!(k
+        .tool_calls_ready("alice", &id, claim)
+        .unwrap()
+        .value
+        .is_empty());
     assert!(calls_of(&k).is_empty());
+    let Some(agent_kernel::openai::OpenAiNext::Request(next)) = next.value else {
+        panic!("expected continuation")
+    };
     assert_eq!(
-        outputs(&starts(&k)[1]),
+        outputs(&serde_json::from_str::<Value>(&next).unwrap()),
         [("c1".to_string(), r#"{"error":"unknown tool"}"#.to_string())]
     );
-    assert_eq!(lp(&mut k, &id)["state"], "requesting");
+    assert_eq!(lp(&mut k, &id)["state"], "driving");
 }
 
 // ---- AC5, AC6: slots
@@ -1458,25 +1539,26 @@ fn ac6_one_owner_holds_at_most_eight_job_slots_another_owner_still_starts() {
     let calls: Vec<Value> = (1..=8)
         .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
         .collect();
-    let a1 = session_with_calls(&mut k, "alice", "k1", &calls);
-    let a2 = session_with_calls(&mut k, "alice", "k2", &calls);
-    let b = session_with_calls(&mut k, "bob", "k1", &calls);
-    let started = |k: &K, id: &str| {
-        calls_of(k)
-            .iter()
-            .filter(|c| c.1.starts_with(&format!("{id}/")))
-            .count()
-    };
-    assert_eq!(started(&k, &a1), 8);
-    assert_eq!(started(&k, &a2), 0);
-    assert_eq!(started(&k, &b), 8);
+    let (a1, ta1) = session_with_driven_calls(&mut k, "alice", "k1", &calls);
+    let (a2, ta2) = session_with_driven_calls(&mut k, "alice", "k2", &calls);
+    let (b, tb) = session_with_driven_calls(&mut k, "bob", "k1", &calls);
+    let first = k.tool_calls_ready("alice", &a1, ta1).unwrap();
+    assert_eq!(first.value.len(), 8);
+    assert!(k
+        .tool_calls_ready("alice", &a2, ta2)
+        .unwrap()
+        .value
+        .is_empty());
+    assert_eq!(k.tool_calls_ready("bob", &b, tb).unwrap().value.len(), 8);
     assert_eq!(slots(&mut k).job, 16);
-    // Alice's second session waits in the FIFO; a job of her first frees the slot for it.
+    // Alice's second live drive waits; a job of her first frees its owner slot.
     assert_eq!(lp(&mut k, &a2)["state"], "tools");
-    assert!(lp(&mut k, &a2)["wait"].as_u64().is_some());
-    let j = jobs(&mut k, &a1);
-    finish(&mut k, &j[0].1, json!(1));
-    assert_eq!(started(&k, &a2), 1);
+    k.tool_call_end("alice", &a1, ta1, "c1", Ok("1".into()))
+        .unwrap();
+    assert_eq!(
+        k.tool_calls_ready("alice", &a2, ta2).unwrap().value.len(),
+        1
+    );
     assert_eq!(slots(&mut k).job, 16);
 }
 
@@ -1486,14 +1568,19 @@ fn ac6_the_kernel_s_sixteen_job_slots_hold_for_a_third_owner() {
     let calls: Vec<Value> = (1..=8)
         .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
         .collect();
-    let _a = session_with_calls(&mut k, "alice", "k", &calls);
-    let _b = session_with_calls(&mut k, "bob", "k", &calls);
-    let c = session_with_calls(&mut k, "carol", "k", &calls);
-    assert_eq!(calls_of(&k).len(), 16);
-    assert_eq!(jobs(&mut k, &c).len(), 0);
-    let j = jobs(&mut k, &_a);
-    finish(&mut k, &j[0].1, json!(1));
-    assert_eq!(jobs(&mut k, &c).len(), 1);
+    let (a, ta) = session_with_driven_calls(&mut k, "alice", "k", &calls);
+    let (b, tb) = session_with_driven_calls(&mut k, "bob", "k", &calls);
+    let (c, tc) = session_with_driven_calls(&mut k, "carol", "k", &calls);
+    assert_eq!(k.tool_calls_ready("alice", &a, ta).unwrap().value.len(), 8);
+    assert_eq!(k.tool_calls_ready("bob", &b, tb).unwrap().value.len(), 8);
+    assert!(k
+        .tool_calls_ready("carol", &c, tc)
+        .unwrap()
+        .value
+        .is_empty());
+    k.tool_call_end("alice", &a, ta, "c1", Ok("1".into()))
+        .unwrap();
+    assert_eq!(k.tool_calls_ready("carol", &c, tc).unwrap().value.len(), 1);
     assert_eq!(slots(&mut k).job, 16);
 }
 
