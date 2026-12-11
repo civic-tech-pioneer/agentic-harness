@@ -819,8 +819,10 @@ fn ac6_answer_shapes_and_effects() {
 fn ac6_allows_over_the_limit_refuse_and_keep_the_ask_open() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     in_workspace(&mut k, &id);
-    k.provider(&id, ask("a1", "ask", 5000)).unwrap();
+    k.drive_claude_event("alice", &id, turn, ask("a1", "ask", 5000))
+        .unwrap();
     let mut r = rec(&mut k, &id);
     for i in 0..64 {
         r.add_allow(Allow {
@@ -976,8 +978,10 @@ fn ac8_say_reads_no_more_on_a_long_transcript_than_on_a_fresh_one() {
 fn ac2_a_key_of_another_call_kind_or_owner_is_refused_and_kept() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     k.say("alice", &id, "s", "x").unwrap();
-    k.provider(&id, ask("a1", "ask", 5000)).unwrap();
+    k.drive_claude_event("alice", &id, turn, ask("a1", "ask", 5000))
+        .unwrap();
     k.answer("alice", &id, "a", "a1", r#"{"allow":true}"#)
         .unwrap();
     let keys = [
@@ -998,7 +1002,8 @@ fn ac2_a_key_of_another_call_kind_or_owner_is_refused_and_kept() {
     assert!(is_key(k.say("alice", &id, "a", "y").unwrap_err()));
     assert!(is_key(k.start("alice", "s", "p", "{}", IN).unwrap_err()));
     assert!(is_key(k.start("alice", "a", "p", "{}", IN).unwrap_err()));
-    k.provider(&id, ask("a2", "ask", 5000)).unwrap();
+    k.drive_claude_event("alice", &id, turn, ask("a2", "ask", 5000))
+        .unwrap();
     let before2 = snapshot(&mut k, &keys);
     assert!(is_key(
         k.answer("alice", &id, "k", "a2", r#"{"allow":true}"#)
@@ -1014,7 +1019,8 @@ fn ac2_a_key_of_another_call_kind_or_owner_is_refused_and_kept() {
     assert_eq!(k.host.next_id, 1);
     // the first results still replay
     assert_eq!(k.start("alice", "k", "p", "{}", IN).unwrap().value, id);
-    assert_eq!(k.say("alice", &id, "s", "x").unwrap().value, 1);
+    // The start input is item 1; the claimed drive leaves this say at item 2.
+    assert_eq!(k.say("alice", &id, "s", "x").unwrap().value, 2);
     // owner "a" key "b/c" and owner "a/b" key "c" are separate keys (AC2 of S21-fix2)
     let x = started(&mut k, "a", "b/c");
     let y = started(&mut k, "a/b", "c");
