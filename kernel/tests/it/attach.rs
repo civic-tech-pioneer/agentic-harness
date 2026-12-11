@@ -2,6 +2,7 @@
 
 use agent_kernel::active::Slots;
 use agent_kernel::adapters::{Entry, Kind, Out};
+use agent_kernel::call;
 use agent_kernel::*;
 use serde_json::{json, Value};
 
@@ -461,83 +462,144 @@ fn ac4_a_delta_reads_the_two_keys_and_writes_nothing() {
 }
 
 #[test]
-fn ac5_full_in_an_item_call_defers_and_rolls_back_whole() {
+fn ac5_direct_item_publication_matches_commit_and_failed_call_rolls_back() {
     let mut k = kernel();
     let id = started(&mut k);
-    let o = attach(&mut k, &id, 0);
-    k.provider_item(
-        "t1",
-        ProviderEvent::Turn(Turn::Running {
-            since: 1,
-            activity: None,
-        }),
-    )
-    .unwrap();
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let first = k.attach_snapshot("alice", &id, 0).unwrap();
+    let published = k
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(whole("a")))
+        .unwrap();
+    let after = k.attach_snapshot("alice", &id, first.through).unwrap();
+    assert_eq!(after.replay.len(), 1);
+    let entry: Value = serde_json::from_str(&after.replay[0]).unwrap();
+    assert_eq!(entry["i"], first.through + 1);
+    assert_eq!(entry["kind"], "message");
+    assert!(after.replay[0].contains("a"));
+    assert_eq!(published.pushes.len(), 1);
+    assert_eq!(
+        published.pushes[0].value["sessionUpdate"],
+        "agent_message_chunk"
+    );
+    assert_eq!(
+        published.pushes[0].value["_meta"]["watane"]["i"],
+        entry["i"]
+    );
+
+    // The exported call runs through a buffered commit gate. A quota refusal after
+    // staging a large entry must discard every write and publication.
     let before = dump(&k);
     let calls = k.host.calls.len();
-    k.host.full.insert(o.clone());
-    // an entry with a request-free write, then a turn that would set the idle timer
-    for ev in [ProviderEvent::Out(whole("a")), idle()] {
-        let c = k.provider_item("t1", ev).unwrap();
-        assert_eq!(c.value, SinkOutcome::Defer);
-        assert!(c.pushes.is_empty());
-        assert_eq!(dump(&k), before);
-        assert_eq!(
-            k.host.calls.len(),
-            calls,
-            "no request, no timer: {:?}",
-            &k.host.calls[calls..]
-        );
-    }
-    // a delta defers too
-    assert_eq!(
-        k.provider_item("t1", ProviderEvent::Out(delta("d")))
-            .unwrap()
-            .value,
-        SinkOutcome::Defer
+    let saved_limits = k.limits;
+    let mut tight = saved_limits;
+    tight.account_bytes = Usage::load(&mut k.state, "quota").bytes + 10;
+    tight.reserve_bytes = 0;
+    let (result, state, host) = call::run(
+        std::mem::replace(&mut k.state, Metered::new(MemState::new())).into_inner(),
+        std::mem::take(&mut k.host),
+        |ck| {
+            ck.limits = tight;
+            ck.drive_claude_event(
+                "alice",
+                &id,
+                turn,
+                ProviderEvent::Out(whole(&"x".repeat(500))),
+            )
+        },
     );
-    // the same item again, after `ready`, is applied once
-    k.host.full.clear();
-    k.stream_ready(&o);
-    let c = k
-        .provider_item("t1", ProviderEvent::Out(whole("a")))
-        .unwrap();
-    assert_eq!(c.value, SinkOutcome::Taken);
-    let texts = k
-        .read("alice", &id, 0, None, 256)
+    k = Kernel::new(state, host);
+    k.limits = saved_limits;
+    assert!(matches!(result, Err(KernelError::Quota(_))));
+    assert_eq!(dump(&k), before);
+    assert_eq!(k.host.calls.len(), calls);
+    assert!(k
+        .attach_snapshot("alice", &id, after.through)
         .unwrap()
-        .entries
+        .replay
+        .is_empty());
+
+    let delta = k
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(delta("d")))
+        .unwrap();
+    assert!(delta
+        .pushes
         .iter()
-        .filter(|l| l.contains("\"a\""))
-        .count();
-    assert_eq!(texts, 1);
-    // an idle that applies sets the timer as before
-    let c = k.provider_item("t1", idle()).unwrap();
-    assert_eq!(c.value, SinkOutcome::Taken);
-    assert!(count_calls(&k, |c| matches!(c, HostCall::TimerAfter { .. })) >= 1);
+        .any(|p| p.value["content"]["text"] == "d"));
+    assert_eq!(
+        k.attach_snapshot("alice", &id, after.through)
+            .unwrap()
+            .replay
+            .len(),
+        0
+    );
+    let ended = k.drive_claude_event("alice", &id, turn, idle()).unwrap();
+    assert!(ended.pushes.iter().any(|p| p.value["type"] == "turn"));
+    assert!(!rec(&mut k, &id).drive_active);
+    assert_eq!(Slots::load(&mut k.state).timers, 0);
 }
 
 #[test]
-fn ac5_a_deferred_ask_opens_nothing_and_asks_nothing_of_the_host() {
-    let mut k = kernel();
-    let id = started(&mut k);
-    let o = attach(&mut k, &id, 0);
-    k.host.full.insert(o.clone());
-    let calls = k.host.calls.len();
-    let before = dump(&k);
-    let c = k
-        .provider_item("t1", ProviderEvent::Out(ask("a1")))
+fn ac5_direct_ask_commits_once_with_owner_or_denies_without_one() {
+    for (owner_attached, open) in [(true, true), (false, false)] {
+        let mut k = kernel();
+        let id = started(&mut k);
+        let turn = k.drive_begin("alice", &id).unwrap().turn;
+        let before = k.attach_snapshot("alice", &id, 0).unwrap();
+        let calls = k.host.calls.len();
+        let delivered = k
+            .drive_claude_event_with_owner(
+                "alice",
+                &id,
+                turn,
+                ProviderEvent::Out(ask("a1")),
+                owner_attached,
+            )
+            .unwrap();
+        assert_eq!(rec(&mut k, &id).open.len(), usize::from(open));
+        assert_eq!(k.host.calls.len(), calls, "no host-stream answer or push");
+        let after = k.attach_snapshot("alice", &id, before.through).unwrap();
+        assert_eq!(after.replay.len(), if owner_attached { 2 } else { 1 });
+        let entry: Value = serde_json::from_str(&after.replay[0]).unwrap();
+        assert_eq!(entry["kind"], "ask");
+        assert_eq!(entry["body"]["id"], "a1");
+        assert_eq!(entry["i"], before.through + 1);
+        assert_eq!(
+            delivered
+                .pushes
+                .iter()
+                .filter(|p| p.value["type"] == "entry" && p.value["entry"]["i"] == entry["i"])
+                .count(),
+            1
+        );
+        if owner_attached {
+            let waiting: Value = serde_json::from_str(&after.replay[1]).unwrap();
+            assert_eq!(waiting["kind"], "turn");
+            assert_eq!(waiting["body"]["state"], "waiting");
+            assert!(delivered.value.is_empty());
+            assert!(rec(&mut k, &id).pending_answers.is_empty());
+        } else {
+            assert_eq!(delivered.value.len(), 1);
+            assert_eq!(delivered.value[0].ask, "a1");
+            assert_eq!(
+                delivered.value[0].decision,
+                AnswerDecision::Deny("no-owner".into())
+            );
+            assert_eq!(rec(&mut k, &id).pending_answers.len(), 1);
+        }
+        k.drive_claude_event_with_owner(
+            "alice",
+            &id,
+            turn,
+            ProviderEvent::Out(ask("a1")),
+            owner_attached,
+        )
         .unwrap();
-    assert_eq!(c.value, SinkOutcome::Defer);
-    assert_eq!(dump(&k), before);
-    assert_eq!(k.host.calls.len(), calls);
-    assert!(rec(&mut k, &id).open.is_empty());
-    // delivered again after `ready`, the ask opens once
-    k.host.full.clear();
-    k.stream_ready(&o);
-    k.provider_item("t1", ProviderEvent::Out(ask("a1")))
-        .unwrap();
-    assert_eq!(rec(&mut k, &id).open.len(), 1);
+        assert_eq!(
+            rec(&mut k, &id).open.len(),
+            usize::from(open),
+            "duplicate ask cannot open twice"
+        );
+    }
 }
 
 #[test]
@@ -566,41 +628,55 @@ fn s424_7_owner_presence_controls_driven_ask_without_durable_watcher() {
 }
 
 #[test]
-fn ac6_full_outside_an_item_call_closes_the_stream_lagging() {
+fn ac6_mutations_publish_in_order_and_late_snapshot_catches_up() {
     let mut k = kernel();
     let id = started(&mut k);
-    k.provider_item("t1", idle()).unwrap();
-    let o = attach(&mut k, &id, 0);
-    k.host.full.insert(o.clone());
-    let n = rec(&mut k, &id).meta().last;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let before = k.attach_snapshot("alice", &id, 0).unwrap();
+    let calls = k.host.calls.len();
     let c = k.say("alice", &id, "q2", "next").unwrap();
-    // the call committed as it would
-    assert!(c.value > n);
+    assert_eq!(c.value, 2, "the start input was item one");
     assert!(rec(&mut k, &id).turn.is_active());
-    assert!(k.host.calls.contains(&HostCall::Close {
-        stream: o.clone(),
-        outcome: Outcome::Lagging
-    }));
-    assert!(k.state.get(&format!("stream/{o}")).is_none());
+    assert!(c
+        .pushes
+        .iter()
+        .any(|p| p.session == id && p.value["type"] == "queue"));
+    let after_say = k.attach_snapshot("alice", &id, before.through).unwrap();
+    assert_eq!(after_say.replay.len(), 1);
+    assert!(after_say.replay[0].contains("next"));
+    assert_eq!(after_say.queue["inputs"].as_array().unwrap().len(), 1);
+    assert!(
+        !k.host.calls[calls..].iter().any(|c| matches!(
+            c,
+            HostCall::Push { .. } | HostCall::Close { .. } | HostCall::Request(_)
+        )),
+        "publication leaves in Called.pushes"
+    );
     assert!(live(&mut k, &id).is_none());
-    assert_eq!(rec(&mut k, &id).streams, ["t1"]);
-    // the requests still went out
-    assert!(k
-        .host
-        .calls
-        .iter()
-        .any(|c| matches!(c, HostCall::Request(Request::Turn { .. }))));
-    // later pushes go nowhere; bytes and accounts agree after the close
-    let sent = k.host.calls.len();
-    k.provider_item("t1", ProviderEvent::Out(delta("z")))
+    assert!(rec(&mut k, &id).streams.is_empty());
+    let delta = k
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(delta("z")))
         .unwrap();
-    k.interrupt("alice", &id, None).unwrap();
-    assert!(!k.host.calls[sent..]
+    assert!(delta
+        .pushes
         .iter()
-        .any(|c| matches!(c, HostCall::Push { .. } | HostCall::Close { .. })));
-    k.host.full.clear();
-    let o2 = attach(&mut k, &id, 0);
-    assert_ne!(o2, o);
+        .any(|p| p.value["content"]["text"] == "z"));
+    assert!(k
+        .attach_snapshot("alice", &id, after_say.through)
+        .unwrap()
+        .replay
+        .is_empty());
+    let stopped = k.interrupt("alice", &id, None).unwrap();
+    assert!(stopped.pushes.iter().any(|p| p.value["type"] == "turn"));
+    assert!(!rec(&mut k, &id).drive_active);
+    let caught_up = k.attach_snapshot("alice", &id, before.through).unwrap();
+    assert_eq!(caught_up.replay.len(), 2);
+    assert!(caught_up.replay[1].contains("interrupted"));
+    assert_eq!(caught_up.queue["inputs"].as_array().unwrap().len(), 1);
+    assert!(!k.host.calls[calls..].iter().any(|c| matches!(
+        c,
+        HostCall::Push { .. } | HostCall::Close { .. } | HostCall::Request(_)
+    )));
     let r = rec(&mut k, &id);
     let owner = Usage::load(&mut k.state, &Usage::owner_key("alice"));
     assert_eq!(owner.bytes, Usage::load(&mut k.state, "quota").bytes);
@@ -608,26 +684,53 @@ fn ac6_full_outside_an_item_call_closes_the_stream_lagging() {
 }
 
 #[test]
-fn ac6_each_other_call_closes_a_full_stream_too() {
+fn ac6_each_other_call_keeps_snapshot_and_publication_consistent() {
     for which in 0..4 {
         let mut k = kernel();
         let id = started(&mut k);
+        k.drive_begin("alice", &id).unwrap();
         k.say("alice", &id, "q", "queued").unwrap();
-        let o = attach(&mut k, &id, 0);
-        k.host.full.insert(o.clone());
-        match which {
-            0 => drop(k.interrupt("alice", &id, None).unwrap()),
-            1 => drop(k.unqueue("alice", &id, 1).unwrap()),
-            2 => drop(k.cancel("alice", &id).unwrap()),
-            _ => drop(k.rename("alice", &id, "t")),
+        let before = k.attach_snapshot("alice", &id, 0).unwrap();
+        let calls = k.host.calls.len();
+        let pushes = match which {
+            0 => k.interrupt("alice", &id, None).unwrap().pushes,
+            1 => k.unqueue("alice", &id, 2).unwrap().pushes,
+            2 => k.cancel("alice", &id).unwrap().pushes,
+            _ => {
+                k.rename("alice", &id, "t").unwrap();
+                Vec::new()
+            }
+        };
+        assert!(pushes.iter().all(|p| p.session == id), "call {which}");
+        assert!(live(&mut k, &id).is_none());
+        let after = k.attach_snapshot("alice", &id, before.through).unwrap();
+        assert_eq!(
+            after.replay.len(),
+            usize::from(which == 0 || which == 2),
+            "call {which}"
+        );
+        assert_eq!(
+            after.queue["inputs"].as_array().unwrap().len(),
+            usize::from(which != 1),
+            "call {which}"
+        );
+        assert_eq!(rec(&mut k, &id).drive_active, which == 1 || which == 3);
+        if which == 0 || which == 2 {
+            assert!(pushes.iter().any(|p| p.value["type"] == "turn"));
+        } else if which == 1 {
+            assert!(pushes.iter().any(|p| p.value["type"] == "queue"));
+        } else {
+            assert!(pushes.is_empty());
+            assert_eq!(rec(&mut k, &id).title, "t");
         }
-        let closed = k.host.calls.contains(&HostCall::Close {
-            stream: o.clone(),
-            outcome: Outcome::Lagging,
-        });
-        // rename pushes nothing, so it has no full stream to find
-        assert_eq!(closed, which != 3, "call {which}");
-        assert_eq!(live(&mut k, &id).is_none(), which != 3);
+        assert!(!k.host.calls[calls..].iter().any(|c| matches!(
+            c,
+            HostCall::Push { .. } | HostCall::Close { .. } | HostCall::Request(_)
+        )));
+        assert_eq!(
+            k.attach_snapshot("bob", &id, 0).unwrap_err().code(),
+            "not-owner"
+        );
     }
 }
 
