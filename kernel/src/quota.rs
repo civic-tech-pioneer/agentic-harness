@@ -26,6 +26,8 @@ pub const OWNER_TIMERS: u32 = 120;
 /// The kernel settings for the caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
+    /// Kernel-owned wall-clock limit for one driven turn, in milliseconds.
+    pub turn_deadline_ms: u64,
     pub owner_sessions: u64,
     pub owner_bytes: u64,
     pub account_bytes: u64,
@@ -44,6 +46,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
+            turn_deadline_ms: 1_800_000,
             owner_sessions: OWNER_SESSIONS,
             owner_bytes: OWNER_BYTES,
             account_bytes: ACCOUNT_BYTES,

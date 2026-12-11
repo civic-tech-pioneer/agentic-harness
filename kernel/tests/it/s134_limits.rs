@@ -223,7 +223,7 @@ fn ac1_max_turns_aborts_the_calls_and_sends_one_tool_free_summary() {
     assert!(rec(&mut k, &id).turn.is_active());
     // Its text completes the turn at the limit.
     reply(&mut k, &id, &[text("summary")]);
-    assert_eq!(stop_of(&mut k, &id), stopped("max-turns")); // AGT-F-36 the stop names the limit
+    assert_eq!(stop_of(&mut k, &id), stopped("model-steps")); // AGT-F-36 the stop names the limit
     assert_eq!(starts(&k).len(), 3);
     assert!(lp(&mut k, &id).get("summary").is_none());
 }
@@ -257,7 +257,7 @@ fn ac1_a_summary_that_calls_a_tool_runs_nothing() {
     reply(&mut k, &id, &[call("c2", "notes_b")]);
     assert!(ran(&k).is_empty());
     assert_eq!(starts(&k).len(), 2, "no second summary");
-    assert_eq!(stop_of(&mut k, &id), stopped("max-turns"));
+    assert_eq!(stop_of(&mut k, &id), stopped("model-steps"));
 }
 
 #[test]
@@ -447,6 +447,73 @@ fn ac6_a_retry_and_an_ask_inside_the_turn_keep_the_counters() {
 const CP: &str = r#"{"backend":"claude","model":"sonnet","tools":["Read"],"allow":["Read(**)"]}"#;
 const IDLE: &str = r#"{"type":"system","subtype":"session_state_changed","state":"idle"}"#;
 
+#[test]
+fn s424_11_claude_drive_maps_native_step_limit_to_model_steps() {
+    let mut st = MemState::new();
+    st.put("profile/p", CP.as_bytes().to_vec()).unwrap();
+    crate::fixture_access::put(&mut st, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    Slots {
+        boot: 1,
+        ..Slots::default()
+    }
+    .save(&mut st)
+    .unwrap();
+    let mut k = Kernel::new(
+        st,
+        FakeHost {
+            generation: 1,
+            now: 1000,
+            ..FakeHost::default()
+        },
+    );
+    let id = k.start("alice", "drive", "p", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    let mut a = ClaudeAdapter::new();
+    for raw in [result("error_max_turns", ""), IDLE.into()] {
+        for out in a.line(raw.as_bytes(), k.host.now) {
+            k.drive_claude_event("alice", &id, turn, ProviderEvent::Out(out))
+                .unwrap();
+        }
+    }
+    assert_eq!(stop_of(&mut k, &id), stopped("model-steps"));
+}
+
+#[test]
+fn s424_11_claude_stop_rejects_late_event_and_preserves_next_input() {
+    let mut st = MemState::new();
+    st.put("profile/p", CP.as_bytes().to_vec()).unwrap();
+    crate::fixture_access::put(&mut st, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    Slots {
+        boot: 1,
+        ..Slots::default()
+    }
+    .save(&mut st)
+    .unwrap();
+    let mut k = Kernel::new(
+        st,
+        FakeHost {
+            generation: 1,
+            now: 1000,
+            ..FakeHost::default()
+        },
+    );
+    let id = k.start("alice", "drive", "p", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.say("alice", &id, "next", MORE).unwrap();
+    k.drive_end("alice", &id, turn, DriveOutcome::Interrupted)
+        .unwrap();
+    let mut a = ClaudeAdapter::new();
+    let out = a.line(result("success", "").as_bytes(), 1000).remove(0);
+    assert_eq!(
+        k.drive_claude_event("alice", &id, turn, ProviderEvent::Out(out))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert_eq!(stop_of(&mut k, &id), Stop::Interrupted);
+    assert_eq!(k.drive_begin("alice", &id).unwrap().turn, turn + 1);
+}
+
 fn result(subtype: &str, extra: &str) -> String {
     format!(
         r#"{{"type":"result","subtype":"{subtype}","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"s","total_cost_usd":0,"usage":{{"input_tokens":1,"output_tokens":1}}{extra}}}"#
@@ -506,7 +573,7 @@ fn feed(k: &mut K, t: &str, from: u64, raw: &[&str]) {
 fn ac7_error_max_turns_then_idle_ends_the_turn_stopped_max_turns() {
     let (mut k, id, t, o) = claude();
     feed(&mut k, &t, 1, &[&result("error_max_turns", ""), IDLE]);
-    assert_eq!(stop_of(&mut k, &id), stopped("max-turns")); // AGT-F-36 Claude's native step limit is reported
+    assert_eq!(stop_of(&mut k, &id), stopped("model-steps")); // Claude's raw subtype maps to the shared terminal code
     let live: Vec<Value> = k
         .host
         .calls
@@ -519,12 +586,12 @@ fn ac7_error_max_turns_then_idle_ends_the_turn_stopped_max_turns() {
         })
         .collect();
     assert!(live.iter().any(|w| w["type"] == "turn"
-        && w["state"]["stop"] == json!({"kind":"stopped","limit":"max-turns"})));
+        && w["state"]["stop"] == json!({"kind":"stopped","limit":"model-steps"})));
     let page = k.read("alice", &id, 0, None, 256).unwrap();
     assert!(page
         .entries
         .iter()
-        .any(|e| e.contains(r#""kind":"turn""#) && e.contains("max-turns")));
+        .any(|e| e.contains(r#""kind":"turn""#) && e.contains("model-steps")));
 }
 
 #[test]
@@ -620,7 +687,7 @@ fn ac7_the_adapter_reports_the_limit_with_the_idle() {
     assert!(!out[0].idle && out[0].limit.is_none());
     let out = a.line(IDLE.as_bytes(), 2);
     assert!(out[0].idle);
-    assert_eq!(out[0].limit.as_deref(), Some("max-turns"));
+    assert_eq!(out[0].limit.as_deref(), Some("model-steps"));
     // The next turn starts clean.
     let out = a.line(result("success", "").as_bytes(), 3);
     assert!(out[0].limit.is_none());

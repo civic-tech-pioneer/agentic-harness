@@ -418,12 +418,12 @@ impl ClaudeAdapter {
         }]
     }
 
-    /// The limit an idle that ends the turn reports: `max-turns` after `error_max_turns`.
+    /// The terminal limit after Claude's raw `error_max_turns` subtype.
     fn limit_at(&mut self, idle: bool) -> Option<String> {
         if !idle {
             return None;
         }
-        std::mem::take(&mut self.max_turns_hit).then(|| "max-turns".to_string())
+        std::mem::take(&mut self.max_turns_hit).then(|| "model-steps".to_string())
     }
 
     fn ask(&mut self, v: &Value, kind: &str) -> Vec<Out> {

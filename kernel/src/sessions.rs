@@ -45,6 +45,7 @@ const PAGE_ORIGIN: &str = "page-origin";
 /// The deadline of the 10-minute provider release (9.3, 9.5), and its delay.
 const IDLE: &str = "idle";
 const IDLE_MS: u64 = 600_000;
+const TURN_DEADLINE: &str = "turn-deadline";
 /// The profile a page gets on its first run (9.1): Claude's defaults, nothing more.
 const SCRATCH: &str = "scratch";
 /// The built-in `scratch` (9.1): no built-in tool, mode `manual`, its asks sent to the owner (S36).
@@ -577,6 +578,12 @@ pub enum DriveOutcome {
     Interrupted,
     Limit(String),
     Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrivePermit {
+    Continue { deadline_at: Option<u64> },
+    Stopped(Stop),
 }
 
 /// A provider answer to deliver from the live Claude drive after the decision is saved.
@@ -2562,6 +2569,14 @@ impl<S: State, H: Host> Kernel<S, H> {
         {
             return Err(KernelError::Busy("no OpenAI request slot is free".into()));
         }
+        if rec.deadlines.is_empty()
+            && (slots.timers >= self.limits.timers || acct.owner.timers >= self.limits.owner_timers)
+        {
+            return Err(KernelError::Busy("no session timer is free".into()));
+        }
+        if rec.deadlines.len() >= crate::record::DEADLINES {
+            return Err(KernelError::Busy("no session deadline is free".into()));
+        }
         let launch = if backend == Backend::Claude {
             Some(self.launch_of(&rec, false)?)
         } else {
@@ -2576,6 +2591,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         q.take_oldest();
         q.save(&mut self.state, session)?;
         let now = self.host.now();
+        let before_deadlines = rec.deadlines.clone();
+        rec.add_deadline(Deadline {
+            what: TURN_DEADLINE.into(),
+            at: now.saturating_add(self.limits.turn_deadline_ms),
+        })?;
         rec.drive_turn += 1;
         rec.drive_active = true;
         if backend == Backend::Openai {
@@ -2596,6 +2616,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             &mut work,
         )?;
         self.sync_active(&mut rec, &mut slots, false)?;
+        if self.sync_timer(&rec, &mut slots, &mut acct, &before_deadlines, now, false) {
+            slots.save(&mut self.state)?;
+        }
         rec.updated = now;
         work.pushes.push(Push::of(session, q.push_value()));
         self.seal(&mut rec)?;
@@ -2621,6 +2644,48 @@ impl<S: State, H: Host> Kernel<S, H> {
         self.guarded(|k| k.drive_end_call(caller, session, turn, outcome))
     }
 
+    pub fn drive_checkpoint(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<DrivePermit, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        if rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        if !rec.drive_active {
+            return match rec.turn {
+                Turn::Idle { stop, .. } => Ok(DrivePermit::Stopped(stop)),
+                _ => Err(KernelError::Busy(
+                    "the drive no longer owns this turn".into(),
+                )),
+            };
+        }
+        if !self.may_work(caller, &rec) {
+            return Err(self.work_access_error(caller, &rec));
+        }
+        let at = rec
+            .deadlines
+            .iter()
+            .find(|d| d.what == TURN_DEADLINE)
+            .map(|d| d.at);
+        if at.is_some_and(|at| self.host.now() >= at) {
+            self.drive_end(
+                caller,
+                session,
+                turn,
+                DriveOutcome::Limit(TURN_DEADLINE.into()),
+            )?;
+            return Ok(DrivePermit::Stopped(Stop::Stopped {
+                limit: TURN_DEADLINE.into(),
+            }));
+        }
+        Ok(DrivePermit::Continue { deadline_at: at })
+    }
+
     fn drive_end_call(
         &mut self,
         caller: &str,
@@ -2644,6 +2709,29 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut acct = self.accounts(caller);
         let now = self.host.now();
         let mut work = Work::default();
+        let before_deadlines = rec.deadlines.clone();
+        let close_reason = match &stop {
+            Stop::Stopped { limit } => limit.as_str(),
+            Stop::Failed { .. } => "failed",
+            _ => "cancel",
+        };
+        self.close_all_with(&mut rec, acct.past, close_reason, now, &mut work, false)?;
+        if rec.backend == "openai" {
+            if let Some(mut ls) = self.loop_load(session) {
+                let past = acct.past;
+                let mut cx = Cx {
+                    slots: &mut slots,
+                    a: &mut acct,
+                    work: &mut work,
+                    past,
+                    now,
+                    dirty: false,
+                };
+                self.openai_stop(&mut rec, &mut ls, &mut cx)?;
+                self.loop_save(session, &ls)?;
+            }
+        }
+        rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
         self.turn_to(
             &mut rec,
             acct.past,
@@ -2669,6 +2757,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
         }
         self.sync_active(&mut rec, &mut slots, true)?;
+        if self.sync_timer(&rec, &mut slots, &mut acct, &before_deadlines, now, false) {
+            slots.save(&mut self.state)?;
+        }
         rec.updated = now;
         self.seal(&mut rec)?;
         self.finish(None, &mut acct)?;
@@ -4746,8 +4837,51 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
             rec.deadlines.retain(|d| !(d.at <= now && d.what == IDLE));
         }
+        let due_turn = rec.drive_active
+            && rec
+                .deadlines
+                .iter()
+                .any(|d| d.at <= now && d.what == TURN_DEADLINE);
+        if due_turn {
+            let was = rec.turn.is_active();
+            self.close_all_with(&mut rec, acct.past, TURN_DEADLINE, now, work, false)?;
+            if rec.backend == "openai" {
+                if let Some(mut ls) = self.loop_load(id) {
+                    let past = acct.past;
+                    let mut cx = Cx {
+                        slots,
+                        a: &mut acct,
+                        work,
+                        past,
+                        now,
+                        dirty: false,
+                    };
+                    self.openai_stop(&mut rec, &mut ls, &mut cx)?;
+                    self.loop_save(id, &ls)?;
+                }
+            }
+            rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
+            self.turn_to(
+                &mut rec,
+                acct.past,
+                Turn::Idle {
+                    stop: Stop::Stopped {
+                        limit: TURN_DEADLINE.into(),
+                    },
+                    seconds: None,
+                    tools: None,
+                    tokens: None,
+                },
+                now,
+                work,
+            )?;
+            rec.drive_active = false;
+            self.sync_active(&mut rec, slots, was)?;
+        }
         // 9.5: a `retry` or a `resume` that came due sends the request again.
-        if denied {
+        if due_turn {
+            // A terminal deadline never resumes a request or runs a tool in the timer call.
+        } else if denied {
             let was = rec.turn.is_active();
             self.openai_deny_timer(&mut rec, slots, &mut acct, work, now)?;
             self.sync_active(&mut rec, slots, was)?;

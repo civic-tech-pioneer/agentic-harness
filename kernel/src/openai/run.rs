@@ -723,7 +723,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
             return self.end_turn(rec, ls, cx, stop);
         }
-        if ls.policy.max_turns.is_some_and(|m| ls.turn_steps >= m) {
+        if ls.turn_steps >= ls.policy.max_turns.unwrap_or(1000) {
             ls.summary = true;
         }
         self.openai_calls(rec, ls, calls, cx)
@@ -1567,12 +1567,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         let stop = match policy.max_tokens {
             Some(_) if !reported => Some(failed("usage-unavailable")),
             Some(max) if ls.turn_tokens >= max => Some(limit("max-tokens")),
-            _ if ls.summary => Some(limit("max-turns")),
+            _ if ls.summary => Some(limit("model-steps")),
             _ => None,
         };
         let summarize = stop.is_none()
             && !calls.is_empty()
-            && policy.max_turns.is_some_and(|m| ls.turn_steps >= m);
+            && ls.turn_steps >= policy.max_turns.unwrap_or(1000);
         if calls.is_empty() {
             return self.end_turn_with(
                 rec,

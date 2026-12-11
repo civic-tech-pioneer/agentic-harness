@@ -363,6 +363,174 @@ fn ac1_drive_begin_commits_one_request_and_no_provider() {
 }
 
 #[test]
+fn s424_11_deadline_checkpoint_stops_the_claim_before_late_response() {
+    let mut k = kernel();
+    let id = started(&mut k, "alice", "deadline");
+    let started_at = k.host.now;
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    let DrivePermit::Continue {
+        deadline_at: Some(at),
+    } = k.drive_checkpoint("alice", &id, claim).unwrap()
+    else {
+        panic!("expected deadline")
+    };
+    assert_eq!(at, started_at + 1_800_000);
+    k.host.now = at;
+    assert_eq!(
+        k.drive_checkpoint("alice", &id, claim).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "turn-deadline".into()
+        })
+    );
+    assert_eq!(
+        k.drive_openai_event("alice", &id, claim, &completed(1, 1, &[]))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert_eq!(
+        k.drive_checkpoint("alice", &id, claim).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "turn-deadline".into()
+        })
+    );
+    let stops = k
+        .read("alice", &id, 0, None, 100)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            entry["kind"] == "turn" && entry["body"]["stop"]["limit"] == "turn-deadline"
+        })
+        .count();
+    assert_eq!(stops, 1);
+}
+
+#[test]
+fn s424_11_deadline_override_and_stop_keep_the_next_input_queued() {
+    let mut k = kernel();
+    k.limits.turn_deadline_ms = 25;
+    let id = started(&mut k, "alice", "stop-queued");
+    let started_at = k.host.now;
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    assert_eq!(
+        k.drive_checkpoint("alice", &id, claim).unwrap(),
+        DrivePermit::Continue {
+            deadline_at: Some(started_at + 25)
+        }
+    );
+    assert_eq!(timer_after(&k, &format!("s/{id}")).last(), Some(&25));
+    k.say("alice", &id, "next", IN).unwrap();
+    k.drive_end("alice", &id, claim, DriveOutcome::Interrupted)
+        .unwrap();
+    assert_eq!(
+        k.drive_openai_event("alice", &id, claim, &completed(1, 1, &[]))
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
+    assert!(rec(&mut k, &id)
+        .deadlines
+        .iter()
+        .all(|d| d.what != "turn-deadline"));
+    assert_eq!(k.drive_begin("alice", &id).unwrap().turn, claim + 1);
+}
+
+#[test]
+fn s424_11_timer_stops_due_turn_without_starting_later_work() {
+    let mut k = kernel();
+    let id = started(&mut k, "alice", "timer-deadline");
+    let claim = k.drive_begin("alice", &id).unwrap().turn;
+    let DrivePermit::Continue {
+        deadline_at: Some(at),
+    } = k.drive_checkpoint("alice", &id, claim).unwrap()
+    else {
+        panic!("expected deadline")
+    };
+    k.host.now = at;
+    k.host.firing_origin = Some("alice".into());
+    k.host.calls.clear();
+    k.timer(&format!("s/{id}"));
+    assert!(
+        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "turn-deadline")
+    );
+    assert_eq!(
+        k.drive_checkpoint("alice", &id, claim).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "turn-deadline".into()
+        })
+    );
+    assert!(starts(&k).is_empty());
+    assert!(k
+        .drive_openai_event("alice", &id, claim, &completed(1, 1, &[]))
+        .is_err());
+}
+
+#[test]
+fn s424_11_driven_step_cap_aborts_call_then_stops_after_one_summary() {
+    let mut k = kernel();
+    let mut profile: Value = serde_json::from_str(P).unwrap();
+    profile["max-turns"] = json!(1);
+    k.state
+        .put("profile/o", profile.to_string().into_bytes())
+        .unwrap();
+    crate::fixture_access::put(&mut k.state, "access/alice", br#"["o"]"#.to_vec()).unwrap();
+    let id = started(&mut k, "alice", "step-cap");
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    let call = json!({"type":"function_call","id":"fc","call_id":"c1","name":"f","arguments":"{}"});
+    let next = k
+        .drive_openai_event("alice", &id, turn, &completed(1, 1, &[call]))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected summary request")
+    };
+    let body: Value = body_of(&serde_json::from_str::<Value>(&request).unwrap());
+    assert!(body.get("tools").is_none());
+    assert!(body.to_string().contains("aborted"));
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event("alice", &id, turn, &completed(1, 1, &[message("summary")]))
+        .unwrap();
+    assert!(
+        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "model-steps")
+    );
+}
+
+#[test]
+fn s424_11_token_cap_precedes_the_model_step_summary() {
+    let mut k = kernel();
+    let mut profile: Value = serde_json::from_str(P).unwrap();
+    profile["max-turns"] = json!(1);
+    profile["max-tokens"] = json!(1);
+    k.state
+        .put("profile/o", profile.to_string().into_bytes())
+        .unwrap();
+    crate::fixture_access::put(&mut k.state, "access/alice", br#"["o"]"#.to_vec()).unwrap();
+    let id = started(&mut k, "alice", "token-before-summary");
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    let call = json!({"type":"function_call","id":"fc","call_id":"c1","name":"f","arguments":"{}"});
+    let next = k
+        .drive_openai_event("alice", &id, turn, &completed(1, 1, &[call]))
+        .unwrap();
+    assert_eq!(next.value, Some(agent_kernel::openai::OpenAiNext::Done));
+    assert!(
+        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "max-tokens")
+    );
+}
+
+#[test]
 fn ac1_a_host_transport_error_does_not_run_during_prepare() {
     let mut k = kernel();
     k.host.https_error = Some("destination".into());
