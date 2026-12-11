@@ -69,6 +69,11 @@ if [ -f mock/logic/Cargo.toml ]; then
   mock_target=$(cd mock/logic && cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
   cp "$mock_target/wasm32-wasip2/release/agent_mock.wasm" mock/logic.wasm
   if command -v watane-dev >/dev/null 2>&1; then
+    # watane-dev compiles the mock with stable's Preview 3 target, even when
+    # the mod's own component above is built with the selected Preview 2 toolchain.
+    if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed --toolchain stable | grep -qx wasm32-wasip3; then
+      rustup target add wasm32-wasip3 --toolchain stable
+    fi
     echo "gate: mock Watane contract"
     (cd mock && watane-dev test --json)
   else
