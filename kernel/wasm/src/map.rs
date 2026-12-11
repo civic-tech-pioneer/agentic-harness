@@ -622,6 +622,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn revoked_drive_uses_stable_access_cause() {
+        let error = wit::Error::Refused(vec![wit::Refusal {
+            field: "profile".into(),
+            backend: "openai".into(),
+            model: "gpt-5".into(),
+            reason: "this client may not use this profile".into(),
+        }]);
+        assert_eq!(
+            drive_error_cause(&error),
+            "access-refused: profile: this client may not use this profile"
+        );
+    }
+
+    #[test]
     fn attach_error_is_an_in_band_item_with_message_and_behind_cursor() {
         assert_eq!(
             attach_error(KernelError::NotOwner),
