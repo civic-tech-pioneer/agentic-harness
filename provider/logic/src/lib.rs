@@ -73,28 +73,70 @@ fn bad_input(error: SessionError) -> StartError {
     })
 }
 
-fn end_cause(end: Result<(), End>) -> String {
+struct EndItem {
+    cause: &'static str,
+    message: String,
+}
+
+fn end_cause(end: Result<(), End>) -> EndItem {
     match end {
-        Ok(()) | Err(End::Closed) => "closed".into(),
-        Err(End::Cancelled) => "cancelled".into(),
-        Err(End::Gone) => "gone".into(),
-        Err(End::Mismatch(field)) => format!("mismatch:{field}"),
-        Err(End::NoBinary) => "no-binary".into(),
-        Err(End::Version(need)) => format!("version:{}:{}", need.found, need.need),
-        Err(End::ConsentRefused(what)) => format!("consent-refused:{what}"),
-        Err(End::Failed(message)) => format!("failed:{message}"),
+        Ok(()) | Err(End::Closed) => EndItem {
+            cause: "closed",
+            message: String::new(),
+        },
+        Err(End::Cancelled) => EndItem {
+            cause: "cancelled",
+            message: String::new(),
+        },
+        Err(End::Gone) => EndItem {
+            cause: "gone",
+            message: String::new(),
+        },
+        Err(End::Mismatch(field)) => EndItem {
+            cause: "mismatch",
+            message: field,
+        },
+        Err(End::NoBinary) => EndItem {
+            cause: "no-binary",
+            message: String::new(),
+        },
+        Err(End::Version(need)) => EndItem {
+            cause: "version",
+            message: format!("found {}; need {}", need.found, need.need),
+        },
+        Err(End::ConsentRefused(what)) => EndItem {
+            cause: "consent-refused",
+            message: what,
+        },
+        Err(End::Failed(message)) => EndItem {
+            cause: "failed",
+            message,
+        },
     }
 }
 
-fn end_item(cause: &str) -> Vec<u8> {
-    serde_json::json!({"type":"provider-ended","cause":cause})
+fn end_item(end: &EndItem) -> Vec<u8> {
+    serde_json::json!({"type":"provider-ended","cause":end.cause,"message":end.message})
+        .to_string()
+        .into_bytes()
+}
+
+fn error_item(code: &str, message: &str) -> Vec<u8> {
+    serde_json::json!({"type":"error","code":code,"message":message})
         .to_string()
         .into_bytes()
 }
 
 fn not_owner_item() -> Vec<u8> {
-    serde_json::json!({"type":"error","code":"not-owner","message":"only the kernel may read this session"})
-        .to_string().into_bytes()
+    error_item("not-owner", "caller is not the kernel")
+}
+
+fn one_item(item: Vec<u8>) -> StreamReader<Vec<u8>> {
+    let (mut writer, reader) = wit_stream::new();
+    drop(spawn_local(async move {
+        let _ = writer.write_one(item).await;
+    }));
+    reader
 }
 
 struct Mod;
@@ -129,19 +171,17 @@ impl Guest for Mod {
     }
 
     async fn events(id: String) -> StreamReader<Vec<u8>> {
-        let (mut writer, reader) = wit_stream::new();
         if !owner() {
-            drop(spawn_local(async move {
-                let _ = writer.write_one(not_owner_item()).await;
-            }));
-            return reader;
+            return one_item(not_owner_item());
         }
         let Ok(session) = session(&id) else {
-            return reader;
+            return one_item(error_item("unknown-session", ""));
         };
         let Ok((mut host_events, ended)) = session.events() else {
-            return reader;
+            SESSIONS.lock().unwrap().remove(&id);
+            return one_item(error_item("gone", ""));
         };
+        let (mut writer, reader) = wit_stream::new();
         drop(spawn_local(async move {
             use futures::future::{Either, select};
             loop {
@@ -253,15 +293,50 @@ mod tests {
             (Err(End::Closed), "closed", ""),
             (Err(End::Cancelled), "cancelled", ""),
             (Err(End::Gone), "gone", ""),
-            (Err(End::Mismatch("launch.tools".into())), "mismatch", "launch.tools"),
+            (
+                Err(End::Mismatch("launch.tools".into())),
+                "mismatch",
+                "launch.tools",
+            ),
             (Err(End::NoBinary), "no-binary", ""),
-            (Err(End::Version(VersionNeed { found: "1.2".into(), need: "2.0".into() })), "version", "found 1.2; need 2.0"),
-            (Err(End::ConsentRefused("workspace".into())), "consent-refused", "workspace"),
-            (Err(End::Failed("host detail: timeout".into())), "failed", "host detail: timeout"),
+            (
+                Err(End::Version(VersionNeed {
+                    found: "1.2".into(),
+                    need: "2.0".into(),
+                })),
+                "version",
+                "found 1.2; need 2.0",
+            ),
+            (
+                Err(End::ConsentRefused("workspace".into())),
+                "consent-refused",
+                "workspace",
+            ),
+            (
+                Err(End::Failed("host detail: timeout".into())),
+                "failed",
+                "host detail: timeout",
+            ),
         ];
         for (end, cause, message) in cases {
-            let item: serde_json::Value = serde_json::from_slice(&end_item(&end_cause(end))).unwrap();
-            assert_eq!(item, serde_json::json!({"type":"provider-ended","cause":cause,"message":message}));
+            let item: serde_json::Value =
+                serde_json::from_slice(&end_item(&end_cause(end))).unwrap();
+            assert_eq!(
+                item,
+                serde_json::json!({"type":"provider-ended","cause":cause,"message":message})
+            );
+        }
+    }
+
+    #[test]
+    fn ac4_unknown_and_lost_sessions_have_one_in_band_error_item() {
+        for (code, message) in [("unknown-session", ""), ("gone", "")] {
+            let item: serde_json::Value =
+                serde_json::from_slice(&error_item(code, message)).unwrap();
+            assert_eq!(
+                item,
+                serde_json::json!({"type":"error","code":code,"message":message})
+            );
         }
     }
 }
