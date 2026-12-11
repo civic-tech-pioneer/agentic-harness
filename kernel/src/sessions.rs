@@ -1827,7 +1827,6 @@ impl<S: State, H: Host> Kernel<S, H> {
                 tokens: None,
             };
             self.turn_to(rec, past, stopped, at, work)?;
-            rec.drive_active = false;
             self.send_interrupt(rec, work);
         }
         Ok(())
@@ -3084,7 +3083,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         })?;
         rec.drive_turn += 1;
         rec.drive_active = true;
-        if backend == Backend::Openai {
+        if backend == Backend::Claude {
+            slots.provider += 1;
+            acct.owner.open_provider(slots.boot);
+            slots.save(&mut self.state)?;
+        } else {
             self.openai_drive_start(&rec, &next.input, rec.drive_turn)?;
             slots.request += 1;
             acct.owner.open_request(slots.boot);
@@ -3232,7 +3235,11 @@ impl<S: State, H: Host> Kernel<S, H> {
             &mut work,
         )?;
         rec.drive_active = false;
-        if rec.backend == "openai" {
+        if rec.backend == "claude" && rec.boot == slots.boot {
+            slots.provider = slots.provider.saturating_sub(1);
+            acct.owner.close_provider(slots.boot);
+            slots.save(&mut self.state)?;
+        } else if rec.backend == "openai" {
             if let Some(mut ls) = self.loop_load(session) {
                 if matches!(ls.phase, crate::openai::run::Phase::Driving { .. }) {
                     slots.request = slots.request.saturating_sub(1);
@@ -3252,7 +3259,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         if let Some((key, result)) = role_result {
             self.key_put("role-turn", caller, key, Some(session), &result)?;
         }
-        self.finish(None, &mut acct)?;
+        // A terminal drive must charge its decisions and stop even when the owner is
+        // already at the byte ceiling; the reserved cleanup cannot be refused.
+        self.finish_as(None, &mut acct, true)?;
         self.flush(work, rec.live.as_deref());
         Ok(())
     }
@@ -3647,6 +3656,11 @@ impl<S: State, H: Host> Kernel<S, H> {
             // late provider resolution can race the replacement turn.
             self.close_all_with(&mut rec, past, "cancel", now, &mut work, false)?;
             self.end_interrupted(&mut rec, past, now, &mut work)?;
+            if rec.backend == "claude" && rec.drive_active && rec.boot == slots.boot {
+                slots.provider = slots.provider.saturating_sub(1);
+                acct.owner.close_provider(slots.boot);
+                sent = true;
+            }
             rec.drive_active = false;
             // 9.7: the owner interrupting a child's first turn resolves the root's call.
             if rec.task_call.is_some() {
@@ -3811,6 +3825,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         let (past, now) = (cx.past, cx.now);
         let was = rec.turn.is_active();
         let before_deadlines = rec.deadlines.clone();
+        if rec.backend == "claude" && rec.drive_active && rec.boot == cx.slots.boot {
+            cx.slots.provider = cx.slots.provider.saturating_sub(1);
+            cx.a.owner.close_provider(cx.slots.boot);
+            cx.dirty = true;
+        }
         rec.drive_active = false;
         let closed = self.close_all_with(rec, past, "cancel", now, cx.work, false)?;
         // An OpenAI session's request streams and jobs end the same way, its calls get `aborted`
@@ -5012,6 +5031,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         let mut saved = false;
         if rec.backend == "claude" && rec.drive_active && !rec.turn.is_active() {
+            let mut s = slots.take().unwrap_or_else(|| Slots::load(&mut self.state));
+            if rec.boot == s.boot {
+                s.provider = s.provider.saturating_sub(1);
+                acct.owner.close_provider(s.boot);
+                freed = true;
+            }
+            slots = Some(s);
             rec.drive_active = false;
         }
         if was != rec.turn.is_active() {
@@ -5450,6 +5476,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                 now,
                 work,
             )?;
+            if rec.backend == "claude" && rec.boot == slots.boot {
+                slots.provider = slots.provider.saturating_sub(1);
+                acct.owner.close_provider(slots.boot);
+            }
             rec.drive_active = false;
             self.sync_active(&mut rec, slots, was)?;
         }
