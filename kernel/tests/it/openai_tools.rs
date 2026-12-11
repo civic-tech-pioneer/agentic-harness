@@ -85,16 +85,6 @@ fn slots(k: &mut K) -> Slots {
     Slots::load(&mut k.state)
 }
 
-fn stream_of(k: &mut K, id: &str) -> String {
-    lp(k, id)["stream"].as_str().unwrap().to_string()
-}
-
-fn sse_head() -> Vec<u8> {
-    json!({"status": 200, "headers": {"content-type": "text/event-stream"}})
-        .to_string()
-        .into_bytes()
-}
-
 fn item_done(item: &Value) -> Vec<u8> {
     json!({"type":"response.output_item.done","output_index":0,"item":item})
         .to_string()
@@ -366,21 +356,6 @@ fn ac3_driven_restart_reissues_only_idempotent_call_under_same_key() {
         .all(|c| !matches!(c, HostCall::ToolsCall { .. })));
 }
 
-fn feed(k: &mut K, stream: &str, items: Vec<Vec<u8>>) {
-    let last = k
-        .state
-        .get(&format!("stream/{stream}"))
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["last"].as_u64())
-        .unwrap_or(0);
-    let batch = items
-        .into_iter()
-        .enumerate()
-        .map(|(n, b)| (last + 1 + n as u64, b))
-        .collect();
-    k.provider_lines(stream, batch).unwrap();
-}
-
 /// Starts a session of `owner` on `o`, optionally attached, and answers its first request with
 /// `calls`, as `output` of `response.completed`.
 fn session_with_calls(k: &mut K, owner: &str, key: &str, calls: &[Value]) -> String {
@@ -420,23 +395,6 @@ fn calls_of(k: &K) -> Vec<(String, String, String, String)> {
                 args,
             } => Some((handle.clone(), key.clone(), tool.clone(), args.clone())),
             _ => None,
-        })
-        .collect()
-}
-
-/// The streams of the session's running jobs, in call order, with their call ids.
-fn jobs(k: &mut K, id: &str) -> Vec<(String, String)> {
-    lp(k, id)["calls"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .filter(|c| c["st"] == "job")
-        .map(|c| {
-            (
-                c["item"]["call_id"].as_str().unwrap().to_string(),
-                c["stream"].as_str().unwrap().to_string(),
-            )
         })
         .collect()
 }
@@ -501,27 +459,6 @@ fn validator_withdraw_firing_starts_no_toolset_call() {
     let carol = k.tool_calls_ready("carol", &c, c_claim).unwrap().value;
     assert_eq!(carol.len(), 8, "carol's own drive uses the released slots");
     assert_eq!(slots(&mut k).job, 16);
-}
-
-fn job_item(k: &mut K, stream: &str, v: Value) {
-    let last = k
-        .state
-        .get(&format!("stream/{stream}"))
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["last"].as_u64())
-        .unwrap_or(0);
-    k.provider_lines(stream, vec![(last + 1, v.to_string().into_bytes())])
-        .unwrap();
-}
-
-fn job_ended(k: &mut K, stream: &str) {
-    k.provider_ended_with(stream, None).unwrap();
-}
-
-/// The job answers `v` and ends.
-fn finish(k: &mut K, stream: &str, v: Value) {
-    job_item(k, stream, json!({ "ok": v }));
-    job_ended(k, stream);
 }
 
 fn outputs(req: &Value) -> Vec<(String, String)> {
@@ -3403,8 +3340,44 @@ fn s128_stage_d_state_bytes_per_step() {
         let mut k = kernel();
         let id = k.start("alice", "load", "o", "{}", IN).unwrap().value;
         attached(&mut k, "alice", &id);
-        let step = |k: &mut K, n, compact: bool| {
-            let stream = stream_of(k, &id);
+        let mut turn = k.drive_begin("alice", &id).unwrap().turn;
+        let described = k
+            .toolset_described(
+                "alice",
+                &id,
+                turn,
+                vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+            )
+            .unwrap();
+        assert!(matches!(
+            described.value,
+            Some(agent_kernel::openai::OpenAiNext::Request(_))
+        ));
+        let step = |k: &mut K, turn: &mut u64, n, compact: bool| {
+            // End every ten model steps so the 1,000-step history does not hit the
+            // per-turn cap. Both samples start at the same point in this cycle.
+            if n > 1 && (n - 1) % 10 == 0 {
+                k.drive_openai_head("alice", &id, *turn, 200, "text/event-stream")
+                    .unwrap();
+                let ended = k
+                    .drive_openai_event("alice", &id, *turn, &completed(&[]))
+                    .unwrap();
+                assert_eq!(ended.value, Some(agent_kernel::openai::OpenAiNext::Done));
+                k.say("alice", &id, &format!("load-{n}"), IN).unwrap();
+                *turn = k.drive_begin("alice", &id).unwrap().turn;
+                let described = k
+                    .toolset_described(
+                        "alice",
+                        &id,
+                        *turn,
+                        vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+                    )
+                    .unwrap();
+                assert!(matches!(
+                    described.value,
+                    Some(agent_kernel::openai::OpenAiNext::Request(_))
+                ));
+            }
             let mut output: Vec<_> = (0..4)
                 .map(|j| call_of(&format!("{n}-{j}"), "notes_a", "{}"))
                 .collect();
@@ -3414,22 +3387,38 @@ fn s128_stage_d_state_bytes_per_step() {
                     json!({"type":"compaction","encrypted_content":"summary"}),
                 );
             }
-            feed(k, &stream, vec![sse_head(), completed(&output)]);
-            k.provider_ended_with(&stream, None).unwrap();
-            let running = jobs(k, &id);
+            k.drive_openai_head("alice", &id, *turn, 200, "text/event-stream")
+                .unwrap();
+            k.drive_openai_event("alice", &id, *turn, &completed(&output))
+                .unwrap();
+            let running = k.tool_calls_ready("alice", &id, *turn).unwrap().value;
             assert_eq!(running.len(), 4, "four jobs running at step {n}");
-            for (_, stream) in running {
-                finish(k, &stream, json!("fixture result"));
+            for (i, call) in running.into_iter().enumerate() {
+                let next = k
+                    .tool_call_end(
+                        "alice",
+                        &id,
+                        *turn,
+                        &call.call_id,
+                        Ok(json!("fixture result").to_string()),
+                    )
+                    .unwrap();
+                if i == 3 {
+                    assert!(matches!(
+                        next.value,
+                        Some(agent_kernel::openai::OpenAiNext::Request(_))
+                    ));
+                }
             }
             k.host.calls.clear();
         };
         for n in 1..=history {
-            step(&mut k, n, n % 10 == 0);
+            step(&mut k, &mut turn, n, n % 10 == 0);
         }
         k.state.reset_counts();
         const SAMPLE: u64 = 128;
         for n in history + 1..=history + SAMPLE {
-            step(&mut k, n, n % 10 == 0);
+            step(&mut k, &mut turn, n, n % 10 == 0);
         }
         let counts = k.state.counts();
         (counts.bytes_read / SAMPLE, counts.bytes_written / SAMPLE)
