@@ -419,13 +419,13 @@ fn ac3_every_push_of_a_call_goes_to_the_live_stream_in_order() {
     let last = rec(&mut k, &id).meta().last;
     let v = &c.pushes.last().unwrap().value;
     assert_eq!(v["sessionUpdate"], "agent_message_chunk");
-    assert_eq!(watane(&v), &json!({"at": 2000, "i": last}));
+    assert_eq!(watane(v), &json!({"at": 2000, "i": last}));
     // a bare update has `at` and no `i`
     let c = k
         .drive_claude_event("alice", &id, turn, ProviderEvent::Out(delta("y")))
         .unwrap();
     let v = &c.pushes.last().unwrap().value;
-    assert_eq!(watane(&v), &json!({"at": 2000}));
+    assert_eq!(watane(v), &json!({"at": 2000}));
     let c = k.drive_claude_event("alice", &id, turn, idle()).unwrap();
     assert!(
         c.pushes.iter().any(|p| p.value["type"] == "turn"),
@@ -901,9 +901,9 @@ fn ac3_owner_stream_id_is_not_a_provider_item() {
     assert_eq!((slots, owner), (0, 0));
     let before = dump(&k);
     let calls = k.host.calls.len();
-    let a = k.provider_item(&o, ProviderEvent::Ended).unwrap();
+    let a = k.provider_item(o, ProviderEvent::Ended).unwrap();
     assert!(matches!(a.value, SinkOutcome::Taken) && a.pushes.is_empty());
-    let b = k.provider_item(&o, ProviderEvent::Out(delta("x"))).unwrap();
+    let b = k.provider_item(o, ProviderEvent::Out(delta("x"))).unwrap();
     assert!(matches!(b.value, SinkOutcome::Taken) && b.pushes.is_empty());
     assert_eq!(dump(&k), before);
     assert_eq!(Slots::load(&mut k.state).provider, slots);
