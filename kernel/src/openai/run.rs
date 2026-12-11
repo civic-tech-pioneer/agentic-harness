@@ -524,7 +524,10 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
         if transport_cause.is_none() {
             if let Some(ls) = self.loop_load(session) {
-                if matches!(ls.phase, Phase::Retrying { .. } | Phase::Paused) {
+                if matches!(
+                    ls.phase,
+                    Phase::Retrying { .. } | Phase::Paused | Phase::Ready { .. }
+                ) {
                     return self.drive_openai_resume(owner, session, turn);
                 }
             }

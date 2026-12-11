@@ -3303,6 +3303,19 @@ impl<S: State, H: Host> Kernel<S, H> {
                 acct.owner.close_request(slots.boot);
                 slot_freed = true;
             }
+            if rec.backend == "openai" {
+                if let Some(ls) = self.loop_load(&rec.id) {
+                    for call in &ls.calls {
+                        if matches!(call.st, crate::openai::tools::CallState::Running { boot, .. }
+                            if boot == slots.boot)
+                        {
+                            slots.job = slots.job.saturating_sub(1);
+                            acct.owner.close_job(slots.boot);
+                            slot_freed = true;
+                        }
+                    }
+                }
+            }
             for s in &rec.streams {
                 let bytes = self.state.get(&stream_key(s));
                 let kind = bytes.and_then(|b| serde_json::from_slice::<StreamKey>(&b).ok());

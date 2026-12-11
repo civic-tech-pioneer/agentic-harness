@@ -932,6 +932,12 @@ impl<S: State, H: Host> Kernel<S, H> {
             ls.phase = Phase::Tools { wait: None };
         }
         if rec.drive_active {
+            if ls.calls.is_empty() {
+                ls.phase = Phase::Ready {
+                    wait: None,
+                    attempt: 0,
+                };
+            }
             return Ok(());
         }
         self.settle_calls(rec, ls, cx, false)
