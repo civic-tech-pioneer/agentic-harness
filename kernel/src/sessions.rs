@@ -3795,6 +3795,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     pub(crate) fn cancel_rec(&mut self, rec: &mut Record, cx: &mut Cx) -> Result<(), KernelError> {
         let (past, now) = (cx.past, cx.now);
         let was = rec.turn.is_active();
+        let before_deadlines = rec.deadlines.clone();
         rec.drive_active = false;
         let closed = self.close_all_with(rec, past, "cancel", now, cx.work, false)?;
         // An OpenAI session's request streams and jobs end the same way, its calls get `aborted`
@@ -3825,8 +3826,8 @@ impl<S: State, H: Host> Kernel<S, H> {
                 None => false,
             };
         // 9.3: no deadline outlives a cancel; its timer goes with them.
-        let before = std::mem::take(&mut rec.deadlines);
-        freed |= self.sync_timer(rec, cx.slots, cx.a, &before, now, false);
+        rec.deadlines.clear();
+        freed |= self.sync_timer(rec, cx.slots, cx.a, &before_deadlines, now, false);
         if !self.sync_active(rec, cx.slots, was)? && freed {
             cx.slots.save(&mut self.state)?;
         }
