@@ -1340,6 +1340,51 @@ mod review_tests {
         assert_eq!(error["type"], "error");
     }
     #[test]
+    fn s424_r2_attach_items_follow_technical_9_4_wire() {
+        setup();
+        let id = ready(<Mock as Guest>::start(
+            "wire".into(), "rater".into(), "{}".into(), IN1.into(),
+        ))
+        .unwrap();
+        let items = attachment_items(&id, 0);
+        for item in &items {
+            let item: serde_json::Value = serde_json::from_slice(item).unwrap();
+            assert!(item.get("type").is_none(), "bare attach item: {item}");
+            assert!(item["_meta"]["watane"]["type"].is_string(), "{item}");
+        }
+        assert_eq!(items.len(), 5);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&items[4]).unwrap()["_meta"]["watane"]["through"],
+            4
+        );
+
+        let mut d = load();
+        let s = get_mut(&mut d, &id).unwrap();
+        while s.entries.len() < 129 {
+            entry(s, "part", serde_json::json!({"text":"small"}));
+        }
+        save(&d);
+        let behind = attachment_items(&id, 0);
+        assert_eq!(behind.len(), 1);
+        let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
+        assert_eq!(item["_meta"]["watane"]["type"], "error");
+        assert_eq!(item["_meta"]["watane"]["code"], "behind");
+        assert_eq!(item["_meta"]["watane"]["message"], "Read pages before attaching");
+        assert_eq!(item["_meta"]["watane"]["through"], 129);
+
+        let mut d = load();
+        let s = get_mut(&mut d, &id).unwrap();
+        s.entries.truncate(4);
+        entry(s, "part", serde_json::json!({"text":"x".repeat(1_100_000)}));
+        entry(s, "part", serde_json::json!({"text":"y".repeat(1_100_000)}));
+        save(&d);
+        let behind = attachment_items(&id, 0);
+        assert_eq!(behind.len(), 1);
+        let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
+        assert_eq!(item["_meta"]["watane"]["code"], "behind");
+        assert_eq!(item["_meta"]["watane"]["through"], 6);
+    }
+    #[test]
     fn ac2_role_turn_returns_text_session_turn_and_reuses_key() {
         fake::reset();
         <Mock as ScriptGuest>::install(
