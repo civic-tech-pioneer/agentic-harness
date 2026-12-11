@@ -196,14 +196,28 @@ fn stop_of(k: &mut K, id: &str) -> Stop {
 /// A root that asks two children for work: the root's id and the two child ids.
 fn root_with_two(k: &mut K) -> (String, String, String) {
     let root = start_root(k);
-    reply(
-        k,
-        &root,
-        &[
-            task("c1", "foreman", "do A"),
-            task("c2", "validator", "do B"),
-        ],
-    );
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    let next = k
+        .drive_openai_event(
+            "alice",
+            &root,
+            turn,
+            &done(
+                &[
+                    task("c1", "foreman", "do A"),
+                    task("c2", "validator", "do B"),
+                ],
+                Some((10, 5)),
+            ),
+        )
+        .unwrap();
+    assert!(matches!(
+        next.value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    ));
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let kids = children(k, &root);
     assert_eq!(kids.len(), 2, "{kids:?}");
     (root, kids[0].clone(), kids[1].clone())
@@ -288,31 +302,50 @@ fn ac1_no_delegates_a_child_and_a_summary_send_no_task() {
     )
     .unwrap();
     let plain = k.start("alice", "p", "foreman", "{}", IN).unwrap().value;
-    assert!(bodies(&k)[0].get("tools").is_none(), "{}", bodies(&k)[0]);
-    reply(&mut k, &plain, &[text("x")]);
+    let first = k.drive_begin("alice", &plain).unwrap();
+    let plain_body = driven_body(first.request.as_deref().unwrap());
+    assert!(plain_body.get("tools").is_none(), "{plain_body}");
+    k.drive_openai_head("alice", &plain, first.turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &plain,
+        first.turn,
+        &done(&[text("x")], Some((10, 5))),
+    )
+    .unwrap();
     // A child.
     let (_, kid, _) = root_with_two(&mut k);
-    let reqs = bodies(&k);
-    assert_eq!(reqs.len(), 4, "plain, root, two children");
-    assert!(reqs[2].get("tools").is_none(), "{}", reqs[2]);
-    let _ = kid;
+    let child = k.drive_begin("alice", &kid).unwrap();
+    let child_body = driven_body(child.request.as_deref().unwrap());
+    assert!(child_body.get("tools").is_none(), "{child_body}");
     // A summary of a root.
     let mut k = kernel(r#","max-turns":1"#);
     let root = start_root(&mut k);
-    assert!(bodies(&k)[0]["tools"].is_array());
-    reply(&mut k, &root, &[task("c1", "foreman", "do")]);
-    let reqs = bodies(&k);
-    assert!(reqs
-        .iter()
-        .all(|r| r.get("tools").is_none() || r["input"].as_array().unwrap().len() == 1));
+    let first = k.drive_begin("alice", &root).unwrap();
+    assert!(driven_body(first.request.as_deref().unwrap())["tools"].is_array());
+    k.drive_openai_head("alice", &root, first.turn, 200, "text/event-stream")
+        .unwrap();
+    let summary = k
+        .drive_openai_event(
+            "alice",
+            &root,
+            first.turn,
+            &done(&[task("c1", "foreman", "do")], Some((10, 5))),
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = summary.value else {
+        panic!("expected summary request")
+    };
+    let summary_body = driven_body(&request);
+    assert!(summary_body["input"]
+        .as_array()
+        .is_some_and(|input| !input.is_empty()));
     assert!(
         children(&mut k, &root).is_empty(),
         "the capped step starts no child"
     );
-    assert!(
-        reqs.last().unwrap().get("tools").is_none(),
-        "summary is tool-free"
-    );
+    assert!(summary_body.get("tools").is_none(), "summary is tool-free");
 }
 
 // ---- AC2: two parallel calls start two children
@@ -1019,6 +1052,55 @@ fn driven_serial_tool_finishes_before_the_following_task_starts() {
         .unwrap();
     k.tool_calls_ready("alice", &root, turn).unwrap();
     assert_eq!(children(&mut k, &root).len(), 1);
+}
+
+#[test]
+fn driven_root_cancel_clears_queued_child_inputs_before_the_root_stop() {
+    let mut k = kernel("");
+    let (root, a, b) = root_with_two(&mut k);
+    assert_eq!(k.queued("alice", &a).unwrap().len(), 1);
+    assert_eq!(k.queued("alice", &b).unwrap().len(), 1);
+    let result = k.cancel("alice", &root).unwrap();
+    assert_eq!(k.queued("alice", &a).unwrap().len(), 0);
+    assert_eq!(k.queued("alice", &b).unwrap().len(), 0);
+    assert!(matches!(
+        rec(&mut k, &a).turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
+    assert!(matches!(
+        rec(&mut k, &b).turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
+    let stops: Vec<_> = result
+        .pushes
+        .iter()
+        .filter(|push| push.value["type"] == "turn")
+        .map(|push| push.session.as_str())
+        .collect();
+    assert_eq!(stops, [a.as_str(), b.as_str(), root.as_str()]);
+}
+
+#[test]
+fn driven_child_cancel_clears_its_unclaimed_first_input() {
+    let mut k = kernel("");
+    let (root, a, b) = root_with_two(&mut k);
+    assert_eq!(k.queued("alice", &a).unwrap().len(), 1);
+    k.cancel("alice", &a).unwrap();
+    assert!(k.queued("alice", &a).unwrap().is_empty());
+    assert!(matches!(
+        rec(&mut k, &a).turn,
+        Turn::Idle {
+            stop: Stop::Interrupted,
+            ..
+        }
+    ));
+    assert_eq!(children(&mut k, &root), [b]);
 }
 
 /// S134 r1 F1.7: a description kept from an earlier request is checked as a fresh one is.

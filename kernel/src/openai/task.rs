@@ -17,9 +17,10 @@
 //!    child of an older boot is an inactive relationship and resolves nothing (R4).
 //!
 //! 2. **How the child's first request is started inside an items call.** It never is: the root's
-//!    `response.completed` arrives with `held` set and the call may still be dropped, so the child
-//!    is created with its first turn `running`, its user message in the transcript and wire, and
-//!    its loop `ready {wait: n}`: a place in the FIFO that this call queued (9.5 Slots, the
+//!    `response.completed` arrives with `held` set and the call may still be dropped. A driven
+//!    root creates a child with its first input queued and `awaiting-drive`; the child claims that
+//!    input with its own `drive-begin`. A legacy root uses the FIFO (`ready {wait: n}`), as in the
+//!    old 9.5 Slots path. The FIFO place is queued in this call (the
 //!    deputy's r4 and r5 rulings). The end of that same call sends it (`after_call`), under the
 //!    owner's origin, with a request slot free; else the child's turn stops `idle {stopped
 //!    {limit: busy}}` and the root's call gets `busy` with the child's id. The FIFO route is used
@@ -48,7 +49,7 @@ use crate::openai::run::{Cx, Launch, LoopState};
 use crate::openai::skill;
 use crate::openai::tools::CallState;
 use crate::profile::{Backend, Profile};
-use crate::queue::check_input;
+use crate::queue::{check_input, Queue};
 use crate::record::{Record, Stop, Turn, ID_BYTES};
 use crate::sessions::{add_signed, check_slash, Host, Kernel, Work};
 use crate::state::State;
@@ -238,7 +239,15 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         // The origin and the caps: a call that may be another owner's starts no child, and a
         // request the call queued already counts toward the slots (9.5 Slots).
-        let queued = self.queued.len() as u32;
+        let queued_children = if rec.drive_active {
+            rec.children
+                .iter()
+                .filter(|id| !Queue::load(&mut self.state, id).inputs.is_empty())
+                .count() as u32
+        } else {
+            0
+        };
+        let queued = self.queued.len() as u32 + queued_children;
         let room = cx.slots.request + queued < self.limits.request
             && cx.a.owner.request_at(cx.slots.boot) + queued < self.limits.owner_request
             && active::check_room(cx.slots).is_ok();
@@ -305,18 +314,20 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut cls = Self::loop_from_profile(admitted, &skills);
         skill::save(&mut self.state, id, skills)?;
         let mut work = Work::default();
-        self.start_turn(
-            &mut child,
-            cx.past,
-            blocks.clone(),
-            false,
-            None,
-            cx.now,
-            &mut work,
-        )?;
-        let pending = self.pending_for(&child, &cls, &blocks);
         cls.reset_turn();
-        {
+        if root.drive_active {
+            self.prepare_first_input(&mut child, cx.past, &blocks, cx.now, &mut work)?;
+        } else {
+            self.start_turn(
+                &mut child,
+                cx.past,
+                blocks.clone(),
+                false,
+                None,
+                cx.now,
+                &mut work,
+            )?;
+            let pending = self.pending_for(&child, &cls, &blocks);
             let mut ccx = Cx {
                 slots: &mut *cx.slots,
                 a: &mut *cx.a,
@@ -410,6 +421,18 @@ impl<S: State, H: Host> Kernel<S, H> {
         child: &mut Record,
         cx: &mut Cx,
     ) -> Result<(), KernelError> {
+        if matches!(
+            child.turn,
+            Turn::Idle {
+                stop: Stop::AwaitingDrive,
+                ..
+            }
+        ) {
+            let mut queue = Queue::load(&mut self.state, &child.id);
+            queue.inputs.clear();
+            queue.save(&mut self.state, &child.id)?;
+            self.end_interrupted(child, cx.past, cx.now, cx.work)?;
+        }
         self.resolve_with(child, None, cx)
     }
 
@@ -452,6 +475,18 @@ impl<S: State, H: Host> Kernel<S, H> {
             let before = self.state.change().session;
             let mut work = Work::default();
             let live = child.live.clone();
+            if matches!(
+                child.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ) {
+                let mut queue = Queue::load(&mut self.state, &id);
+                queue.inputs.clear();
+                queue.save(&mut self.state, &id)?;
+                self.end_interrupted(&mut child, cx.past, cx.now, &mut work)?;
+            }
             {
                 let mut ccx = Cx {
                     slots: &mut *cx.slots,
