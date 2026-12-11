@@ -618,7 +618,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 .append(&mut self.state, session, ls.wire.steps, None, held)?;
             self.loop_save(session, &ls)?;
         }
-        let needs_tools = !ls.policy.toolsets.is_empty() && ls.tools.is_none();
+        // A persisted toolset description belongs to its earlier drive task. A new
+        // claim must reopen it before sending a request or reissuing an owed call.
+        let needs_tools = !ls.policy.toolsets.is_empty() && ls.toolset_turn != Some(turn);
         let request = if needs_tools {
             None
         } else {
