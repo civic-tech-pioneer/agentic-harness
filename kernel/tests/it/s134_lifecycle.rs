@@ -180,14 +180,31 @@ fn stop_of(k: &mut K, id: &str) -> Stop {
 
 fn root_with_two(k: &mut K) -> (String, String, String) {
     let root = start_root(k);
-    reply(
-        k,
-        &root,
-        &[
-            task("c1", "foreman", "do A"),
-            task("c2", "validator", "do B"),
-        ],
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    let response = k
+        .drive_openai_event(
+            "alice",
+            &root,
+            turn,
+            &done(
+                &[
+                    task("c1", "foreman", "do A"),
+                    task("c2", "validator", "do B"),
+                ],
+                Some((10, 5)),
+            ),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            response.value,
+            Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+        ),
+        "{response:?}"
     );
+    k.tool_calls_ready("alice", &root, turn).unwrap();
     let kids = children(k, &root);
     assert_eq!(kids.len(), 2, "{kids:?}");
     (root, kids[0].clone(), kids[1].clone())

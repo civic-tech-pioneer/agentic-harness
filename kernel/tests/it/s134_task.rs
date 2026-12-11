@@ -942,6 +942,85 @@ fn ac9_a_toolset_function_named_task_fails_a_delegating_root_before_any_request(
     );
 }
 
+#[test]
+fn driven_task_calls_respect_the_owner_request_cap_without_a_host_start() {
+    let mut k = kernel("");
+    k.limits.owner_request = 2;
+    let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice",
+        &root,
+        turn,
+        &done(
+            &[
+                task("c1", "foreman", "a"),
+                task("c2", "validator", "b"),
+                task("c3", "foreman", "c"),
+            ],
+            Some((10, 5)),
+        ),
+    )
+    .unwrap();
+    let ready = k.tool_calls_ready("alice", &root, turn).unwrap();
+    assert!(
+        ready.value.is_empty(),
+        "built-in task calls use no external job"
+    );
+    assert_eq!(
+        children(&mut k, &root).len(),
+        2,
+        "only two children fit the owner request cap"
+    );
+    assert!(
+        kind_entries(&mut k, &root, "tool")
+            .iter()
+            .any(|entry| entry.to_string().contains("c3") && entry.to_string().contains("busy")),
+        "the third call is resolved as busy"
+    );
+    assert!(
+        k.host
+            .calls
+            .iter()
+            .all(|call| !matches!(call, HostCall::HttpsStart { .. })),
+        "the native transition cannot send a request"
+    );
+    assert_eq!(Slots::load(&mut k.state).job, 0);
+}
+
+#[test]
+fn driven_serial_tool_finishes_before_the_following_task_starts() {
+    let mut k = kernel(r#","toolsets":["notes"],"allow":["task","notes_*"]"#);
+    let root = start_root(&mut k);
+    let turn = k.drive_begin("alice", &root).unwrap().turn;
+    let request = k
+        .toolset_described("alice", &root, turn, vec![tool("notes_a", false)])
+        .unwrap();
+    assert!(matches!(
+        request.value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    k.drive_openai_head("alice", &root, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(
+        "alice", &root, turn,
+        &done(&[json!({"type":"function_call","id":"fc","call_id":"j1","name":"notes_a","arguments":"{}"}), task("c1", "foreman", "a")], Some((10, 5))),
+    ).unwrap();
+    let ready = k.tool_calls_ready("alice", &root, turn).unwrap();
+    assert_eq!(ready.value.len(), 1);
+    assert_eq!(ready.value[0].tool, "notes_a");
+    assert!(
+        children(&mut k, &root).is_empty(),
+        "the serial task waits for the tool"
+    );
+    k.tool_call_end("alice", &root, turn, "j1", Ok("{}".into()))
+        .unwrap();
+    k.tool_calls_ready("alice", &root, turn).unwrap();
+    assert_eq!(children(&mut k, &root).len(), 1);
+}
+
 /// S134 r1 F1.7: a description kept from an earlier request is checked as a fresh one is.
 #[test]
 fn r1_f1_7_a_kept_description_naming_task_fails_the_next_request() {
@@ -1553,17 +1632,16 @@ fn s148_ac5_claude_launch_keeps_all_plugin_files() {
                 .to_vec(),
         )
         .unwrap();
-    start_root(&mut k);
-    let launch = k
-        .host
-        .calls
-        .iter()
-        .find_map(|call| match call {
-            HostCall::StartProvider { launch, .. } => Some(launch),
-            _ => None,
-        })
-        .unwrap();
-    let launch: Value = serde_json::from_str(launch).unwrap();
+    let id = start_root(&mut k);
+    let launch = k.drive_begin("alice", &id).unwrap().launch.unwrap();
+    assert!(
+        k.host
+            .calls
+            .iter()
+            .all(|call| !matches!(call, HostCall::StartProvider { .. })),
+        "drive preparation must not start Claude"
+    );
+    let launch: Value = serde_json::from_str(&launch).unwrap();
     assert_eq!(
         launch["skills"][0],
         json!({"name":"one","files":{"SKILL.md":"Body","extra.md":"Extra"}})

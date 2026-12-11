@@ -370,8 +370,10 @@ impl<S: State, H: Host> Kernel<S, H> {
             session,
             |ls| matches!(ls.phase, Phase::Tools { .. }),
             |this, rec, ls, cx| {
-                for i in 0..ls.calls.len() {
+                let mut i = 0;
+                while i < ls.calls.len() {
                     if ls.calls[i].st != CallState::Pending {
+                        i += 1;
                         continue;
                     }
                     if ls.serial
@@ -381,6 +383,32 @@ impl<S: State, H: Host> Kernel<S, H> {
                             .any(|c| matches!(c.st, CallState::Running { .. }))
                     {
                         break;
+                    }
+                    let name = ls.calls[i].item["name"].as_str().unwrap_or_default();
+                    if builtin_task(rec, ls, name) {
+                        let before = ls.calls.len();
+                        this.start_task(rec, ls, cx, i)?;
+                        if !rec.turn.is_active() || this.stop_on_errors(rec, ls, cx)? {
+                            break;
+                        }
+                        if ls.calls.len() == before {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if builtin_skill(ls, name) {
+                        let call = ls.calls.remove(i);
+                        let md = listed_skill(ls, &call.item)
+                            .ok()
+                            .and_then(|name| skill::read(&mut this.state, &rec.id, &name));
+                        let ok = md.is_some();
+                        let output =
+                            md.unwrap_or_else(|| error_text("the pinned skill is unavailable"));
+                        this.put_output(rec, ls, cx, &call.item, output, ok)?;
+                        if !rec.turn.is_active() || this.stop_on_errors(rec, ls, cx)? {
+                            break;
+                        }
+                        continue;
                     }
                     if ls.jobs >= this.limits.session_job
                         || cx.slots.job >= this.limits.job
@@ -393,6 +421,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                     let tool = item["name"].as_str().unwrap_or_default().to_string();
                     let args = item["arguments"].as_str().unwrap_or_default().to_string();
                     if ls.tools.as_ref().and_then(|set| set.info(&tool)).is_none() {
+                        i += 1;
                         continue;
                     }
                     intents.push(ToolCallIntent {
@@ -411,8 +440,14 @@ impl<S: State, H: Host> Kernel<S, H> {
                     cx.slots.job += 1;
                     cx.a.owner.open_job(cx.slots.boot);
                     cx.dirty = true;
+                    i += 1;
                 }
-                let _ = rec;
+                if rec.turn.is_active() && ls.calls.is_empty() {
+                    ls.phase = Phase::Ready {
+                        wait: None,
+                        attempt: 0,
+                    };
+                }
                 Ok(())
             },
         )?;
