@@ -1,8 +1,6 @@
-package mods:agent@0.1.0;
+package mods:agent@0.2.0;
 
 interface sessions {
-  use watane:host/streams@0.1.0.{stream-id};
-
   record page { entries: list<string>, last: u64 }
   record session-info { id: string, title: string, profile: string, backend: string, workspace: option<string>, turn: string, updated: u64 }
   record queued-input { n: u64, input: string }
@@ -11,10 +9,14 @@ interface sessions {
 
   start: func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
   start-in-folder: func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
+  record role-answer { session: string, turn: u64, answer: string }
+  variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
+  role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
   record profile-info { name: string, backend: string, model: option<string> }
   profiles: func() -> list<profile-info>;
   check: func(profile: string, overlay: string) -> list<refusal>;
-  attach: func(session: string, after: u64, caps: string) -> result<stream-id, error>;
+  attach: func(session: string, after: u64, caps: string) -> stream<list<u8>>;
+  drive: async func(session: string) -> result<_, error>;
   read: func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
   say: func(session: string, key: string, input: string) -> result<u64, error>;
   answer: func(session: string, key: string, ask: string, decision: string) -> result<_, error>;
@@ -33,10 +35,8 @@ interface script {
   clear: func() -> result<_, string>;
 }
 world mock {
-  import watane:host/state@0.1.0;
-  import watane:host/caller@0.1.0;
-  import watane:host/streams@0.1.0;
+  import watane:host/state@0.2.0;
+  import watane:host/caller@0.2.0;
   export sessions;
   export script;
-  export watane:host/stream-producer@0.1.0;
 }
