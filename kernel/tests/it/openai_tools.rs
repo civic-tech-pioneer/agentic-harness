@@ -1768,6 +1768,57 @@ fn review_f1_2_a_shared_job_slot_waits_and_resumes_after_release() {
     assert_eq!(slots(&mut k).job, 16);
 }
 
+#[test]
+fn review_f1_2_waiting_job_sessions_keep_fifo_order() {
+    let mut k = kernel();
+    let calls: Vec<Value> = (1..=8)
+        .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
+        .collect();
+    let (a, ta) = session_with_driven_calls(&mut k, "alice", "fifo-a", &calls);
+    let (b, tb) = session_with_driven_calls(&mut k, "bob", "fifo-b", &calls);
+    let (c, tc) = session_with_driven_calls(
+        &mut k,
+        "carol",
+        "fifo-c",
+        &[call_of("older", "notes_a", "{}")],
+    );
+    let (d, td) = session_with_driven_calls(
+        &mut k,
+        "carol",
+        "fifo-d",
+        &[call_of("newer", "notes_a", "{}")],
+    );
+    assert_eq!(k.tool_calls_ready("alice", &a, ta).unwrap().value.len(), 8);
+    assert_eq!(k.tool_calls_ready("bob", &b, tb).unwrap().value.len(), 8);
+    assert!(k
+        .tool_calls_ready("carol", &c, tc)
+        .unwrap()
+        .value
+        .is_empty());
+    assert!(k
+        .tool_calls_ready("carol", &d, td)
+        .unwrap()
+        .value
+        .is_empty());
+    k.tool_call_end("alice", &a, ta, "c1", Ok("one".into()))
+        .unwrap();
+    assert!(k
+        .tool_calls_ready("carol", &d, td)
+        .unwrap()
+        .value
+        .is_empty());
+    assert_eq!(
+        k.tool_calls_ready("carol", &c, tc).unwrap().value[0].call_id,
+        "older"
+    );
+    k.tool_call_end("bob", &b, tb, "c1", Ok("two".into()))
+        .unwrap();
+    assert_eq!(
+        k.tool_calls_ready("carol", &d, td).unwrap().value[0].call_id,
+        "newer"
+    );
+}
+
 // ---- AC7: restart
 
 /// 9.5 "After a restart", case 22 (S180-1 AC1, AC2): the restart step aborts the open job of a
