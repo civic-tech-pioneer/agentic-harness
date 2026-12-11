@@ -305,6 +305,7 @@ fn ac1_more_than_128_entries_is_behind_and_writes_nothing() {
 fn ac2_a_new_attach_replaces_the_old_stream_in_that_call() {
     let mut k = kernel();
     let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let p = attach(&mut k, &id, 0);
     let q = attach(&mut k, &id, 0);
     assert_ne!(p, q);
@@ -314,18 +315,34 @@ fn ac2_a_new_attach_replaces_the_old_stream_in_that_call() {
     }));
     assert!(k.state.get(&format!("stream/{p}")).is_none());
     assert_eq!(live(&mut k, &id).as_deref(), Some(q.as_str()));
-    assert_eq!(rec(&mut k, &id).streams, ["t1", q.as_str()]);
-    // the kernel resumed the provider stream right after the close (3, "Forwarding")
+    assert_eq!(rec(&mut k, &id).streams, [q.as_str()]);
+    assert_eq!(rec(&mut k, &id).drive_turn, turn);
+    assert!(rec(&mut k, &id).drive_active);
+    let snapshot = k.attach_snapshot("alice", &id, 0).unwrap();
+    let published = k
+        .drive_claude_event(
+            "alice",
+            &id,
+            turn,
+            ProviderEvent::Out(agent_kernel::adapters::unknown(
+                json!({"event": "replaced"}),
+            )),
+        )
+        .unwrap();
+    assert_eq!(published.pushes.len(), 1);
+    let after = k.attach_snapshot("alice", &id, snapshot.through).unwrap();
+    assert_eq!(after.replay.len(), 1);
     assert_eq!(
-        resume_after_close(&k, &p, Outcome::Replaced),
-        Some("t1".to_string())
+        published.pushes[0].value["entry"]["i"],
+        snapshot.through + 1
     );
+    assert_eq!(resume_after_close(&k, &p, Outcome::Replaced), None);
     // the old stream's `ended` changes nothing
     let before = dump(&k);
     k.stream_ended(&p);
     assert_eq!(dump(&k), before);
     assert_eq!(live(&mut k, &id).as_deref(), Some(q.as_str()));
-    assert_eq!(count_calls(&k, |c| matches!(c, HostCall::Resume { .. })), 1);
+    assert_eq!(count_calls(&k, |c| matches!(c, HostCall::Resume { .. })), 0);
 }
 
 /// The stream resumed by the host call that directly follows the `Close` of `stream`.
@@ -343,21 +360,32 @@ fn resume_after_close(k: &K, stream: &str, outcome: Outcome) -> Option<String> {
 }
 
 #[test]
-fn ac2_a_lagging_close_resumes_the_provider_stream_and_none_means_no_resume() {
+fn ac2_a_lagging_close_keeps_queue_and_drive_without_a_watcher() {
     let mut k = kernel();
     let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let o = attach(&mut k, &id, 0);
     k.host.full.insert(o.clone());
     k.say("alice", &id, "q2", "next").unwrap();
+    assert!(k.host.calls.contains(&HostCall::Close {
+        stream: o.clone(),
+        outcome: Outcome::Lagging
+    }));
+    assert_eq!(resume_after_close(&k, &o, Outcome::Lagging), None);
+    assert!(live(&mut k, &id).is_none());
+    assert!(rec(&mut k, &id).drive_active);
     assert_eq!(
-        resume_after_close(&k, &o, Outcome::Lagging),
-        Some("t1".to_string())
+        k.attach_snapshot("alice", &id, 0).unwrap().queue["inputs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
-    // no live provider stream: the close resumes nothing. A queued input stays after the
-    // provider stream's `ended` (9.3); taking it back pushes the queue to the full stream.
+    // The queued input survives the direct drive's end and can be removed by its owner.
     k.host.full.clear();
     k.say("alice", &id, "q3", "queued").unwrap();
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    k.drive_claude_event("alice", &id, turn, ProviderEvent::Ended)
+        .unwrap();
     let o2 = attach(&mut k, &id, 0);
     k.host.full.insert(o2.clone());
     let resumes = count_calls(&k, |c| matches!(c, HostCall::Resume { .. }));
@@ -604,51 +632,59 @@ fn ac6_each_other_call_closes_a_full_stream_too() {
 }
 
 #[test]
-fn ac7_ready_resumes_the_provider_stream_of_an_owner_stream() {
+fn ac7_ready_of_an_owner_stream_keeps_the_claimed_drive_live() {
     let mut k = kernel();
     let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let o = attach(&mut k, &id, 0);
     let before = dump(&k);
+    let calls = k.host.calls.len();
     k.stream_ready(&o);
-    assert_eq!(
-        k.host.calls.last(),
-        Some(&HostCall::Resume {
-            stream: "t1".into()
-        })
-    );
+    assert_eq!(k.host.calls.len(), calls);
     assert_eq!(dump(&k), before);
-    // unknown ids and a provider stream change nothing
+    assert!(rec(&mut k, &id).drive_active);
+    assert_eq!(rec(&mut k, &id).drive_turn, turn);
+    let published = k
+        .drive_claude_event(
+            "alice",
+            &id,
+            turn,
+            ProviderEvent::Out(agent_kernel::adapters::unknown(json!({"event": "ready"}))),
+        )
+        .unwrap();
+    assert_eq!(published.pushes.len(), 1);
+    assert_eq!(published.pushes[0].session, id);
+    assert_eq!(published.pushes[0].value["type"], "entry");
+    // Unknown ids cannot resume or disturb this drive.
     let n = k.host.calls.len();
     k.stream_ready("zz");
-    k.stream_ready("t1");
     assert_eq!(k.host.calls.len(), n);
+    assert_eq!(rec(&mut k, &id).drive_turn, turn);
 }
 
 #[test]
-fn ac8_the_owner_streams_end_resumes_the_provider_and_stores_without_pushing() {
+fn ac8_the_owner_streams_end_stores_later_drive_entries_without_pushing() {
     let mut k = kernel();
     let id = started(&mut k);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let o = attach(&mut k, &id, 0);
+    let calls = k.host.calls.len();
     k.stream_ended(&o);
-    assert_eq!(
-        k.host.calls.last(),
-        Some(&HostCall::Resume {
-            stream: "t1".into()
-        })
-    );
+    assert_eq!(k.host.calls.len(), calls);
     assert!(k.state.get(&format!("stream/{o}")).is_none());
     assert!(live(&mut k, &id).is_none());
-    assert_eq!(rec(&mut k, &id).streams, ["t1"]);
+    assert!(rec(&mut k, &id).streams.is_empty());
+    assert!(rec(&mut k, &id).drive_active);
     let sent = pushed(&k, &o).len();
-    k.provider_item("t1", ProviderEvent::Out(whole("kept")))
+    let before = k.attach_snapshot("alice", &id, 0).unwrap().through;
+    let published = k
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(whole("kept")))
         .unwrap();
     assert_eq!(pushed(&k, &o).len(), sent);
-    assert!(k
-        .read("alice", &id, 0, None, 256)
-        .unwrap()
-        .entries
-        .iter()
-        .any(|l| l.contains("kept")));
+    let after = k.attach_snapshot("alice", &id, before).unwrap();
+    assert_eq!(after.replay.len(), 1);
+    assert!(after.replay[0].contains("kept"));
+    assert!(published.pushes.iter().any(|p| p.session == id));
     // a second `ended` finds no key
     let n = k.host.calls.len();
     k.stream_ended(&o);
