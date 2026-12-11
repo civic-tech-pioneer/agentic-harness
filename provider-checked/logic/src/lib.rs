@@ -51,6 +51,7 @@ struct Output {
     writer: Option<wit_bindgen::rt::async_support::StreamWriter<Vec<u8>>>,
     queue: VecDeque<Vec<u8>>,
     writing: bool,
+    closed: bool,
 }
 #[derive(Clone)]
 struct RealHost {
@@ -62,6 +63,9 @@ impl Host for RealHost {
     fn emit(&self, bytes: Vec<u8>) {
         let launch = {
             let mut out = self.output.borrow_mut();
+            if out.closed {
+                return;
+            }
             out.queue.push_back(bytes);
             if out.writing {
                 false
@@ -107,7 +111,12 @@ fn is_kernel(who: &str) -> bool {
     who.as_bytes() == KERNEL.as_bytes()
 }
 fn events_error(code: &str) -> Vec<u8> {
-    json!({"type":"error", "code":code, "message":code})
+    let message = if code == "not-owner" {
+        "caller is not the kernel"
+    } else {
+        ""
+    };
+    json!({"type":"error", "code":code, "message":message})
         .to_string()
         .into_bytes()
 }
@@ -186,11 +195,43 @@ fn end_cause(end: &End) -> String {
         End::Closed => "closed".into(),
         End::Cancelled => "cancelled".into(),
         End::Gone => "gone".into(),
-        End::Mismatch(field) => format!("mismatch:{field}"),
+        End::Mismatch(_) => "mismatch".into(),
         End::NoBinary => "no-binary".into(),
-        End::Version(v) => format!("version:{}:{}", v.found, v.need),
-        End::ConsentRefused(what) => format!("consent-refused:{what}"),
-        End::Failed(message) => format!("failed:{message}"),
+        End::Version(_) => "version".into(),
+        End::ConsentRefused(_) => "consent-refused".into(),
+        End::Failed(_) => "failed".into(),
+    }
+}
+fn end_message(end: &End) -> String {
+    match end {
+        End::Mismatch(field) | End::ConsentRefused(field) | End::Failed(field) => field.clone(),
+        End::Version(v) => format!("found {}; need {}", v.found, v.need),
+        _ => String::new(),
+    }
+}
+fn overridden_end(value: &str) -> (&str, &str) {
+    match value.split_once(':') {
+        Some(("consent-refused", detail)) => ("consent-refused", detail),
+        Some(("failed", detail)) => ("failed", detail),
+        Some(("say", _)) => ("failed", value),
+        _ => match value {
+            "closed" | "cancelled" | "gone" | "mismatch" | "no-binary" | "version"
+            | "consent-refused" | "failed" => (value, ""),
+            _ => ("failed", value),
+        },
+    }
+}
+fn judge_failure_cause(reason: &str) -> Option<String> {
+    if reason.contains("NoAccount") {
+        Some("failed:judge account unavailable".into())
+    } else if reason.contains("ConsentRefused") {
+        Some(format!("consent-refused:{reason}"))
+    } else if reason.contains("Cancelled") {
+        Some("cancelled".into())
+    } else if reason.contains("Gone") {
+        Some("gone".into())
+    } else {
+        None
     }
 }
 fn thresholds() -> (f64, f64) {
@@ -261,18 +302,29 @@ fn emit_bytes(run: &Rc<RefCell<Running>>, bytes: Vec<u8>) {
     let host = run.borrow().host.clone();
     host.emit(bytes);
 }
-async fn reader_dropped(host: Rc<dyn Host>) {
+async fn reader_dropped(run: Rc<RefCell<Running>>) {
+    stop_pending(&run);
+    let host = run.borrow().host.clone();
     let _ = host.interrupt().await;
 }
-fn write_output(output: Rc<RefCell<Output>>, host: Rc<dyn Host>) {
+fn write_output(output: Rc<RefCell<Output>>, host: Rc<RealHost>) {
     drop(spawn_local(async move {
         let mut writer = output.borrow_mut().writer.take().expect("writer");
         loop {
             let next = { output.borrow_mut().queue.pop_front() };
             let Some(next) = next else { break };
             if !writer.write_all(vec![next]).await.is_empty() {
-                reader_dropped(host.clone()).await;
-                break;
+                let run = SESSIONS.with(|s| s.borrow().get(&host.id).cloned());
+                if let Some(run) = run {
+                    reader_dropped(run).await;
+                } else {
+                    let _ = host.interrupt().await;
+                }
+                let mut out = output.borrow_mut();
+                out.queue.clear();
+                out.writing = false;
+                out.closed = true;
+                return;
             }
         }
         let mut out = output.borrow_mut();
@@ -335,15 +387,7 @@ async fn real_judge_step(state: Value) -> (judge::Verdict, Option<String>) {
             (verdict, None)
         }
         Err(reason) => {
-            let cause = if reason.contains("NoAccount") {
-                Some("no-account".into())
-            } else if reason.contains("ConsentRefused") {
-                Some("consent-refused".into())
-            } else if reason.contains("Cancelled") {
-                Some("cancelled".into())
-            } else {
-                None
-            };
+            let cause = judge_failure_cause(&reason);
             (
                 judge::Verdict::unsafe_because(&format!("judge: {reason}")),
                 cause,
@@ -466,7 +510,7 @@ async fn host_events(id: String, run: Rc<RefCell<Running>>, claude: Rc<ClaudeSes
     let event_result = claude.events();
     let Ok((mut stream, ending)) = event_result else {
         stop_pending(&run);
-        publish_end(&run, "events-refused");
+        emit_bytes(&run, events_error("gone"));
         SESSIONS.with(|s| {
             s.borrow_mut().remove(&id);
         });
@@ -475,19 +519,29 @@ async fn host_events(id: String, run: Rc<RefCell<Running>>, claude: Rc<ClaudeSes
     while let Some(bytes) = stream.next().await {
         process_event(&run, bytes).await;
     }
-    let cause = match ending.await {
-        Ok(()) => "closed".into(),
-        Err(e) => end_cause(&e),
+    let end = match ending.await {
+        Ok(()) => End::Closed,
+        Err(e) => e,
     };
-    let cause = run.borrow().end_cause.clone().unwrap_or(cause);
+    let override_cause = run.borrow().end_cause.clone();
     stop_pending(&run);
-    publish_end(&run, &cause);
+    if matches!(end, End::Gone | End::ConsentRefused(_)) {
+        publish_end(&run, &end_cause(&end), &end_message(&end));
+    } else if let Some(cause) = override_cause {
+        let (code, message) = overridden_end(&cause);
+        publish_end(&run, code, message);
+    } else {
+        publish_end(&run, &end_cause(&end), &end_message(&end));
+    }
     SESSIONS.with(|s| {
         s.borrow_mut().remove(&id);
     });
 }
-fn publish_end(run: &Rc<RefCell<Running>>, cause: &str) {
-    emit(run, json!({"type":"provider-ended", "cause":cause}));
+fn publish_end(run: &Rc<RefCell<Running>>, cause: &str, message: &str) {
+    emit(
+        run,
+        json!({"type":"provider-ended", "cause":cause, "message":message}),
+    );
 }
 async fn process_event(run: &Rc<RefCell<Running>>, bytes: Vec<u8>) {
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
@@ -565,6 +619,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
                     writer: Some(writer),
                     queue: VecDeque::new(),
                     writing: false,
+                    closed: false,
                 })),
                 id: id.clone(),
             });

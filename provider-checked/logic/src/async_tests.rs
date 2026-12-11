@@ -96,13 +96,7 @@ impl Host for Fake {
                     None,
                 ),
                 Err(reason) => {
-                    let cause = if reason == "NoAccount" {
-                        Some("no-account".into())
-                    } else if reason == "ConsentRefused" {
-                        Some("consent-refused".into())
-                    } else {
-                        None
-                    };
+                    let cause = judge_failure_cause(&reason);
                     (
                         judge::Verdict::unsafe_because(&format!("judge: {reason}")),
                         cause,
@@ -641,7 +635,10 @@ pub(super) fn ac3_no_key_response_denies() {
     run.borrow_mut().inputs.ready();
     drive(run.clone());
     assert!(fake.actions("say").is_empty());
-    assert_eq!(run.borrow().end_cause.as_deref(), Some("no-account"));
+    assert_eq!(
+        run.borrow().end_cause.as_deref(),
+        Some("failed:judge account unavailable")
+    );
     assert!(run.borrow().inputs.interrupted());
 }
 #[test]
@@ -654,7 +651,10 @@ pub(super) fn ac3_consent_refusal_denies() {
     run.borrow_mut().inputs.ready();
     drive(run.clone());
     assert!(fake.actions("say").is_empty());
-    assert_eq!(run.borrow().end_cause.as_deref(), Some("consent-refused"));
+    assert_eq!(
+        run.borrow().end_cause.as_deref(),
+        Some("consent-refused:ConsentRefused")
+    );
     assert!(run.borrow().inputs.interrupted());
 }
 #[test]
@@ -670,6 +670,62 @@ pub(super) fn ac3_host_end_names_session_failure() {
         end_cause(&End::Failed("judge key withdrawn".into())),
         "failed"
     );
+}
+
+#[test]
+pub(super) fn f1_7_host_end_items_keep_bare_codes_and_details() {
+    let cases = [
+        (End::Closed, "closed", ""),
+        (End::Cancelled, "cancelled", ""),
+        (End::Gone, "gone", ""),
+        (
+            End::Mismatch("launch.tools".into()),
+            "mismatch",
+            "launch.tools",
+        ),
+        (End::NoBinary, "no-binary", ""),
+        (
+            End::Version(watane::host::claude_types::VersionNeed {
+                found: "1.2".into(),
+                need: "2.0".into(),
+            }),
+            "version",
+            "found 1.2; need 2.0",
+        ),
+        (
+            End::ConsentRefused("workspace".into()),
+            "consent-refused",
+            "workspace",
+        ),
+        (End::Failed("host detail".into()), "failed", "host detail"),
+    ];
+    for (end, cause, message) in cases {
+        let fake = Fake::with_answers(&[]);
+        let run = running(None, fake.clone());
+        publish_end(&run, &end_cause(&end), &end_message(&end));
+        assert_eq!(
+            fake.events.borrow().last().unwrap(),
+            &json!({"type":"provider-ended","cause":cause,"message":message})
+        );
+    }
+}
+
+#[test]
+pub(super) fn f1_7_judge_gone_and_other_refusals_use_provider_end_codes() {
+    for (reason, code, message) in [
+        ("Gone", "gone", ""),
+        ("NoAccount", "failed", "judge account unavailable"),
+        (
+            "ConsentRefused(workspace)",
+            "consent-refused",
+            "ConsentRefused(workspace)",
+        ),
+        ("Cancelled", "cancelled", ""),
+    ] {
+        let cause = judge_failure_cause(reason).unwrap();
+        let (actual_code, actual_message) = overridden_end(&cause);
+        assert_eq!((actual_code, actual_message), (code, message));
+    }
 }
 
 #[test]
@@ -892,7 +948,7 @@ pub(super) fn ac2_direct_output_preserves_verdict_before_action_order() {
 pub(super) fn ac3_published_host_end_has_named_cause() {
     let fake = Fake::with_answers(&[]);
     let run = running(None, fake.clone());
-    publish_end(&run, "consent-refused:workspace");
+    publish_end(&run, "consent-refused", "workspace");
     assert_eq!(
         fake.events.borrow().last().unwrap()["cause"],
         "consent-refused"

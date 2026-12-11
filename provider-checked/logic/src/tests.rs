@@ -573,7 +573,10 @@ fn ac6_an_account_that_is_refused_is_unsafe_without_another_attempt() {
     );
     assert_eq!(f.actions("judge").len(), 1);
     assert!(f.actions("answer")[0].starts_with("answer c1 deny:"));
-    assert_eq!(run.borrow().end_cause.as_deref(), Some("no-account"));
+    assert_eq!(
+        run.borrow().end_cause.as_deref(),
+        Some("failed:judge account unavailable")
+    );
 }
 
 #[test]
@@ -1025,7 +1028,11 @@ fn the_end_of_the_claude_stream_closes_the_own_stream_and_drops_the_inputs() {
     let run = super::async_tests::running(Some("launch text"), f.clone());
     run.borrow_mut().inputs.enqueue("A".into());
     stop_pending(&run);
-    publish_end(&run, &end_cause(&End::NoBinary));
+    publish_end(
+        &run,
+        &end_cause(&End::NoBinary),
+        &end_message(&End::NoBinary),
+    );
     assert_eq!(f.events.borrow().last().unwrap()["cause"], "no-binary");
     super::async_tests::event(&run, json!({"type":"initialized"}));
     assert!(
@@ -1042,7 +1049,7 @@ fn the_end_of_the_own_stream_cancels_claude_and_its_judge_calls() {
     // pending judged work; no later action can reach the resource.
     let f = super::async_tests::Fake::with_answers(&[&super::async_tests::body(0.0, 0.0)]);
     let run = super::async_tests::running(Some("held"), f.clone());
-    test_block_on(reader_dropped(run.borrow().host.clone()));
+    test_block_on(reader_dropped(run.clone()));
     assert_eq!(f.actions("interrupt"), ["interrupt"]);
     run.borrow_mut().inputs.ready();
     super::async_tests::drive(run);
@@ -1055,7 +1062,7 @@ fn f1_9_reader_drop_cancels_a_ready_held_input() {
     let fake = super::async_tests::Fake::with_answers(&[&super::async_tests::body(0.0, 0.0)]);
     let run = super::async_tests::running(Some("held"), fake.clone());
     run.borrow_mut().inputs.ready();
-    test_block_on(reader_dropped(run.borrow().host.clone()));
+    test_block_on(reader_dropped(run.clone()));
     super::async_tests::drive(run);
     assert!(fake.actions("say").is_empty());
     assert!(fake.actions("judge").is_empty());
@@ -1243,7 +1250,7 @@ fn f2_1_the_outbox_drains_before_the_own_stream_closes() {
     let run = super::async_tests::running(None, f.clone());
     *f.full.borrow_mut() = true;
     three_deadline_denials(&f, &run);
-    publish_end(&run, "closed");
+    publish_end(&run, "closed", "");
     f.drain();
     let events = f.actions("event");
     let breaker = events
@@ -1266,7 +1273,7 @@ fn f2_1_a_full_stream_at_the_end_loses_only_the_reason() {
     let run = super::async_tests::running(None, f.clone());
     *f.full.borrow_mut() = true;
     three_deadline_denials(&f, &run);
-    publish_end(&run, "closed");
+    publish_end(&run, "closed", "");
     assert_eq!(
         f.actions("answer").len(),
         3,
