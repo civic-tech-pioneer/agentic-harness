@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch } from "../slow-kit.mjs";
@@ -14,6 +14,11 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const consoleDir = join(root, "console");
 const temp = mkdtempSync(join(tmpdir(), "backend-s424-"));
 const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
+// The host fixture isolates its build cache, while CI vendors the allowlist in
+// the invoking user's cache. Preserve that verified vendor before changing the
+// cache location; an explicit caller override still takes precedence.
+const invokingVendor = join(process.env.WATANE_DEV_CACHE ?? join(homedir(), ".cache", "watane-dev"), "vendor");
+if (!env.WATANE_DEV_VENDOR && existsSync(invokingVendor)) env.WATANE_DEV_VENDOR = invokingVendor;
 const client = join(temp, "c5client");
 const agent = join(temp, "agent");
 const script = join(temp, "responses.json");
