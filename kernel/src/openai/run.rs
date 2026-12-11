@@ -1357,7 +1357,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         stop: Stop,
         text: Option<String>,
     ) -> Result<(), KernelError> {
-        let driven = matches!(ls.phase, Phase::Driving { .. });
+        let driven = rec.drive_active;
         let tokens = (ls.turn_tokens > 0).then_some(ls.turn_tokens);
         let tools = (ls.turn_calls > 0).then_some(ls.turn_calls);
         ls.phase = Phase::Idle;

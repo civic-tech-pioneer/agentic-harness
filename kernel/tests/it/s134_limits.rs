@@ -205,6 +205,26 @@ fn driven_reply(
         .value
 }
 
+fn driven_tool_end(
+    k: &mut K,
+    id: &str,
+    turn: u64,
+    call_id: &str,
+    ok: bool,
+) -> Option<agent_kernel::openai::OpenAiNext> {
+    let result = if ok {
+        Ok(r#"{"ok":1}"#.into())
+    } else {
+        Err(agent_kernel::openai::tools::ToolFailure {
+            code: "boom".into(),
+            message: "m".into(),
+        })
+    };
+    k.tool_call_end("alice", id, turn, call_id, result)
+        .unwrap()
+        .value
+}
+
 fn stop_of(k: &mut K, id: &str) -> Stop {
     match rec(k, id).turn {
         Turn::Idle { stop, .. } => stop,
@@ -353,53 +373,100 @@ fn ac2_a_final_text_at_the_step_cap_completes_with_no_extra_request() {
 #[test]
 fn ac3_two_failures_in_a_row_stop_and_abort_the_rest_without_counting() {
     let mut k = kernel(r#","max-tool-errors":2"#);
-    let id = start(&mut k);
-    reply(
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(
         &mut k,
         &id,
+        turn,
         &[
             call("c1", "notes_a"),
             call("c2", "notes_a"),
             call("c3", "notes_b"),
         ],
+        Some((10, 5)),
     );
-    err(&mut k, &id, "c1");
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        3
+    );
+    driven_tool_end(&mut k, &id, turn, "c1", false);
     assert_eq!(lp(&mut k, &id)["tool-errors-in-a-row"], 1);
-    err(&mut k, &id, "c2");
+    driven_tool_end(&mut k, &id, turn, "c2", false);
     assert_eq!(stop_of(&mut k, &id), stopped("max-tool-errors")); // AGT-F-36 consecutive failed tool calls
-    assert_eq!(starts(&k).len(), 1, "no further request");
+    assert!(starts(&k).is_empty(), "no further request");
     assert!(lp(&mut k, &id).get("tool-errors-in-a-row").is_none());
-    assert!(jobs(&mut k, &id).is_empty());
+    assert!(k.tool_calls_ready("alice", &id, turn).is_err());
     // The open call got `aborted`: the next input's request carries it.
     k.say("alice", &id, "k2", MORE).unwrap();
-    let outs = outputs(&starts(&k)[1]);
+    let next = k.drive_begin("alice", &id).unwrap();
+    let described = k
+        .toolset_described(
+            "alice",
+            &id,
+            next.turn,
+            vec![tool("notes_a"), tool("notes_b"), tool("notes_c")],
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = described.value else {
+        panic!("expected next request")
+    };
+    let request: Value = serde_json::from_str(&request).unwrap();
+    let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    let outs = outputs(&body);
     assert!(outs.contains(&("c3".into(), "aborted".into())), "{outs:?}");
 }
 
 #[test]
 fn ac3_a_profile_denial_counts_as_a_failure() {
     let mut k = kernel(r#","max-tool-errors":2,"deny":["notes_c"]"#);
-    let id = start(&mut k);
-    reply(&mut k, &id, &[call("c1", "notes_c"), call("c2", "notes_a")]);
-    err(&mut k, &id, "c2");
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(
+        &mut k,
+        &id,
+        turn,
+        &[call("c1", "notes_c"), call("c2", "notes_a")],
+        Some((10, 5)),
+    );
+    let ready = k.tool_calls_ready("alice", &id, turn).unwrap();
+    assert_eq!(
+        ready
+            .value
+            .iter()
+            .map(|c| c.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["c2"]
+    );
+    driven_tool_end(&mut k, &id, turn, "c2", false);
     assert_eq!(stop_of(&mut k, &id), stopped("max-tool-errors"));
-    assert_eq!(starts(&k).len(), 1);
+    assert!(starts(&k).is_empty());
 }
 
 #[test]
 fn ac3_a_success_between_two_failures_resets_the_streak() {
     let mut k = kernel(r#","max-tool-errors":2"#);
-    let id = start(&mut k);
-    reply(&mut k, &id, &[call("c1", "notes_a")]);
-    err(&mut k, &id, "c1");
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((10, 5)));
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        1
+    );
+    driven_tool_end(&mut k, &id, turn, "c1", false);
     assert_eq!(lp(&mut k, &id)["tool-errors-in-a-row"], 1);
-    reply(&mut k, &id, &[call("c2", "notes_a")]);
-    ok(&mut k, &id, "c2");
+    driven_reply(&mut k, &id, turn, &[call("c2", "notes_a")], Some((10, 5)));
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        1
+    );
+    driven_tool_end(&mut k, &id, turn, "c2", true);
     assert!(lp(&mut k, &id).get("tool-errors-in-a-row").is_none());
-    reply(&mut k, &id, &[call("c3", "notes_a")]);
-    err(&mut k, &id, "c3");
+    driven_reply(&mut k, &id, turn, &[call("c3", "notes_a")], Some((10, 5)));
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        1
+    );
+    driven_tool_end(&mut k, &id, turn, "c3", false);
     assert!(rec(&mut k, &id).turn.is_active(), "the streak is 1 again");
-    assert_eq!(starts(&k).len(), 4);
+    assert!(starts(&k).is_empty());
 }
 
 // ---- AC4, AC5: max-tokens
@@ -521,26 +588,28 @@ fn ac6_a_new_turn_gets_the_full_budget_again() {
 fn ac6_a_retry_and_an_ask_inside_the_turn_keep_the_counters() {
     // `notes_c` is not allowed: it asks.
     let mut k = kernel(r#","max-turns":9,"max-tool-errors":5"#);
-    let id = start(&mut k);
+    let (id, turn) = driven_start(&mut k);
     k.attach("alice", &id, 0).unwrap();
-    reply(&mut k, &id, &[call("c1", "notes_a")]);
-    err(&mut k, &id, "c1");
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((10, 5)));
+    k.tool_calls_ready("alice", &id, turn).unwrap();
+    driven_tool_end(&mut k, &id, turn, "c1", false);
     let l = lp(&mut k, &id);
     assert_eq!(
         (l["turn-steps"].clone(), l["tool-errors-in-a-row"].clone()),
         (json!(1), json!(1))
     );
     // The second request fails once and is retried.
-    let s = stream_of(&mut k, &id);
-    k.provider_lines(&s, vec![(1, head(503, "application/json"))])
+    k.drive_openai_head("alice", &id, turn, 503, "application/json")
         .unwrap();
-    k.provider_ended_with(&s, None).unwrap();
+    k.drive_openai_end("alice", &id, turn, None).unwrap();
     assert_eq!(lp(&mut k, &id)["turn-steps"], 1);
     k.host.now += 1_000;
-    k.host.firing_origin = Some("alice".into());
-    k.timer(&format!("s/{id}"));
+    assert!(matches!(
+        k.drive_openai_end("alice", &id, turn, None).unwrap().value,
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
     // Then it asks.
-    reply(&mut k, &id, &[call("c2", "notes_c")]);
+    driven_reply(&mut k, &id, turn, &[call("c2", "notes_c")], Some((10, 5)));
     assert_eq!(lp(&mut k, &id)["state"], "waiting");
     let l = lp(&mut k, &id);
     assert_eq!(

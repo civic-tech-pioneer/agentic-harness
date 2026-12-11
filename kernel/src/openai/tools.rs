@@ -477,6 +477,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                     Err(f) => (error_text(&format!("{}: {}", f.code, f.message)), false),
                 };
                 this.put_output(rec, ls, cx, &call.item, out, ok)?;
+                if this.stop_on_errors(rec, ls, cx)? {
+                    return Ok(());
+                }
                 if ls.calls.is_empty() {
                     ls.phase = Phase::Ready {
                         wait: None,
