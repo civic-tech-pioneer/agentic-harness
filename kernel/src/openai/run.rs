@@ -421,6 +421,38 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
     }
 
+    /// Pure request preparation for an awaited drive. The wrapper issues this only after the
+    /// native state transaction commits.
+    pub(crate) fn openai_drive_request(
+        &mut self,
+        rec: &Record,
+        input: &str,
+    ) -> Result<String, KernelError> {
+        let mut ls = self.loop_for(rec);
+        if !ls.limits_compiled {
+            return Err(KernelError::Backend(
+                "OpenAI loop policy is unavailable".into(),
+            ));
+        }
+        let pending = self.pending_for(rec, &ls, input);
+        let items = self.preview(rec, &ls, &pending);
+        let reasoning = ls.effort.as_ref().map(|e| json!({ "effort": e }));
+        let tools = request_tools(rec, &ls);
+        let args = BodyArgs {
+            session: &rec.id,
+            model: &ls.model,
+            instructions: &ls.instructions,
+            tools: &tools,
+            reasoning: reasoning.as_ref(),
+            compact_threshold: COMPACT_THRESHOLD,
+        };
+        let body = ls
+            .wire
+            .body(&args, &items)
+            .map_err(|_| KernelError::TooLarge(crate::openai::wire::BODY_MAX as u64))?;
+        Ok(request_json(&body))
+    }
+
     /// 9.5: the text of the transcript's last assistant messages, at most 32 KiB, newest kept.
     fn summary_text(&mut self, rec: &Record) -> String {
         let mut meta = rec.meta();
@@ -585,6 +617,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         self.prelaunch(rec, input, slots, a, interrupting, ls)
     }
 
+    #[allow(dead_code)] // Legacy synchronous admission retained until the async adapter migration.
     pub(crate) fn openai_start(
         &mut self,
         rec: &Record,

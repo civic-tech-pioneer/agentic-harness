@@ -561,6 +561,24 @@ pub struct SessionInfo {
     pub updated: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveIntent {
+    pub session: String,
+    pub turn: u64,
+    pub backend: Backend,
+    pub input: String,
+    pub launch: Option<String>,
+    pub request: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriveOutcome {
+    Completed,
+    Interrupted,
+    Limit(String),
+    Failed(String),
+}
+
 pub struct Kernel<S: State, H: Host> {
     pub state: Metered<S>,
     pub host: H,
@@ -2234,7 +2252,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         folder: Option<&str>,
     ) -> Result<Called<String>, KernelError> {
         check_key(key)?;
-        let mut slots = self.begin()?;
+        let _slots = self.begin()?;
         if let Some((id, _)) = self.key_get::<String>("start", caller, key)? {
             return Ok(Called {
                 value: id,
@@ -2293,7 +2311,6 @@ impl<S: State, H: Host> Kernel<S, H> {
         if !refusals.is_empty() {
             return Err(KernelError::Refused(refusals));
         }
-        active::check_room(&slots)?;
         let mut acct = self.accounts(caller);
         let past = acct.past;
         if acct.owner.sessions >= self.limits.owner_sessions {
@@ -2303,9 +2320,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             )));
         }
         self.refuse_past(&acct)?;
-        if backend == Backend::Claude {
-            self.check_provider(&slots, &acct)?;
-        }
         let (n, page_key, mut page) = self.owner_page(caller, &acct);
         let id = self.host.new_id();
         if id.len() > ID_BYTES {
@@ -2321,7 +2335,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             profile: profile.to_string(),
             profile_digest: self.access_digest(caller, profile),
             backend: backend.as_str().to_string(),
-            boot: slots.boot,
+            boot: _slots.boot,
             created: now,
             updated: now,
             owner_page: n as u32,
@@ -2331,61 +2345,32 @@ impl<S: State, H: Host> Kernel<S, H> {
         // A later launch narrows as this one does (9.2).
         let narrowing = parse_overlay(overlay).0;
         rec.overlay = (narrowing != Overlay::default()).then(|| narrowing.clone());
-        // The provider's `start` comes before the first write (2.1): none linked, nothing written.
-        let started = match backend {
-            Backend::Claude => {
-                let launch = Self::compile_launch(
-                    profile,
-                    &json,
-                    &narrowing,
-                    folder.unwrap_or(SCRATCH),
-                    None,
-                );
-                Some(self.start_provider(&launch, input)?)
-            }
-            _ => None,
-        };
-        // An OpenAI session's first request is sent, too, before the first write (9.5).
-        let openai = match backend {
-            Backend::Openai => {
-                let compiled = apply_overlay(&parsed, &narrowing).0;
-                Some(self.openai_start(&rec, input, &slots, &acct, compiled)?)
-            }
-            Backend::Claude => None,
-        };
         let mut work = Work::default();
-        let mut slots_dirty = false;
-        // The provider's `start` carries the first turn's input (10): no `Request::Turn`.
-        self.start_turn(
+        let mut queue = Queue::default();
+        queue.push(input.to_string())?;
+        queue.save(&mut self.state, &id)?;
+        self.append_live(
             &mut rec,
-            past,
-            input.to_string(),
-            false,
-            None,
+            NewEntry {
+                kind: "message".into(),
+                uuid: None,
+                body: json!({"role": "user", "content": user_content(input)}),
+            },
             now,
             &mut work,
         )?;
-        if let Some(t) = started {
-            self.open_provider(t, &mut rec, &mut slots, &mut acct)?;
-        }
-        if let Some(p) = openai {
-            let mut cx = Cx {
-                slots: &mut slots,
-                a: &mut acct,
-                work: &mut work,
-                past,
-                now,
-                dirty: false,
-            };
-            self.openai_finish(&mut rec, p, &mut cx)?;
-            slots_dirty = cx.dirty;
-            slots_dirty |= self.sync_timer(&rec, &mut slots, &mut acct, &[], now, false);
-        }
-        // The first turn is active: this saves `slots` with the slot taken.
-        self.sync_active(&mut rec, &mut slots, false)?;
-        if slots_dirty {
-            slots.save(&mut self.state)?;
-        }
+        self.turn_to(
+            &mut rec,
+            past,
+            Turn::Idle {
+                stop: Stop::AwaitingDrive,
+                seconds: None,
+                tools: None,
+                tokens: None,
+            },
+            now,
+            &mut work,
+        )?;
         page.push(id.clone());
         self.state
             .put(
@@ -2426,7 +2411,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         input: &str,
     ) -> Result<Called<u64>, KernelError> {
         check_key(key)?;
-        let mut slots = self.begin()?;
+        self.begin()?;
         if let Some(n) = self.replay_for::<u64>("say", caller, key, session)? {
             return Ok(Called {
                 value: n,
@@ -2440,113 +2425,38 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Err(self.work_access_error(caller, &rec));
         }
         let mut acct = self.accounts(caller);
-        let past = acct.past;
         self.refuse_past(&acct)?;
+        let mut q = Queue::load(&mut self.state, session);
+        let n = q.push(input.to_string())?;
+        q.save(&mut self.state, session)?;
+        let now = self.host.now();
         let mut work = Work::default();
-        self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
-        let before = rec.deadlines.clone();
-        // A pause with no time ends with the next `say` (9.3); one with a time queues until it
-        // resumes on its own.
-        let n = match rec.turn {
-            Turn::Idle { .. } | Turn::Unknown | Turn::ResumeLost | Turn::Paused { until: None } => {
-                let was = rec.turn.is_active();
-                Self::room(&rec)?;
-                if !was {
-                    active::check_room(&slots)?;
-                }
-                // R5: `unknown` resumes the Claude session; with inputs queued, this one joins
-                // the end and the oldest starts the turn. A turn with no live provider stream
-                // opens one (9.5), and resumes the Claude session it had (9.4).
-                let (open, resume) = self.plan_turn(&rec, &slots, &acct)?;
-                let mut q = Queue::load(&mut self.state, &rec.id);
-                // The oldest leaves before the new input joins, so 32 queued inputs never refuse; the 2 MiB of stored bytes still can (`queue-full`).
-                let queued = if q.is_empty() {
-                    None
-                } else {
-                    let oldest = q.take_oldest().expect("the queue holds inputs");
-                    Some((oldest, q.push(input.to_string())?))
-                };
-                let turn_input = match &queued {
-                    None => input,
-                    Some((oldest, _)) => oldest.input.as_str(),
-                };
-                // A stream the turn needs is opened before the call's first write, with the
-                // input the turn starts with (10).
-                let started = match open {
-                    true => {
-                        let launch = self.launch_of(&rec, resume)?;
-                        Some(self.start_provider(&launch, turn_input)?)
-                    }
-                    false => None,
-                };
-                let send = match started {
-                    Some(_) => None,
-                    None => self.target(&rec),
-                };
-                // An OpenAI turn sends its request before the first write (9.5).
-                let openai = match rec.backend.as_str() {
-                    "openai" => {
-                        Some(self.openai_prelaunch(&rec, Some(turn_input), &slots, &acct, false)?)
-                    }
-                    _ => None,
-                };
-                let now = self.host.now();
-                let n = match queued {
-                    None => self.start_turn(
-                        &mut rec,
-                        past,
-                        input.to_string(),
-                        resume,
-                        send,
-                        now,
-                        &mut work,
-                    )?,
-                    Some((oldest, n)) => {
-                        self.start_turn(
-                            &mut rec,
-                            past,
-                            oldest.input,
-                            resume,
-                            send,
-                            now,
-                            &mut work,
-                        )?;
-                        q.save(&mut self.state, &rec.id)?;
-                        work.pushes.push(Push::of(&rec.id, q.push_value()));
-                        n
-                    }
-                };
-                if let Some(t) = started {
-                    self.open_provider(t, &mut rec, &mut slots, &mut acct)?;
-                }
-                let mut sent = false;
-                if let Some(p) = openai {
-                    let mut cx = Cx {
-                        slots: &mut slots,
-                        a: &mut acct,
-                        work: &mut work,
-                        past,
-                        now,
-                        dirty: false,
-                    };
-                    self.openai_finish(&mut rec, p, &mut cx)?;
-                    sent = cx.dirty;
-                }
-                let timed = self.idle_after(&mut rec, &mut slots, &mut acct, was, &before, now);
-                if !self.sync_active(&mut rec, &mut slots, was)? && (open || timed || sent) {
-                    slots.save(&mut self.state)?;
-                }
-                rec.updated = now;
-                n
-            }
-            _ => {
-                let mut q = Queue::load(&mut self.state, &rec.id);
-                let n = q.push(input.to_string())?;
-                q.save(&mut self.state, &rec.id)?;
-                work.pushes.push(Push::of(&rec.id, q.push_value()));
-                n
-            }
-        };
+        self.append_live(
+            &mut rec,
+            NewEntry {
+                kind: "message".into(),
+                uuid: None,
+                body: json!({"role": "user", "content": user_content(input)}),
+            },
+            now,
+            &mut work,
+        )?;
+        if !rec.drive_active && matches!(rec.turn, Turn::Idle { .. }) {
+            self.turn_to(
+                &mut rec,
+                acct.past,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    seconds: None,
+                    tools: None,
+                    tokens: None,
+                },
+                now,
+                &mut work,
+            )?;
+        }
+        rec.updated = now;
+        work.pushes.push(Push::of(session, q.push_value()));
         self.seal(&mut rec)?;
         self.key_put("say", caller, key, Some(session), &n)?;
         self.finish(None, &mut acct)?;
@@ -2554,6 +2464,136 @@ impl<S: State, H: Host> Kernel<S, H> {
             value: n,
             pushes: self.flush(work, rec.live.as_deref()),
         })
+    }
+
+    pub fn drive_begin(&mut self, caller: &str, session: &str) -> Result<DriveIntent, KernelError> {
+        self.guarded(|k| k.drive_begin_call(caller, session))
+    }
+
+    fn drive_begin_call(
+        &mut self,
+        caller: &str,
+        session: &str,
+    ) -> Result<DriveIntent, KernelError> {
+        let mut slots = self.begin()?;
+        let mut rec = self.load_owned(caller, session)?;
+        if !self.may_work(caller, &rec) {
+            return Err(self.work_access_error(caller, &rec));
+        }
+        if rec.drive_active {
+            return Err(KernelError::Busy("a drive already owns this turn".into()));
+        }
+        let mut q = Queue::load(&mut self.state, session);
+        let next = q
+            .inputs
+            .first()
+            .cloned()
+            .ok_or_else(|| KernelError::Busy("no pending input".into()))?;
+        let backend = rec
+            .backend
+            .parse::<Backend>()
+            .map_err(KernelError::Backend)?;
+        let mut acct = self.accounts(caller);
+        self.refuse_past(&acct)?;
+        Self::room(&rec)?;
+        active::check_room(&slots)?;
+        if backend == Backend::Claude {
+            self.check_provider(&slots, &acct)?;
+        }
+        let launch = if backend == Backend::Claude {
+            Some(self.launch_of(&rec, false)?)
+        } else {
+            None
+        };
+        let request = if backend == Backend::Openai {
+            Some(self.openai_drive_request(&rec, &next.input)?)
+        } else {
+            None
+        };
+        q.take_oldest();
+        q.save(&mut self.state, session)?;
+        let now = self.host.now();
+        rec.drive_turn += 1;
+        rec.drive_active = true;
+        let mut work = Work::default();
+        self.turn_to(
+            &mut rec,
+            acct.past,
+            Turn::Running {
+                since: now,
+                activity: None,
+            },
+            now,
+            &mut work,
+        )?;
+        self.sync_active(&mut rec, &mut slots, false)?;
+        rec.updated = now;
+        work.pushes.push(Push::of(session, q.push_value()));
+        self.seal(&mut rec)?;
+        self.finish(None, &mut acct)?;
+        self.flush(work, rec.live.as_deref());
+        Ok(DriveIntent {
+            session: session.into(),
+            turn: rec.drive_turn,
+            backend,
+            input: next.input,
+            launch,
+            request,
+        })
+    }
+
+    pub fn drive_end(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        outcome: DriveOutcome,
+    ) -> Result<(), KernelError> {
+        self.guarded(|k| k.drive_end_call(caller, session, turn, outcome))
+    }
+
+    fn drive_end_call(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        outcome: DriveOutcome,
+    ) -> Result<(), KernelError> {
+        let mut slots = self.begin()?;
+        let mut rec = self.load_owned(caller, session)?;
+        if !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        let stop = match outcome {
+            DriveOutcome::Completed => Stop::Completed,
+            DriveOutcome::Interrupted => Stop::Interrupted,
+            DriveOutcome::Limit(limit) => Stop::Stopped { limit },
+            DriveOutcome::Failed(error) => Stop::Failed { error, cause: None },
+        };
+        let mut acct = self.accounts(caller);
+        let now = self.host.now();
+        let mut work = Work::default();
+        self.turn_to(
+            &mut rec,
+            acct.past,
+            Turn::Idle {
+                stop,
+                seconds: None,
+                tools: None,
+                tokens: None,
+            },
+            now,
+            &mut work,
+        )?;
+        rec.drive_active = false;
+        self.sync_active(&mut rec, &mut slots, true)?;
+        rec.updated = now;
+        self.seal(&mut rec)?;
+        self.finish(None, &mut acct)?;
+        self.flush(work, rec.live.as_deref());
+        Ok(())
     }
 
     /// The whole ask entry's body at index `i`, joined when it is stored in parts.
@@ -2905,6 +2945,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 self.close_all_with(&mut rec, past, "cancel", now, &mut work, false)?;
             }
             self.end_interrupted(&mut rec, past, now, &mut work)?;
+            rec.drive_active = false;
             // 9.7: the owner interrupting a child's first turn resolves the root's call.
             if rec.task_call.is_some() {
                 let mut cx = Cx {
@@ -3038,6 +3079,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     pub(crate) fn cancel_rec(&mut self, rec: &mut Record, cx: &mut Cx) -> Result<(), KernelError> {
         let (past, now) = (cx.past, cx.now);
         let was = rec.turn.is_active();
+        rec.drive_active = false;
         let closed = self.close_all_with(rec, past, "cancel", now, cx.work, false)?;
         // An OpenAI session's request streams and jobs end the same way, its calls get `aborted`
         // and its handle closes (9.5).

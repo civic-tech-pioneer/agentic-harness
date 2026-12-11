@@ -391,6 +391,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         let id = rec.id.as_str();
         let (output, ok) = match stop {
+            Stop::AwaitingDrive => return Ok(()),
             Stop::Completed => match text.filter(|t| !t.is_empty()) {
                 Some(t) => (ok_out(id, t), true),
                 None => (code_out("no-result", Some(id)), false),

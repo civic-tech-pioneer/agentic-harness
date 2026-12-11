@@ -116,6 +116,111 @@ fn completed() -> Turn {
 }
 
 #[test]
+fn ac1_start_prepares_without_backend_effect() {
+    let mut k = kernel();
+    let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
+    assert_eq!(
+        id,
+        k.start("alice", "prepare", "p", "{}", IN).unwrap().value
+    );
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    assert_eq!(Queue::load(&mut k.state, &id).inputs.len(), 1);
+    assert!(!k.host.calls.iter().any(|c| matches!(
+        c,
+        HostCall::StartProvider { .. } | HostCall::HttpsStart { .. }
+    )));
+}
+
+#[test]
+fn ac2_say_queues_and_drive_claims_once() {
+    let mut k = kernel();
+    let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
+    k.say("alice", &id, "next", IN).unwrap();
+    assert_eq!(Queue::load(&mut k.state, &id).inputs.len(), 2);
+    assert_eq!(k.drive_begin("bob", &id).unwrap_err().code(), "not-owner");
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(
+        (intent.turn, intent.backend, intent.input.as_str()),
+        (1, Backend::Claude, IN)
+    );
+    assert_eq!(k.drive_begin("alice", &id).unwrap_err().code(), "busy");
+}
+
+#[test]
+fn ac3_failed_drive_is_idle_and_next_input_can_run() {
+    let mut k = kernel();
+    let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    k.drive_end(
+        "alice",
+        &id,
+        intent.turn,
+        DriveOutcome::Failed("provider-ended".into()),
+    )
+    .unwrap();
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::Failed { .. },
+            ..
+        }
+    ));
+    assert!(Queue::load(&mut k.state, &id).is_empty());
+    k.say("alice", &id, "later", IN).unwrap();
+    assert_eq!(k.drive_begin("alice", &id).unwrap().turn, 2);
+}
+
+#[test]
+fn ac3_cancel_invalidates_drive_without_discarding_queued_input() {
+    let mut k = kernel();
+    let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.say("alice", &id, "queued", IN).unwrap();
+    k.cancel("alice", &id).unwrap();
+    assert!(!rec(&mut k, &id).drive_active);
+    assert_eq!(Queue::load(&mut k.state, &id).inputs.len(), 1);
+    assert_eq!(
+        k.drive_end("alice", &id, turn, DriveOutcome::Completed)
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
+}
+
+#[test]
+fn ac2_openai_drive_intent_has_responses_request() {
+    let mut k = kernel();
+    k.state
+        .put(
+            "profile/p",
+            br#"{"backend":"openai","model":"gpt-5"}"#.to_vec(),
+        )
+        .unwrap();
+    crate::fixture_access::put(&mut k.state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    let id = k.start("alice", "openai", "p", "{}", IN).unwrap().value;
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(intent.backend, Backend::Openai);
+    assert!(intent.launch.is_none());
+    let request: Value = serde_json::from_str(intent.request.as_deref().unwrap()).unwrap();
+    assert_eq!(request["account"], "openai");
+    assert_eq!(request["url"], "https://api.openai.com/v1/responses");
+    let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["model"], "gpt-5");
+    assert!(!body["input"].as_array().unwrap().is_empty());
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::HttpsStart { .. })));
+}
+
+#[test]
 fn ac1_start_makes_the_record_and_everything_it_names() {
     let mut k = kernel();
     let c = k.start("alice", "k1", "p", "{}", IN).unwrap();
@@ -125,14 +230,14 @@ fn ac1_start_makes_the_record_and_everything_it_names() {
         (r.owner.as_str(), r.profile.as_str(), r.backend.as_str()),
         ("alice", "p", "claude")
     );
-    assert_eq!(
+    assert!(matches!(
         r.turn,
-        Turn::Running {
-            since: 1000,
-            activity: None
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
         }
-    );
-    assert_eq!(r.active_page, Some(0));
+    ));
+    assert_eq!(r.active_page, None);
     let page: Vec<String> = serde_json::from_slice(&k.state.get("owner/alice/0").unwrap()).unwrap();
     assert_eq!(page, ["s1"]);
     let es = entries(&mut k, "alice", "s1");
@@ -144,23 +249,27 @@ fn ac1_start_makes_the_record_and_everything_it_names() {
         serde_json::from_str::<Value>(IN).unwrap()
     );
     assert_eq!(es[1]["kind"], "turn");
-    assert_eq!(es[1]["body"], json!({"state": "running", "since": 1000}));
-    // S35 AC2: the provider's `start` carries the input, so no turn request goes out.
+    assert_eq!(
+        es[1]["body"],
+        json!({"state": "idle", "stop": {"kind": "awaiting-drive"}})
+    );
     assert!(requests(&k).is_empty());
-    assert!(k.host.calls.iter().any(|c| matches!(
-        c,
-        HostCall::StartProvider { input, .. } if input == IN
-    )));
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::StartProvider { .. })));
     assert_eq!(
         c.pushes
             .iter()
             .map(|p| p.value.clone())
             .filter(|v| v["type"] != "entry")
             .collect::<Vec<_>>(),
-        [json!({"type": "turn", "state": {"state": "running", "since": 1000}})]
+        [json!({"type": "turn", "state": {"state": "idle", "stop": {"kind": "awaiting-drive"}}})]
     );
-    assert_eq!(active::read_page(&mut k.state, 0).len(), 1);
-    assert_eq!(Slots::load(&mut k.state).active, [1, 0, 0, 0]);
+    assert!(active::read_page(&mut k.state, 0).is_empty());
+    assert_eq!(Slots::load(&mut k.state).active, [0, 0, 0, 0]);
+    assert_eq!(Queue::load(&mut k.state, "s1").inputs[0].input, IN);
 }
 
 #[test]
