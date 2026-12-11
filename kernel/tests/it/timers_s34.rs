@@ -161,9 +161,20 @@ fn fix1_ac3_an_early_firing_keeps_the_restart_step_it_ran() {
     let (h0, s0) = (held(&k, false), held(&k, true));
     let from = k.host.calls.len();
     k.timer(&t);
-    assert_eq!(timer_calls(&k, from), vec![(t.clone(), DAY - 1000)]);
+    assert_eq!(
+        timer_calls(&k, from),
+        vec![],
+        "a restarted Claude drive has no live deadline to rearm"
+    );
     let r = Record::load(&mut k.state, &id).unwrap();
     assert_eq!(r.boot, 2);
+    assert!(!r.drive_active);
+    assert!(r.deadlines.is_empty());
+    assert_eq!(Slots::load(&mut k.state).timers, 0);
+    assert_eq!(
+        Usage::load(&mut k.state, &Usage::owner_key("alice")).timers,
+        0
+    );
     assert!(k.state.get(&live).is_none());
     assert!(k.state.get("stream/x1").is_none());
     // R4/S29: the stale keys were removed above, and both accounts take the
@@ -188,6 +199,10 @@ fn fix1_ac3_an_early_firing_keeps_the_restart_step_it_ran() {
     let before = snapshot(&k);
     let from = k.host.calls.len();
     k.timer(&t);
-    assert_eq!(timer_calls(&k, from), vec![(t, DAY - 1000)]);
+    assert_eq!(
+        timer_calls(&k, from),
+        vec![],
+        "a second early firing cannot revive the lost drive"
+    );
     assert_eq!(before, snapshot(&k));
 }
