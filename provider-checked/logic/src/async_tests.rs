@@ -162,6 +162,45 @@ pub(super) fn ac1_only_exact_kernel_identity_passes() {
     assert!(!is_kernel(&format!("{KERNEL}x")));
     assert!(!is_kernel(""));
 }
+
+#[test]
+pub(super) fn f1_1_cancelled_start_drops_an_unresolved_host_session() {
+    use std::cell::Cell;
+    struct PendingSession(Rc<Cell<bool>>);
+    impl Future for PendingSession {
+        type Output = Result<u32, StartError>;
+        fn poll(self: Pin<&mut Self>, _: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+            Poll::Pending
+        }
+    }
+    impl Drop for PendingSession {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let dropped = Rc::new(Cell::new(false));
+    let result = test_block_on(await_started(PendingSession(dropped.clone()), async {}));
+    assert!(matches!(result, Ok(StartWait::Cancelled)));
+    assert!(
+        dropped.get(),
+        "cancel drops the host future so rc.5 stops its pending launch"
+    );
+}
+
+#[test]
+pub(super) fn f1_1_cancel_wins_a_simultaneously_ready_host_session() {
+    let result = test_block_on(await_started(async { Ok::<u32, StartError>(7) }, async {}));
+    assert!(matches!(result, Ok(StartWait::Cancelled)));
+}
+
+#[test]
+pub(super) fn f1_1_live_start_can_receive_its_host_session() {
+    let result = test_block_on(await_started(
+        async { Ok::<u32, StartError>(7) },
+        std::future::pending::<()>(),
+    ));
+    assert!(matches!(result, Ok(StartWait::Ready(7))));
+}
 #[test]
 pub(super) fn ac2_safe_launch_input_is_judged_before_say() {
     let fake = Fake::with_answers(&[&body(0.1, 0.2)]);
