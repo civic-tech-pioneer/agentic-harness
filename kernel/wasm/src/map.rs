@@ -186,6 +186,22 @@ pub fn error(e: KernelError) -> wit::Error {
     }
 }
 
+/// Stable caller-facing cause for a driven failure, including access revoked mid-turn.
+pub fn drive_error_cause(error: &wit::Error) -> String {
+    match error {
+        wit::Error::Refused(refusals) => format!(
+            "access-refused: {}",
+            refusals
+                .iter()
+                .map(|r| format!("{}: {}", r.field, r.reason))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        wit::Error::Backend(cause) => cause.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
 /// A direct attach stream's first item when the snapshot is refused (2.3, 9.4).
 /// Behind carries the replay high-water mark so the client can page before retrying.
 pub fn attach_error(error: KernelError) -> Value {

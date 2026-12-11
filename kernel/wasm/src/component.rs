@@ -1262,25 +1262,10 @@ async fn drive_intent(
             owner,
             session,
             intent.turn,
-            DriveOutcome::Failed(drive_error_cause(error)),
+            DriveOutcome::Failed(map::drive_error_cause(error)),
         );
     }
     result
-}
-
-fn drive_error_cause(error: &sessions::Error) -> String {
-    match error {
-        sessions::Error::Refused(refusals) => format!(
-            "access-refused: {}",
-            refusals
-                .iter()
-                .map(|r| format!("{}: {}", r.field, r.reason))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ),
-        sessions::Error::Backend(cause) => cause.clone(),
-        other => format!("{other:?}"),
-    }
 }
 
 fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
@@ -1299,9 +1284,9 @@ fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
             agent_kernel::RoleFailure::Unavailable(cause)
         }
         sessions::Error::Backend(cause) => agent_kernel::RoleFailure::Failed(cause),
-        sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(drive_error_cause(
-            &sessions::Error::Refused(refusals),
-        )),
+        sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(
+            map::drive_error_cause(&sessions::Error::Refused(refusals)),
+        ),
         other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
     }
 }
@@ -1335,7 +1320,7 @@ impl sessions::Guest for Export {
         text: String,
     ) -> Result<sessions::RoleAnswer, sessions::RoleError> {
         let owner = me();
-        let begin = run_client(|k| Ok(k.role_turn_begin(&owner, &key, &profile, &text)))
+        let begin = run_client(|k| k.role_turn_begin_step(&owner, &key, &profile, &text))
             .map_err(|e| sessions::RoleError::Failed(e.to_string()))?
             .map_err(map::role_failure)?;
         match begin {
@@ -1371,7 +1356,7 @@ impl sessions::Guest for Export {
                             Err(error) => Err(role_drive_error(error)),
                         };
                         let finished = run_client(|k| {
-                            Ok(k.role_turn_finish(&owner, &key, &session, turn, result))
+                            k.role_turn_finish_step(&owner, &key, &session, turn, result)
                         });
                         if finished.is_ok() {
                             role_live_finish(&session);
@@ -1385,12 +1370,11 @@ impl sessions::Guest for Export {
                         // Another invocation owns the pending key's drive. Wait for its
                         // same-step terminal result without claiming another provider call.
                         loop {
-                            let replay =
-                                run_client(
-                                    |k| Ok(k.role_turn_begin(&owner, &key, &profile, &text)),
-                                )
-                                .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
-                                .map_err(map::role_failure)?;
+                            let replay = run_client(|k| {
+                                k.role_turn_begin_step(&owner, &key, &profile, &text)
+                            })
+                            .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
+                            .map_err(map::role_failure)?;
                             if let agent_kernel::RoleBegin::Replay(result) = replay {
                                 return result.map(map::role_answer).map_err(map::role_failure);
                             }
@@ -1409,7 +1393,7 @@ impl sessions::Guest for Export {
                     }
                     Err(error) => Err(role_drive_error(map::error(error))),
                 };
-                run_client(|k| Ok(k.role_turn_finish(&owner, &key, &session, turn, result)))
+                run_client(|k| k.role_turn_finish_step(&owner, &key, &session, turn, result))
                     .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
                     .map(map::role_answer)
                     .map_err(map::role_failure)
