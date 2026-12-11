@@ -186,6 +186,24 @@ pub fn error(e: KernelError) -> wit::Error {
     }
 }
 
+/// A direct attach stream's first item when the snapshot is refused (2.3, 9.4).
+/// Behind carries the replay high-water mark so the client can page before retrying.
+pub fn attach_error(error: KernelError) -> Value {
+    match error {
+        KernelError::Behind(through) => serde_json::json!({
+            "type": "error",
+            "code": "behind",
+            "message": "Read pages before attaching",
+            "through": through,
+        }),
+        other => serde_json::json!({
+            "type": "error",
+            "code": other.code(),
+            "message": other.to_string(),
+        }),
+    }
+}
+
 /// The host's `stream-error` to the crate's.
 pub fn stream_error(e: streams::StreamError) -> StreamError {
     match e {
