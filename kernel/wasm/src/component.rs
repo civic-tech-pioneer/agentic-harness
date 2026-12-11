@@ -434,9 +434,10 @@ fn run<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
     let (result, _, host) = call::run(WitState::default(), WitHost::default(), f);
-    match host.effect_error {
-        Some(cause) => Err(KernelError::Backend(cause)),
-        None => result,
+    match (result, host.effect_error) {
+        (Err(error @ KernelError::State(_)), _) => Err(error),
+        (_, Some(cause)) => Err(KernelError::Backend(cause)),
+        (result, None) => result,
     }
 }
 
@@ -683,128 +684,167 @@ async fn drive_claude(
             return Err(sessions::Error::Backend(cause));
         }
     };
-    if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
-        return match stop {
-            Stop::Completed => Ok(()),
-            other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
-        };
-    }
-    let mut events = await_step(
-        provider::events(provider_session.clone()),
-        owner,
-        session,
-        turn,
-    )
-    .await?;
-    let mut adapter = if direct {
-        agent_kernel::adapters::claude::ClaudeAdapter::new()
-    } else {
-        agent_kernel::adapters::claude::ClaudeAdapter::checked()
-    };
-    let mut delivered = HashSet::new();
-    let mut saw_event = false;
-    loop {
+    let result: Result<(), sessions::Error> = async {
         if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
             return match stop {
                 Stop::Completed => Ok(()),
                 other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
             };
         }
-        let next = events.next();
-        let wake = async {
-            let cancelled = caller::on_cancel();
-            let tick = monotonic_clock::wait_for(50_000_000);
-            pin_mut!(cancelled, tick);
-            matches!(select(cancelled, tick).await, Either::Left(_))
+        let mut events = await_step(
+            provider::events(provider_session.clone()),
+            owner,
+            session,
+            turn,
+        )
+        .await?;
+        let mut adapter = if direct {
+            agent_kernel::adapters::claude::ClaudeAdapter::new()
+        } else {
+            agent_kernel::adapters::claude::ClaudeAdapter::checked()
         };
-        pin_mut!(next, wake);
-        let bytes = match select(next, wake).await {
-            Either::Left((bytes, _)) => bytes,
-            Either::Right((false, _)) => {
-                role_live_beat(session)?;
+        let mut delivered = HashSet::new();
+        let mut saw_event = false;
+        loop {
+            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                return match stop {
+                    Stop::Completed => Ok(()),
+                    other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                };
+            }
+            let next = events.next();
+            let wake = async {
+                let cancelled = caller::on_cancel();
+                let tick = monotonic_clock::wait_for(50_000_000);
+                pin_mut!(cancelled, tick);
+                matches!(select(cancelled, tick).await, Either::Left(_))
+            };
+            pin_mut!(next, wake);
+            let bytes = match select(next, wake).await {
+                Either::Left((bytes, _)) => bytes,
+                Either::Right((false, _)) => {
+                    role_live_beat(session)?;
+                    deliver_claude_answers(
+                        owner,
+                        session,
+                        turn,
+                        &provider_session,
+                        vec![],
+                        &mut delivered,
+                    )
+                    .await?;
+                    continue;
+                }
+                Either::Right((true, _)) => {
+                    finish_drive(owner, session, turn, DriveOutcome::Interrupted);
+                    return Err(sessions::Error::Backend(
+                        "cancelled: caller dropped drive".into(),
+                    ));
+                }
+            };
+            let Some(bytes) = bytes else { break };
+            saw_event = true;
+            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                return match stop {
+                    Stop::Completed => Ok(()),
+                    other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                };
+            }
+            if let Ok(item) = serde_json::from_slice::<Value>(&bytes) {
+                let kind = item.get("type").and_then(Value::as_str);
+                if matches!(kind, Some("provider-ended" | "error")) {
+                    let cause = item
+                        .get(if kind == Some("error") {
+                            "code"
+                        } else {
+                            "cause"
+                        })
+                        .and_then(Value::as_str)
+                        .unwrap_or("unreadable")
+                        .to_owned();
+                    finish_drive(
+                        owner,
+                        session,
+                        turn,
+                        DriveOutcome::ProviderEnded {
+                            cause: Some(cause.clone()),
+                        },
+                    );
+                    return Err(sessions::Error::Backend(cause));
+                }
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let facts = facts(&bytes);
+            let events: Vec<ProviderEvent> = if facts.is_empty() {
+                unread_init(&bytes)
+                    .then_some(ProviderEvent::Folder(None))
+                    .into_iter()
+                    .chain(
+                        adapter
+                            .line(&bytes, now)
+                            .into_iter()
+                            .map(ProviderEvent::Out),
+                    )
+                    .collect()
+            } else {
+                facts
+                    .into_iter()
+                    .map(|fact| match fact {
+                        Fact::Workspace(workspace) => ProviderEvent::Workspace(workspace),
+                        Fact::ConsentPending(what) => ProviderEvent::Consent(Some(what)),
+                        Fact::Session(uuid) => ProviderEvent::ClaudeSession(uuid),
+                        Fact::Folder(folder) => ProviderEvent::Folder(folder),
+                    })
+                    .collect()
+            };
+            for event in events {
+                let called = run_client(|k| {
+                    k.drive_claude_event_with_owner(owner, session, turn, event, false)
+                })
+                .map_err(map::error)?;
                 deliver_claude_answers(
                     owner,
                     session,
                     turn,
                     &provider_session,
-                    vec![],
+                    called.value,
                     &mut delivered,
                 )
                 .await?;
-                continue;
             }
-            Either::Right((true, _)) => {
-                let _ = provider::interrupt(provider_session.clone()).await;
-                finish_drive(owner, session, turn, DriveOutcome::Interrupted);
-                return Err(sessions::Error::Backend(
-                    "cancelled: caller dropped drive".into(),
-                ));
+            role_live_beat(session)?;
+            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                return match stop {
+                    Stop::Completed => Ok(()),
+                    other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                };
             }
-        };
-        let Some(bytes) = bytes else { break };
-        saw_event = true;
-        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
-            return match stop {
-                Stop::Completed => Ok(()),
-                other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
-            };
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let facts = facts(&bytes);
-        let events: Vec<ProviderEvent> = if facts.is_empty() {
-            unread_init(&bytes)
-                .then_some(ProviderEvent::Folder(None))
-                .into_iter()
-                .chain(
-                    adapter
-                        .line(&bytes, now)
-                        .into_iter()
-                        .map(ProviderEvent::Out),
-                )
-                .collect()
+        let cause = if saw_event {
+            "provider-ended"
         } else {
-            facts
-                .into_iter()
-                .map(|fact| match fact {
-                    Fact::Workspace(workspace) => ProviderEvent::Workspace(workspace),
-                    Fact::ConsentPending(what) => ProviderEvent::Consent(Some(what)),
-                    Fact::Session(uuid) => ProviderEvent::ClaudeSession(uuid),
-                    Fact::Folder(folder) => ProviderEvent::Folder(folder),
-                })
-                .collect()
+            "provider-unavailable"
         };
-        for event in events {
-            let called =
-                run_client(|k| k.drive_claude_event_with_owner(owner, session, turn, event, false))
-                    .map_err(map::error)?;
-            deliver_claude_answers(
-                owner,
-                session,
-                turn,
-                &provider_session,
-                called.value,
-                &mut delivered,
-            )
-            .await?;
-        }
-        role_live_beat(session)?;
-        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
-            return match stop {
-                Stop::Completed => Ok(()),
-                other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
-            };
-        }
+        finish_drive(
+            owner,
+            session,
+            turn,
+            DriveOutcome::ProviderEnded {
+                cause: Some(cause.into()),
+            },
+        );
+        Err(sessions::Error::Backend(cause.into()))
     }
-    let cause = if saw_event {
-        "provider-ended"
-    } else {
-        "provider-unavailable"
-    };
-    finish_drive(owner, session, turn, DriveOutcome::Failed(cause.into()));
-    Err(sessions::Error::Backend(cause.into()))
+    .await;
+    // Every non-completed exit after start owns an opaque provider session,
+    // including failed event setup, stopped checkpoints, and answer errors.
+    if result.is_err() {
+        let _ = provider::interrupt(provider_session).await;
+    }
+    result
 }
 
 fn http_request(intent: &str) -> Result<(String, HttpRequest), sessions::Error> {
@@ -1222,10 +1262,25 @@ async fn drive_intent(
             owner,
             session,
             intent.turn,
-            DriveOutcome::Failed(format!("{error:?}")),
+            DriveOutcome::Failed(drive_error_cause(error)),
         );
     }
     result
+}
+
+fn drive_error_cause(error: &sessions::Error) -> String {
+    match error {
+        sessions::Error::Refused(refusals) => format!(
+            "access-refused: {}",
+            refusals
+                .iter()
+                .map(|r| format!("{}: {}", r.field, r.reason))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        sessions::Error::Backend(cause) => cause.clone(),
+        other => format!("{other:?}"),
+    }
 }
 
 fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
@@ -1244,6 +1299,9 @@ fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
             agent_kernel::RoleFailure::Unavailable(cause)
         }
         sessions::Error::Backend(cause) => agent_kernel::RoleFailure::Failed(cause),
+        sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(drive_error_cause(
+            &sessions::Error::Refused(refusals),
+        )),
         other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
     }
 }
@@ -1409,9 +1467,9 @@ impl sessions::Guest for Export {
                     }
                     items
                 }
-                Err(error) => vec![
-                    serde_json::json!({"_meta":{"watane":{"type":"error","code":error.code(),"cause":error.to_string()}}}),
-                ],
+                Err(error) => {
+                    vec![serde_json::json!({"_meta":{"watane":map::attach_error(error)}})]
+                }
             };
             for item in items {
                 let Ok(bytes) = serde_json::to_vec(&item) else {
@@ -1432,7 +1490,8 @@ impl sessions::Guest for Export {
                 let snapshot = match run_client(|k| k.attach_snapshot(&owner, &session, cursor)) {
                     Ok(snapshot) => snapshot,
                     Err(error) => {
-                        let value = serde_json::json!({"_meta":{"watane":{"type":"error","code":error.code(),"cause":error.to_string()}}});
+                        let value =
+                            serde_json::json!({"_meta":{"watane":map::attach_error(error)}});
                         if let Ok(bytes) = serde_json::to_vec(&value) {
                             let _ = writer.write_one(bytes).await;
                         }
