@@ -596,6 +596,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         {
             return Err(KernelError::Busy("no OpenAI request slot is free".into()));
         }
+        if !ls.held.is_empty() {
+            let held = std::mem::take(&mut ls.held);
+            ls.wire
+                .append(&mut self.state, session, ls.wire.steps, None, held)?;
+            self.loop_save(session, &ls)?;
+        }
         let request = self.openai_drive_request(&rec, None)?;
         let before = rec.deadlines.clone();
         if let Some(deadline) = deadline {
@@ -731,13 +737,13 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         let mut ls = self.loop_for(rec);
         ls.reset_turn();
-        ls.wire.append(
-            &mut self.state,
-            &rec.id,
-            0,
-            None,
-            vec![user_message(&input_text(input))],
-        )?;
+        let input = user_message(&input_text(input));
+        if ls.calls.iter().any(|c| c.st == CallState::Reissue) {
+            ls.held.push(input);
+        } else {
+            ls.wire
+                .append(&mut self.state, &rec.id, 0, None, vec![input])?;
+        }
         ls.phase = Phase::Driving { turn, attempt: 0 };
         ls.drive_status = None;
         ls.drive_sse = false;

@@ -1606,8 +1606,7 @@ fn ac6_the_kernel_s_sixteen_job_slots_hold_for_a_third_owner() {
 #[test]
 fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
     let mut k = kernel();
-    // notes_a is idempotent, notes_b is not.
-    let id = session_with_calls(
+    let (id, claim) = session_with_driven_calls(
         &mut k,
         "alice",
         "k",
@@ -1616,7 +1615,10 @@ fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
             call_of("c2", "notes_b", "{}"),
         ],
     );
-    assert_eq!(calls_of(&k).len(), 2);
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+        2
+    );
     k.host.generation = 2;
     let from = k.host.calls.len();
     k.read("alice", &id, 0, None, 10).unwrap();
@@ -1626,7 +1628,7 @@ fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
         "the step makes no toolset call"
     );
     assert_eq!(slots(&mut k).job, 0);
-    assert_eq!(starts(&k).len(), 1, "no request follows");
+    assert!(starts(&k).is_empty(), "no request follows");
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     assert_eq!(lp(&mut k, &id)["state"], "idle");
     let kept = lp(&mut k, &id)["calls"].clone();
@@ -1635,26 +1637,42 @@ fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
     assert_eq!(kept[0]["item"]["call_id"], "c1");
     k.say("alice", &id, "s1", r#"[{"type":"text","text":"go on"}]"#)
         .unwrap();
+    let next = k.drive_begin("alice", &id).unwrap();
+    assert!(next.request.is_none(), "owed output precedes model request");
     assert_eq!(
-        tools_effects_from(&k, from)
-            .into_iter()
-            .filter(|c| matches!(c, HostCall::ToolsOpen { .. }))
-            .count(),
-        1,
-        "the say reopens the toolset"
+        k.toolset_begin("alice", &id, next.turn).unwrap(),
+        Some(vec!["notes".into()])
     );
-    let calls = calls_of(&k);
-    assert_eq!(calls.len(), 3, "c1 runs again");
-    assert_eq!(calls[2].0, "h2", "on the new handle");
-    assert_eq!(calls[2].1, format!("{id}/c1"), "under its original key");
-    assert_eq!(starts(&k).len(), 1, "no request before the job ends");
+    let described = k
+        .toolset_described(
+            "alice",
+            &id,
+            next.turn,
+            vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+        )
+        .unwrap();
+    assert_eq!(
+        described.value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    );
+    let reissued = k.tool_calls_ready("alice", &id, next.turn).unwrap();
+    assert_eq!(reissued.value.len(), 1, "c1 runs again");
+    assert_eq!(
+        reissued.value[0].key,
+        format!("{id}/c1"),
+        "under its original key"
+    );
+    assert!(starts(&k).is_empty(), "no request before the job ends");
     assert_eq!(lp(&mut k, &id)["state"], "tools");
     assert!(matches!(turn(&mut k, &id), Turn::Running { .. }));
-    let (_, job) = jobs(&mut k, &id).pop().unwrap();
-    finish(&mut k, &job, json!("again"));
-    let reqs = starts(&k);
-    assert_eq!(reqs.len(), 2);
-    let mut outs = outputs(&reqs[1]);
+    let continued = k
+        .tool_call_end("alice", &id, next.turn, "c1", Ok(r#""again""#.into()))
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = continued.value else {
+        panic!("expected continuation")
+    };
+    let request: Value = serde_json::from_str(&request).unwrap();
+    let mut outs = outputs(&request);
     outs.sort();
     assert_eq!(
         outs,
@@ -1663,7 +1681,7 @@ fn ac7_a_restart_reissues_the_idempotent_job_and_aborts_the_other() {
             ("c2".to_string(), "aborted".to_string()),
         ]
     );
-    let input = body_of(&reqs[1])["input"].as_array().unwrap().clone();
+    let input = body_of(&request)["input"].as_array().unwrap().clone();
     assert!(
         input.last().unwrap().to_string().contains("go on"),
         "her input follows the outputs: {input:?}"
@@ -1865,27 +1883,52 @@ fn ac7_pending_idempotent_calls_are_reissued_in_order() {
     let calls: Vec<Value> = (1..=10)
         .map(|n| call_of(&format!("c{n}"), "notes_a", "{}"))
         .collect();
-    let id = session_with_calls(&mut k, "alice", "k", &calls);
-    assert_eq!(calls_of(&k).len(), 8);
+    let (id, claim) = session_with_driven_calls(&mut k, "alice", "k", &calls);
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+        8
+    );
     k.host.generation = 2;
     k.read("alice", &id, 0, None, 10).unwrap();
     assert_eq!(lp(&mut k, &id)["calls"].as_array().unwrap().len(), 10);
     k.say("alice", &id, "s1", IN).unwrap();
-    let again: Vec<String> = calls_of(&k)[8..].iter().map(|c| c.1.clone()).collect();
+    let next = k.drive_begin("alice", &id).unwrap();
+    let described = k
+        .toolset_described(
+            "alice",
+            &id,
+            next.turn,
+            vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+        )
+        .unwrap();
+    assert_eq!(
+        described.value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    );
+    let first = k.tool_calls_ready("alice", &id, next.turn).unwrap().value;
+    let again: Vec<String> = first.iter().map(|c| c.key.clone()).collect();
     let want: Vec<String> = (1..=8).map(|n| format!("{id}/c{n}")).collect();
     assert_eq!(again, want, "the session's eight job slots, in call order");
-    for (_, j) in jobs(&mut k, &id) {
-        finish(&mut k, &j, json!(1));
+    for call in first {
+        k.tool_call_end("alice", &id, next.turn, &call.call_id, Ok("1".into()))
+            .unwrap();
     }
-    let tail: Vec<String> = calls_of(&k)[16..].iter().map(|c| c.1.clone()).collect();
+    let last = k.tool_calls_ready("alice", &id, next.turn).unwrap().value;
+    let tail: Vec<String> = last.iter().map(|c| c.key.clone()).collect();
     assert_eq!(tail, [format!("{id}/c9"), format!("{id}/c10")]);
-    for (_, j) in jobs(&mut k, &id) {
-        finish(&mut k, &j, json!(1));
+    let mut request = None;
+    for call in last {
+        request = k
+            .tool_call_end("alice", &id, next.turn, &call.call_id, Ok("1".into()))
+            .unwrap()
+            .value;
     }
-    let reqs = starts(&k);
-    assert_eq!(reqs.len(), 2);
-    assert_eq!(outputs(&reqs[1]).len(), 10);
-    assert!(outputs(&reqs[1]).iter().all(|(_, o)| o == "1"));
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = request else {
+        panic!("expected model request")
+    };
+    let request: Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(outputs(&request).len(), 10);
+    assert!(outputs(&request).iter().all(|(_, o)| o == "1"));
 }
 
 /// S180-1 AC5: `interrupt`, `cancel` and `delete` of a session that owes calls abort them like
@@ -1894,21 +1937,32 @@ fn ac7_pending_idempotent_calls_are_reissued_in_order() {
 fn ac7_owed_calls_end_with_interrupt_cancel_and_delete() {
     for how in ["interrupt", "cancel", "delete"] {
         let mut k = kernel();
-        let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+        let (id, claim) =
+            session_with_driven_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+        assert_eq!(
+            k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+            1
+        );
         k.host.generation = 2;
         k.read("alice", &id, 0, None, 10).unwrap();
-        k.host.tools_describe_error = Some("unknown-handle".into());
         k.say("alice", &id, "s1", IN).unwrap();
-        k.host.tools_describe_error = None;
+        let next = k.drive_begin("alice", &id).unwrap();
+        assert_eq!(
+            k.toolset_described("alice", &id, next.turn, vec![tool("notes_a", true, true)])
+                .unwrap()
+                .value,
+            Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+        );
         match how {
             "interrupt" => k.interrupt("alice", &id, None).map(|_| ()).unwrap(),
             "cancel" => k.cancel("alice", &id).map(|_| ()).unwrap(),
             _ => k.delete("alice", &id).map(|_| ()).unwrap(),
         }
-        k.host.now += 10_000;
-        k.host.firing_origin = Some("alice".into());
-        k.timer(&format!("s/{id}"));
-        assert_eq!(calls_of(&k).len(), 1, "{how}: nothing runs again");
+        assert!(calls_of(&k).is_empty(), "{how}: nothing runs again");
+        assert!(
+            k.tool_calls_ready("alice", &id, next.turn).is_err(),
+            "{how}: stopped drive cannot reissue"
+        );
         if how != "delete" {
             assert!(
                 lp(&mut k, &id)["calls"]
@@ -1950,14 +2004,29 @@ fn ac7_a_restart_aborts_the_pending_calls_too() {
     let calls: Vec<Value> = (1..=10)
         .map(|n| call_of(&format!("c{n}"), "notes_b", "{}"))
         .collect();
-    let id = session_with_calls(&mut k, "alice", "k", &calls);
-    assert_eq!(calls_of(&k).len(), 8);
+    let (id, claim) = session_with_driven_calls(&mut k, "alice", "k", &calls);
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+        8
+    );
     k.host.generation = 2;
     k.read("alice", &id, 0, None, 10).unwrap();
-    assert_eq!(calls_of(&k).len(), 8, "the two pending calls do not start");
-    assert_eq!(starts(&k).len(), 1);
+    assert!(calls_of(&k).is_empty(), "the pending calls do not start");
+    assert!(starts(&k).is_empty());
     k.say("alice", &id, "s1", IN).unwrap();
-    let outs = outputs(&starts(&k)[1]);
+    let next = k.drive_begin("alice", &id).unwrap();
+    let described = k
+        .toolset_described(
+            "alice",
+            &id,
+            next.turn,
+            vec![tool("notes_a", true, true), tool("notes_b", true, false)],
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = described.value else {
+        panic!("expected model request")
+    };
+    let outs = outputs(&serde_json::from_str::<Value>(&request).unwrap());
     assert_eq!(outs.len(), 10);
     assert!(outs.iter().all(|o| o.1 == "aborted"));
 }
@@ -1965,10 +2034,15 @@ fn ac7_a_restart_aborts_the_pending_calls_too() {
 #[test]
 fn ac7_a_restart_with_every_job_aborted_is_unknown_and_sends_nothing() {
     let mut k = kernel();
-    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_b", "{}")]);
+    let (id, claim) =
+        session_with_driven_calls(&mut k, "alice", "k", &[call_of("c1", "notes_b", "{}")]);
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, claim).unwrap().value.len(),
+        1
+    );
     k.host.generation = 2;
     k.read("alice", &id, 0, None, 10).unwrap();
-    assert_eq!(starts(&k).len(), 1, "no request follows");
+    assert!(starts(&k).is_empty(), "no request follows");
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     assert_eq!(lp(&mut k, &id)["state"], "idle");
     assert_eq!(slots(&mut k).job, 0);
