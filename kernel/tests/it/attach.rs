@@ -409,31 +409,27 @@ fn ac3_every_push_of_a_call_goes_to_the_live_stream_in_order() {
 fn ac4_a_delta_reads_the_two_keys_and_writes_nothing() {
     let mut k = kernel();
     let id = started(&mut k);
-    let o = attach(&mut k, &id, 0);
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     let before = dump(&k);
     k.state.reset_counts();
     let c = k
-        .provider_item("t1", ProviderEvent::Out(delta("a")))
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(delta("a")))
         .unwrap();
-    assert_eq!(c.value, SinkOutcome::Taken);
-    assert_eq!(k.state.get_keys(), ["stream/t1", &format!("live/{id}")]);
     let n = k.state.counts();
     assert_eq!((n.puts, n.deletes), (0, 0));
     assert_eq!(dump(&k), before);
-    let v = pushed(&k, &o).pop().unwrap();
+    let v = &c.pushes.last().unwrap().value;
     assert_eq!(v["content"]["text"], "a");
-    // no live stream: still the same reads, nothing pushed
-    k.stream_ended(&o);
-    let sent = k.host.calls.len();
+    assert_eq!(v["_meta"]["watane"]["i"], Value::Null);
+    // The next delta has the same no-write property and is published in call order.
     k.state.reset_counts();
-    k.provider_item("t1", ProviderEvent::Out(delta("b")))
+    let c = k
+        .drive_claude_event("alice", &id, turn, ProviderEvent::Out(delta("b")))
         .unwrap();
-    assert_eq!(k.state.get_keys(), ["stream/t1", &format!("live/{id}")]);
-    assert_eq!(
-        k.host.calls.len(),
-        sent,
-        "nothing pushed to a closed stream"
-    );
+    assert_eq!(c.pushes.last().unwrap().value["content"]["text"], "b");
+    let n = k.state.counts();
+    assert_eq!((n.puts, n.deletes), (0, 0));
+    assert_eq!(dump(&k), before);
 }
 
 #[test]
@@ -514,6 +510,31 @@ fn ac5_a_deferred_ask_opens_nothing_and_asks_nothing_of_the_host() {
     k.provider_item("t1", ProviderEvent::Out(ask("a1")))
         .unwrap();
     assert_eq!(rec(&mut k, &id).open.len(), 1);
+}
+
+#[test]
+fn s424_7_owner_presence_controls_driven_ask_without_durable_watcher() {
+    for (attached, open) in [(true, true), (false, false)] {
+        let mut k = kernel();
+        let id = started(&mut k);
+        let turn = k.drive_begin("alice", &id).unwrap().turn;
+        let calls = k.host.calls.len();
+        k.drive_claude_event_with_owner(
+            "alice",
+            &id,
+            turn,
+            ProviderEvent::Out(ask("a1")),
+            attached,
+        )
+        .unwrap();
+        assert_eq!(!rec(&mut k, &id).open.is_empty(), open);
+        assert_eq!(k.host.calls.len(), calls, "no host answer or stream effect");
+        assert!(live(&mut k, &id).is_none(), "watcher presence is volatile");
+        if !attached {
+            let pending = k.pending_answer_intents("alice", &id, turn).unwrap();
+            assert_eq!(pending[0].decision, AnswerDecision::Deny("no-owner".into()));
+        }
+    }
 }
 
 #[test]
@@ -719,10 +740,12 @@ fn ac1_attach_charges_both_keys_and_writes_past_the_quota() {
 fn ac3_owner_stream_id_is_not_a_provider_item() {
     let mut k = kernel();
     let s = started(&mut k);
-    let o = attach(&mut k, &s, 0);
+    k.attach_snapshot("alice", &s, 0).unwrap();
+    // The direct reader's ID belongs only to the wrapper, never to native provider ingress.
+    let o = "attachment-only";
     let slots = Slots::load(&mut k.state).provider;
     let owner = Usage::load(&mut k.state, &Usage::owner_key("alice")).provider_at(1);
-    assert_eq!((slots, owner), (1, 1));
+    assert_eq!((slots, owner), (0, 0));
     let before = dump(&k);
     let calls = k.host.calls.len();
     let a = k.provider_item(&o, ProviderEvent::Ended).unwrap();

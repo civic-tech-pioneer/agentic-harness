@@ -3751,7 +3751,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         let rec = Record::load(&mut self.state, &key.session)
             .ok_or_else(|| KernelError::UnknownSession(key.session.clone()))?;
-        let work = self.provider_work(rec, Some(stream), ProviderEvent::Ended, cause)?;
+        let work = self.provider_work(rec, Some(stream), ProviderEvent::Ended, cause, None)?;
         let live = work.live.clone();
         Ok(Called {
             value: (),
@@ -4055,7 +4055,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             _ => {
                 let rec = Record::load(&mut self.state, session)
                     .ok_or_else(|| KernelError::UnknownSession(session.to_string()))?;
-                let work = self.provider_work(rec, Some(stream), event, None)?;
+                let work = self.provider_work(rec, Some(stream), event, None, None)?;
                 (work.pushes, work.requests, work.live)
             }
         };
@@ -4086,7 +4086,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         let rec = Record::load(&mut self.state, session)
             .ok_or_else(|| KernelError::UnknownSession(session.to_string()))?;
         let stream = self.live_provider(&rec);
-        let work = self.provider_work(rec, stream.as_deref(), event, None)?;
+        let work = self.provider_work(rec, stream.as_deref(), event, None, None)?;
         let live = work.live.clone();
         Ok(Called {
             value: (),
@@ -4103,6 +4103,22 @@ impl<S: State, H: Host> Kernel<S, H> {
         turn: u64,
         event: ProviderEvent,
     ) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
+        // Compatibility with old host-stream fixtures until the direct writer is installed.
+        let legacy_attached =
+            Record::load(&mut self.state, session).is_some_and(|rec| rec.live.is_some());
+        self.drive_claude_event_with_owner(caller, session, turn, event, legacy_attached)
+    }
+
+    /// Direct-drive ingestion with verified, volatile owner-watcher presence. A reader drop
+    /// clears this bit before the next event; no watcher handle enters the durable record.
+    pub fn drive_claude_event_with_owner(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        event: ProviderEvent,
+        owner_attached: bool,
+    ) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
         self.open_meter();
         let rec = self.load_owned(caller, session)?;
         if rec.backend != "claude" || !rec.drive_active || rec.drive_turn != turn {
@@ -4111,7 +4127,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             ));
         }
         let stream = self.live_provider(&rec);
-        let work = self.provider_work(rec, stream.as_deref(), event, None)?;
+        let work = self.provider_work(rec, stream.as_deref(), event, None, Some(owner_attached))?;
         let live = work.live.clone();
         let intents = work.answer_intents.clone();
         Ok(Called {
@@ -4360,6 +4376,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         stream: Option<&str>,
         event: ProviderEvent,
         cause: Option<String>,
+        owner_attached: Option<bool>,
     ) -> Result<Work, KernelError> {
         let mut acct = self.accounts(&rec.owner);
         let past = acct.past;
@@ -4438,7 +4455,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         judged = self.verdict_entry(&rec, &mut e.body);
                     }
                     let verdict = e.kind == Kind::Verdict;
-                    self.out_entry(&mut rec, past, e, now, &mut work)?;
+                    self.out_entry_with_owner(&mut rec, past, e, now, &mut work, owner_attached)?;
                     if let (Some(terminal), true) = (judged, rec.turn.is_active()) {
                         let failed = Turn::Idle {
                             stop: Stop::Failed {
@@ -4652,9 +4669,21 @@ impl<S: State, H: Host> Kernel<S, H> {
         &mut self,
         rec: &mut Record,
         past: Past,
+        e: adapters::Entry,
+        now: u64,
+        work: &mut Work,
+    ) -> Result<(), KernelError> {
+        self.out_entry_with_owner(rec, past, e, now, work, None)
+    }
+
+    fn out_entry_with_owner(
+        &mut self,
+        rec: &mut Record,
+        past: Past,
         mut e: adapters::Entry,
         now: u64,
         work: &mut Work,
+        owner_attached: Option<bool>,
     ) -> Result<(), KernelError> {
         let kind = e.kind;
         let is_ask = kind == Kind::Ask;
@@ -4730,7 +4759,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Ok(());
         }
         if kind == "ask" {
-            if let Some((pending, decision)) = self.kernel_answer(rec, &body) {
+            if let Some((pending, decision)) =
+                self.kernel_answer(rec, &body, owner_attached.unwrap_or(rec.live.is_some()))
+            {
                 rec.pending_answers.insert(
                     id.to_string(),
                     PendingAnswer {
@@ -4784,13 +4815,14 @@ impl<S: State, H: Host> Kernel<S, H> {
         &mut self,
         rec: &Record,
         body: &Value,
+        owner_attached: bool,
     ) -> Option<((&'static str, &'static str, Option<&'static str>), Value)> {
         let held = Self::ask_scope(rec, body)
             .is_some_and(|(t, k)| rec.allows.iter().any(|a| a.tool == t && a.key == k));
         if held && self.may_work(&rec.owner.clone(), rec) {
             return Some((("allow", "session-allow", None), json!({"allow": true})));
         }
-        if rec.owner.starts_with("agent:") || rec.live.is_none() {
+        if rec.owner.starts_with("agent:") || !owner_attached {
             return Some((
                 ("deny", "kernel", Some("no-owner")),
                 json!({"deny": true, "reason": "no-owner"}),
