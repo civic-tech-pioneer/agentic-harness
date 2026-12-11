@@ -335,6 +335,21 @@ fn review_f1_4_pending_claim_reconciles_after_restart_timer() {
 }
 
 #[test]
+fn review_f1_3_drive_capacity_differs_from_an_existing_claim() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.limits.provider = 0;
+    assert_eq!(k.drive_begin("alice", &session).unwrap_err().code(), "capacity");
+    k.limits.provider = 1;
+    k.drive_begin("alice", &session).unwrap();
+    assert_eq!(k.drive_begin("alice", &session).unwrap_err().code(), "busy");
+}
+
+#[test]
 fn review_f1_5_quota_refused_begin_commits_no_role_key_or_session() {
     let mut state = MemState::new();
     state
