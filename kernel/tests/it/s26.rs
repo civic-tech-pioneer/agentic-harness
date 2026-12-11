@@ -36,6 +36,7 @@ fn kernel() -> K {
 fn start(k: &mut K, owner: &str, key: &str) -> String {
     let id = k.start(owner, key, "p", "{}", IN).unwrap().value;
     k.attach(owner, &id, 0).unwrap();
+    k.drive_begin(owner, &id).unwrap();
     id
 }
 
@@ -142,7 +143,7 @@ fn ac2_delete_sends_one_cancel_and_a_failed_delete_none() {
     let id = start(&mut k, "alice", "k1");
     k.provider(&id, ask("a1")).unwrap();
     let n = requests(&k).len();
-    let t1 = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    let t1 = String::new(); // no host resource is opened by the native drive intent
     assert_eq!(k.delete("bob", &id).unwrap_err(), KernelError::NotOwner);
     k.delete("alice", "zz").unwrap_err();
     assert_eq!(requests(&k).len(), n);
@@ -159,7 +160,7 @@ fn ac2_delete_sends_one_cancel_and_a_failed_delete_none() {
     k.provider(&s2, ProviderEvent::Turn(idle(Stop::Completed)))
         .unwrap();
     let n = requests(&k).len();
-    let t2 = Record::load(&mut k.state, &s2).unwrap().streams[0].clone();
+    let t2 = String::new();
     k.delete("alice", &s2).unwrap();
     assert_eq!(
         requests(&k)[n..],
@@ -279,23 +280,23 @@ fn fix1_ac2_past_quota_closing_asks_move_the_turn_without_entries() {
     let mut k = kernel();
     let s = start(&mut k, "alice", "k1");
     for a in ["a1", "a2", "a3"] {
-        k.provider_item("t1", ask(a)).unwrap();
+        k.provider(&s, ask(a)).unwrap();
     }
     k.limits.owner_bytes = agent_kernel::Usage::load(&mut k.state, "quota/alice").bytes;
     let n = turn_entries(&mut k, &s);
     let turn = |k: &mut K| Record::load(&mut k.state, &s).unwrap().turn;
-    let c = k.provider_item("t1", resolved("a1")).unwrap();
+    let c = k.provider(&s, resolved("a1")).unwrap();
     let Turn::Waiting { asks, .. } = turn(&mut k) else {
         panic!("still waiting: {:?}", turn(&mut k))
     };
     assert_eq!(asks, vec!["a2".to_string(), "a3".to_string()]);
     assert_eq!(turn_pushes(&c), vec![turn(&mut k).to_json()]);
-    let c = k.provider_item("t1", resolved("a2")).unwrap();
+    let c = k.provider(&s, resolved("a2")).unwrap();
     assert!(matches!(turn(&mut k), Turn::Waiting { ref asks, .. } if asks == &["a3"]));
     assert_eq!(turn_pushes(&c), vec![turn(&mut k).to_json()]);
     // the provider stream ends: the last ask goes, the turn ends `failed {provider-ended}`, the
     // one `turn` entry past quota (it ends an active turn), pushed
-    let c = k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    let c = k.provider(&s, ProviderEvent::Ended).unwrap();
     assert_eq!(
         turn(&mut k),
         idle(Stop::Failed {
@@ -314,7 +315,7 @@ fn fix2_ac3_past_quota_owner_answer_adds_no_turn_entry() {
     let mut k = kernel();
     let s = start(&mut k, "alice", "k1");
     for a in ["a1", "a2"] {
-        k.provider_item("t1", ask(a)).unwrap();
+        k.provider(&s, ask(a)).unwrap();
     }
     k.limits.owner_bytes = agent_kernel::Usage::load(&mut k.state, "quota/alice").bytes;
     let n = turn_entries(&mut k, &s);
