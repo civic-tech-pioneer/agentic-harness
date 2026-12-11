@@ -190,6 +190,9 @@ fn ac1_cancel_at_the_ceiling_succeeds_and_frees() {
         .unwrap();
     let r = rec(&mut k, &id);
     assert!(matches!(r.turn, Turn::Waiting { .. }));
+    assert!(r.drive_active, "the waiting turn still owns its drive");
+    assert_eq!(r.backend, "claude");
+    assert_eq!(r.boot, Slots::load(&mut k.state).boot);
     assert_eq!((r.open.len(), r.pending_answers.len()), (1, 1));
     ceiling(&mut k);
     let b = before(&mut k, "alice", &id);
@@ -202,8 +205,12 @@ fn ac1_cancel_at_the_ceiling_succeeds_and_frees() {
         let s = Slots::load(&mut k.state);
         (s.provider, s.timers)
     };
-    assert_eq!((s_p0, s_t0), (0, 1), "the drive holds a turn deadline");
-    assert_eq!((p0, tm0), (0, 1));
+    assert_eq!(
+        (s_p0, s_t0),
+        (1, 1),
+        "the drive holds a provider slot and turn deadline"
+    );
+    assert_eq!((p0, tm0), (1, 1));
     assert!(active::read_page(&mut k.state, 0)
         .iter()
         .any(|e| e.id == id));
@@ -226,9 +233,13 @@ fn ac1_cancel_at_the_ceiling_succeeds_and_frees() {
     let s = Slots::load(&mut k.state);
     assert_eq!((s.provider, s.timers), (0, 0));
     let u = Usage::load(&mut k.state, "quota/alice");
-    assert_eq!((p0, u.provider), (0, 0));
+    assert_eq!((p0, u.provider), (1, 0));
     assert_eq!(u.timers, 0);
-    assert_eq!(requests(&k, |r| matches!(r, Request::Cancel { .. })), 1);
+    assert_eq!(requests(&k, |r| matches!(r, Request::Cancel { .. })), 0);
+    assert!(matches!(
+        k.drive_checkpoint("alice", &id, r.drive_turn).unwrap(),
+        DrivePermit::Stopped(Stop::Interrupted)
+    ));
     charged(&mut k, "alice", &id, &b);
 }
 
