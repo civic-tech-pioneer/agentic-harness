@@ -986,10 +986,10 @@ fn ac2_dont_ask_denies_what_no_rule_allows() {
 #[test]
 fn ac2_no_live_owner_stream_denies_at_once() {
     let mut k = kernel_with(&profile(""), vec![tool("notes_a", true, true)]);
-    let id = session_with_calls(&mut k, "alice", "k", &[call_of("c1", "notes_a", "{}")]);
+    let (id, response) = automatic_denial_response(&mut k, "alice", false);
     assert!(rec(&mut k, &id).open.is_empty());
     assert_eq!(
-        outputs(&starts(&k)[1]),
+        outputs(&response),
         [(
             "c1".to_string(),
             r#"{"error":"denied: no-owner"}"#.to_string()
@@ -1007,12 +1007,10 @@ fn ac2_no_live_owner_stream_denies_at_once() {
 fn ac2_an_agent_owner_is_denied_at_once() {
     let mut k = kernel_with(&profile(""), vec![tool("notes_a", true, true)]);
     crate::fixture_access::put(&mut k.state, "access/agent:h1", br#"["o"]"#.to_vec()).unwrap();
-    let id = session_with_calls(&mut k, "agent:h1", "k", &[call_of("c1", "notes_a", "{}")]);
+    let (id, response) = automatic_denial_response(&mut k, "agent:h1", false);
     assert!(rec(&mut k, &id).open.is_empty());
-    assert_eq!(
-        outputs(&starts(&k)[1])[0].1,
-        r#"{"error":"denied: no-owner"}"#
-    );
+    assert_eq!(outputs(&response)[0].1, r#"{"error":"denied: no-owner"}"#);
+    assert!(calls_of(&k).is_empty());
 }
 
 #[test]
@@ -1021,24 +1019,39 @@ fn ac2_an_ask_expiry_of_zero_denies_at_once_as_expired() {
         &profile(r#","ask-expiry":0"#),
         vec![tool("notes_a", true, true)],
     );
-    let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
-    attached(&mut k, "alice", &id);
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![sse_head(), completed(&[call_of("c1", "notes_a", "{}")])],
-    );
+    let (id, response) = automatic_denial_response(&mut k, "alice", true);
     let r = rec(&mut k, &id);
     assert!(r.open.is_empty());
     assert!(r.deadlines.is_empty());
-    assert_eq!(
-        outputs(&starts(&k)[1])[0].1,
-        r#"{"error":"denied: expired"}"#
-    );
+    assert_eq!(outputs(&response)[0].1, r#"{"error":"denied: expired"}"#);
     let asks = entries(&mut k, "alice", &id, "ask");
     assert_eq!(asks[1]["body"]["decision"]["reason"], "expired");
     assert_eq!(asks[1]["body"]["decision"]["by"], "kernel");
+}
+
+fn automatic_denial_response(k: &mut K, owner: &str, with_stream: bool) -> (String, Value) {
+    let id = k.start(owner, "k", "o", "{}", IN).unwrap().value;
+    if with_stream {
+        attached(k, owner, &id);
+    }
+    let turn = k.drive_begin(owner, &id).unwrap().turn;
+    k.toolset_described(owner, &id, turn, vec![tool("notes_a", true, true)])
+        .unwrap();
+    k.drive_openai_head(owner, &id, turn, 200, "text/event-stream")
+        .unwrap();
+    let next = k
+        .drive_openai_event(
+            owner,
+            &id,
+            turn,
+            &completed(&[call_of("c1", "notes_a", "{}")]),
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = next.value else {
+        panic!("expected model continuation")
+    };
+    assert!(calls_of(k).is_empty());
+    (id, serde_json::from_str(&request).unwrap())
 }
 
 // ---- AC3: answers and deadlines
