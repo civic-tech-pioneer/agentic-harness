@@ -3324,6 +3324,24 @@ impl<S: State, H: Host> Kernel<S, H> {
             now,
             &mut work,
         )?;
+        // A driven child can stop here before the ordinary OpenAI completion
+        // path runs (for example when its next request has no owner slot).
+        // Resolve its root's task call from the durable terminal turn.
+        if rec.task_call.is_some() {
+            let past = acct.past;
+            let mut cx = Cx {
+                slots: &mut slots,
+                a: &mut acct,
+                work: &mut work,
+                past,
+                now,
+                dirty: false,
+            };
+            self.end_task(&mut rec, &mut cx, None)?;
+            if cx.dirty {
+                slots.save(&mut self.state)?;
+            }
+        }
         rec.drive_active = false;
         if rec.backend == "claude" && rec.boot == slots.boot {
             slots.provider = slots.provider.saturating_sub(1);

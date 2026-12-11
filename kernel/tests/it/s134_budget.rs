@@ -82,20 +82,6 @@ fn kernel(with_skills: bool) -> K {
     Kernel::new(st, host)
 }
 
-fn lp(k: &mut K, id: &str) -> Value {
-    serde_json::from_slice(&k.state.get(&format!("loop/{id}")).unwrap()).unwrap()
-}
-
-fn stream_of(k: &mut K, id: &str) -> String {
-    lp(k, id)["stream"].as_str().unwrap().to_string()
-}
-
-fn sse_head() -> Vec<u8> {
-    json!({"status": 200, "headers": {"content-type": "text/event-stream"}})
-        .to_string()
-        .into_bytes()
-}
-
 fn completed(output: &[Value]) -> Vec<u8> {
     json!({"type":"response.completed","response":{"id":"r","usage":{"input_tokens":10,"output_tokens":5},"output":output}})
         .to_string()
@@ -104,42 +90,6 @@ fn completed(output: &[Value]) -> Vec<u8> {
 
 fn call_of(id: &str, name: &str, args: &str) -> Value {
     json!({"type":"function_call","id":"fc","call_id":id,"name":name,"arguments":args})
-}
-
-fn last_seq(k: &mut K, stream: &str) -> u64 {
-    k.state
-        .get(&format!("stream/{stream}"))
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["last"].as_u64())
-        .unwrap_or(0)
-}
-
-fn feed(k: &mut K, stream: &str, items: Vec<Vec<u8>>) {
-    let last = last_seq(k, stream);
-    let batch = items
-        .into_iter()
-        .enumerate()
-        .map(|(n, b)| (last + 1 + n as u64, b))
-        .collect();
-    k.provider_lines(stream, batch).unwrap();
-}
-
-/// A response of `output` on the session's current request, and its end.
-fn reply(k: &mut K, id: &str, output: &[Value]) {
-    let s = stream_of(k, id);
-    feed(k, &s, vec![sse_head(), completed(output)]);
-    k.provider_ended_with(&s, None).unwrap();
-}
-
-fn jobs(k: &mut K, id: &str) -> Vec<String> {
-    lp(k, id)["calls"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .filter(|c| c["st"] == "job")
-        .map(|c| c["stream"].as_str().unwrap().to_string())
-        .collect()
 }
 
 fn children(k: &mut K, root: &str) -> Vec<String> {
@@ -157,6 +107,24 @@ fn turn_stop(k: &mut K, id: &str) -> Stop {
 fn spent(k: &K, since: Counts) -> u64 {
     let now = k.state.counts();
     (now.bytes_read - since.bytes_read) + (now.bytes_written - since.bytes_written)
+}
+
+fn begin_driven(k: &mut K, id: &str) -> u64 {
+    let owner = Record::load(&mut k.state, id).unwrap().owner;
+    let turn = k.drive_begin(&owner, id).unwrap().turn;
+    if k.toolset_begin(&owner, id, turn).unwrap().is_some() {
+        k.toolset_described(&owner, id, turn, k.host.tools.clone())
+            .unwrap();
+    }
+    turn
+}
+
+fn event_driven(k: &mut K, id: &str, turn: u64, output: &[Value]) {
+    let owner = Record::load(&mut k.state, id).unwrap().owner;
+    k.drive_openai_head(&owner, id, turn, 200, "text/event-stream")
+        .unwrap();
+    k.drive_openai_event(&owner, id, turn, &completed(output))
+        .unwrap();
 }
 
 /// One root step: the root answers with two `task` calls (compacting every tenth step, as D).
@@ -181,7 +149,10 @@ fn root_step(k: &mut K, root: &str, n: u64) -> (Vec<String>, u64) {
         );
     }
     let before = k.state.counts();
-    reply(k, root, &output);
+    let owner = Record::load(&mut k.state, root).unwrap().owner;
+    let turn = Record::load(&mut k.state, root).unwrap().drive_turn;
+    event_driven(k, root, turn, &output);
+    k.tool_calls_ready(&owner, root, turn).unwrap();
     let bytes = spent(k, before);
     let kids = children(k, root);
     assert_eq!(kids.len(), 2, "two simultaneous children at step {n}");
@@ -192,6 +163,8 @@ fn root_step(k: &mut K, root: &str, n: u64) -> (Vec<String>, u64) {
 /// whole child step.
 fn child_step(k: &mut K, child: &str, with_skills: bool) -> u64 {
     let before = k.state.counts();
+    let owner = Record::load(&mut k.state, child).unwrap().owner;
+    let turn = begin_driven(k, child);
     let mut calls = vec![
         call_of("j1", "notes_a", "{}"),
         call_of("j2", "notes_a", "{}"),
@@ -199,24 +172,23 @@ fn child_step(k: &mut K, child: &str, with_skills: bool) -> u64 {
     if with_skills {
         calls.push(call_of("s1", "skill", r#"{"name":"notes"}"#));
     }
-    reply(k, child, &calls);
-    let running = jobs(k, child);
+    event_driven(k, child, turn, &calls);
+    let running = k.tool_calls_ready(&owner, child, turn).unwrap().value;
     assert_eq!(running.len(), 2, "two open tool jobs");
-    for stream in running {
-        let last = last_seq(k, &stream);
-        k.provider_lines(
-            &stream,
-            vec![(
-                last + 1,
-                json!({"ok": "fixture result"}).to_string().into_bytes(),
-            )],
+    for call in running {
+        k.tool_call_end(
+            &owner,
+            child,
+            turn,
+            &call.call_id,
+            Ok("fixture result".into()),
         )
         .unwrap();
-        k.provider_ended_with(&stream, None).unwrap();
     }
-    reply(
+    event_driven(
         k,
         child,
+        turn,
         &[
             json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}),
         ],
@@ -237,11 +209,29 @@ fn measure(history: u64, with_skills: bool) -> (u64, u64, u64, u64, u64) {
         .collect();
     for (o, r) in OWNERS.iter().zip(&roots) {
         k.attach(o, r, 0).unwrap();
+        begin_driven(&mut k, r);
     }
     let (mut root_bytes, mut child_bytes, mut cycles, mut child_count) = (0, 0, 0, 0);
     // Each sampled step's bytes, for the p95 of 17 ("All p95"; S134 r1 F1.9).
     let (mut root_steps, mut child_steps): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
     for n in 1..=history + SAMPLE {
+        // The async kernel caps model steps per turn. Keep the 1,000-cycle
+        // history while comparing samples at the same point in a turn.
+        if n % 10 == 0 {
+            for (owner, root) in OWNERS.iter().zip(&roots) {
+                let turn = Record::load(&mut k.state, root).unwrap().drive_turn;
+                event_driven(
+                    &mut k,
+                    root,
+                    turn,
+                    &[
+                        json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"checkpoint"}]}),
+                    ],
+                );
+                k.say(owner, root, &format!("resume{n}"), IN).unwrap();
+                begin_driven(&mut k, root);
+            }
+        }
         let sampled = n > history;
         if n == history + 1 {
             k.state.reset_counts();
@@ -263,6 +253,11 @@ fn measure(history: u64, with_skills: bool) -> (u64, u64, u64, u64, u64) {
                 cycles += rb + cb;
                 child_count += 2;
             }
+            let turn = Record::load(&mut k.state, root).unwrap().drive_turn;
+            assert!(matches!(
+                k.drive_openai_end(o, root, turn, None).unwrap().value,
+                Some(agent_kernel::openai::OpenAiNext::Request(_))
+            ));
             // The owner removes the finished children, so sessions do not pile up.
             for kid in kids {
                 k.delete(o, &kid).unwrap();
