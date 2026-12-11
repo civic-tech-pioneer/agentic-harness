@@ -839,8 +839,8 @@ async fn drive_claude(
         Err(sessions::Error::Backend(cause.into()))
     }
     .await;
-    // On caller cancellation Watane has already cancelled the nested provider call and
-    // aborted its host-owned Claude work. A new async mod call from this cancelled task
+    // On caller cancellation Watane cancels descendant work, including the returned
+    // events task and its host-owned Claude session. A new async mod call from this task
     // cannot complete, so awaiting provider::interrupt here would strand the role key.
     // Other non-completed exits still explicitly interrupt the provider session.
     if result.is_err() && !caller::cancelled() {

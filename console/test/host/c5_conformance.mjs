@@ -127,7 +127,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
       const items = await streamItems(client, second);
       return items.some((item) => item.type === "entry" && item.entry.kind === "turn" && item.entry.body?.state === "idle") ? items : null;
     }).catch(async (error) => {
-      const stored = await api(client, "read", { session: answer.session, after: entries.at(-1).i, before: null, max: 256 });
+      const stored = await api(client, "read", { session: answer.session, after: entries.at(-1).i, before: null, max: 256 }).catch(String);
       throw new Error(`${error.message}; stream=${JSON.stringify(await streamItems(client, second))}; stored=${JSON.stringify(stored)}`);
     });
     const liveIndices = live.filter((item) => item.type === "entry").map((item) => item.entry.i);
@@ -160,7 +160,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
         const p = ok(await api(client, "read", { session: pendingId, after: 0, before: null, max: 256 }), `${label}: read cancelled`);
         return p.entries.map((entry) => JSON.parse(entry)).find((entry) => entry.kind === "turn" && entry.body?.state === "idle" && entry.body?.stop?.kind === "interrupted");
       }).catch(async (error) => {
-        const stored = await api(client, "read", { session: pendingId, after: 0, before: null, max: 256 });
+        const stored = await api(client, "read", { session: pendingId, after: 0, before: null, max: 256 }).catch(String);
         throw new Error(`${error.message}; stored=${JSON.stringify(stored)}`);
       });
       assert.ok(interrupted, `${label}: dropped caller recorded interruption`);

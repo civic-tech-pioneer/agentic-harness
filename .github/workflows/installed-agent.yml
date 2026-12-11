@@ -58,3 +58,5 @@ jobs:
           rustup target add wasm32-wasip2
           bash kernel/wasm/tests/harness/run.sh
           bash kernel/wasm/tests/production/run.sh
+          bash kernel/wasm/tests/production/run_role_capacity.sh role_capacity
+          bash kernel/wasm/tests/production/run_role_capacity.sh role_stop
