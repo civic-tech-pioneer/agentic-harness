@@ -272,6 +272,12 @@ fn agt_j7_on_the_fakes() {
     assert!(reach.contains("deny"), "{reach}");
     w.grant(&s, true);
     let third = w.start("k7", "implementer").unwrap();
+    assert!(
+        !w.turn_active(&third),
+        "start prepares an awaiting-drive turn"
+    );
+    let intent = w.call(|k| k.drive_begin(CLIENT, &third)).unwrap();
+    assert_eq!(intent.session, third);
     assert!(w.turn_active(&third));
 
     // AC8: she withdraws the implementer and closes the page; the turn stops anyway (the
