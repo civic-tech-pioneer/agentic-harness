@@ -2238,6 +2238,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         let why = "Timer did not carry the session owner's authority; send again to continue";
         self.close_all_with(rec, cx.past, "timer-origin", cx.now, cx.work, false)?;
         self.openai_stop(rec, ls, cx)?;
+        rec.drive_active = false;
         if !rec.turn.is_active() {
             // Already idle (only deadlines were left): nothing to fail, no `idle` entry to write.
             return Ok(());
