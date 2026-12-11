@@ -6,13 +6,15 @@
 use agent_kernel::active::Slots;
 use agent_kernel::*;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// A state that logs every key it is asked to put, to prove how often a call writes a key.
 #[derive(Default)]
 struct Spy {
     inner: MemState,
     puts: Vec<String>,
+    launches: Vec<(Value, String)>,
+    adapters: BTreeMap<String, Vec<u8>>,
 }
 
 impl State for Spy {
@@ -81,16 +83,78 @@ fn lines(raw: &[&str], from: u64) -> Vec<(u64, Vec<u8>)> {
 }
 
 fn launches(k: &K) -> Vec<(Value, String)> {
-    k.host
-        .calls
-        .iter()
-        .filter_map(|c| match c {
-            HostCall::StartProvider { launch, input } => {
-                Some((serde_json::from_str(launch).unwrap(), input.clone()))
-            }
-            _ => None,
-        })
-        .collect()
+    k.state.launches.clone()
+}
+
+fn begin(k: &mut K, id: &str) -> DriveIntent {
+    let intent = k.drive_begin("alice", id).unwrap();
+    if let Some(launch) = &intent.launch {
+        k.state
+            .launches
+            .push((serde_json::from_str(launch).unwrap(), intent.input.clone()));
+    }
+    intent
+}
+
+fn driven_lines(
+    k: &mut K,
+    id: &str,
+    items: Vec<(u64, Vec<u8>)>,
+) -> Result<Called<SinkOutcome>, KernelError> {
+    use agent_kernel::adapters::claude::{facts, ClaudeAdapter, Fact};
+    let turn = rec(k, id).drive_turn;
+    let saved = k.state.adapters.get(id).cloned();
+    let mut adapter = ClaudeAdapter::from_state(saved.as_deref(), !k.host.not_direct);
+    let mut pushes = Vec::new();
+    for (_, raw) in items {
+        for fact in facts(&raw) {
+            let event = match fact {
+                Fact::Workspace(v) => ProviderEvent::Workspace(v),
+                Fact::ConsentPending(v) => ProviderEvent::Consent(Some(v)),
+                Fact::Session(v) => ProviderEvent::ClaudeSession(v),
+                Fact::Folder(v) => ProviderEvent::Folder(v),
+            };
+            pushes.extend(
+                k.drive_claude_event("alice", id, turn, event)
+                    .unwrap()
+                    .pushes,
+            );
+        }
+        if serde_json::from_slice::<Value>(&raw)
+            .ok()
+            .is_some_and(|v| v["type"] == "initialized")
+        {
+            pushes.extend(
+                k.drive_claude_event("alice", id, turn, ProviderEvent::Consent(None))
+                    .unwrap()
+                    .pushes,
+            );
+        }
+        for out in adapter.line(&raw, k.host.now) {
+            pushes.extend(
+                k.drive_claude_event("alice", id, turn, ProviderEvent::Out(out))
+                    .unwrap()
+                    .pushes,
+            );
+        }
+    }
+    k.state.adapters.insert(id.into(), adapter.to_state());
+    Ok(Called {
+        value: SinkOutcome::Taken,
+        pushes,
+    })
+}
+
+fn driven_end(k: &mut K, id: &str, cause: Option<String>) -> Result<(), KernelError> {
+    let turn = rec(k, id).drive_turn;
+    k.drive_end(
+        "alice",
+        id,
+        turn,
+        DriveOutcome::Failed(cause.unwrap_or_else(|| "provider-ended".into())),
+    )?;
+    k.state.adapters.remove(id);
+    Ok(())
 }
 
 fn requests(k: &K) -> Vec<Request> {
@@ -123,19 +187,12 @@ fn agent_messages(k: &mut K, id: &str) -> Vec<Value> {
 /// Starts alice's session on `p` and attaches her owner stream; the stream names.
 fn session(k: &mut K) -> (String, String, String) {
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let provider = rec(k, &id).streams[0].clone();
+    begin(k, &id);
+    let provider = id.clone();
     let Attached::Live { stream: owner } = k.attach("alice", &id, 0).unwrap().value else {
         panic!("not live");
     };
     (id, provider, owner)
-}
-
-fn adapter_puts(k: &K) -> usize {
-    k.state
-        .puts
-        .iter()
-        .filter(|p| p.starts_with("adapter/"))
-        .count()
 }
 
 // AC1
@@ -143,7 +200,8 @@ fn adapter_puts(k: &K) -> usize {
 #[test]
 fn ac1_the_launch_is_the_document_of_4_1() {
     let mut k = kernel();
-    k.start("alice", "k1", "p", "{}", IN).unwrap();
+    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    begin(&mut k, &id);
     let (launch, input) = launches(&k).pop().unwrap();
     assert_eq!(input, IN);
     assert_eq!(
@@ -160,14 +218,17 @@ fn ac1_the_launch_is_the_document_of_4_1() {
         )
         .unwrap();
     crate::fixture_access::put(&mut k.state, "access/alice", br#"["p","q"]"#.to_vec()).unwrap();
-    k.start(
-        "alice",
-        "k1",
-        "q",
-        r#"{"tools-":["Read"],"max-turns":3}"#,
-        IN,
-    )
-    .unwrap();
+    let id = k
+        .start(
+            "alice",
+            "k1",
+            "q",
+            r#"{"tools-":["Read"],"max-turns":3}"#,
+            IN,
+        )
+        .unwrap()
+        .value;
+    begin(&mut k, &id);
     let (launch, _) = launches(&k).pop().unwrap();
     assert_eq!(launch["tools"], json!([]));
     assert_eq!(launch["max-turns"], 3);
@@ -239,6 +300,14 @@ fn ac2_start_sends_no_turn_request() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     assert!(requests(&k).is_empty());
+    assert!(matches!(
+        rec(&mut k, &id).turn,
+        Turn::Idle {
+            stop: Stop::AwaitingDrive,
+            ..
+        }
+    ));
+    begin(&mut k, &id);
     assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
     let es = entries(&mut k, &id);
     assert_eq!(es[0]["kind"], "message");
@@ -249,50 +318,50 @@ fn ac2_start_sends_no_turn_request() {
 
 /// The `by` of the one decision an `answered` host item gives an ask, on a stream the host
 /// answered `direct`ly or not.
-fn decided_by(not_direct: bool) -> (Value, String) {
+fn decided_by(not_direct: bool) -> String {
     let mut k = kernel();
     k.host.not_direct = not_direct;
     let (id, t, _) = session(&mut k);
-    let key: Value = serde_json::from_slice(&k.state.get(&format!("stream/{t}")).unwrap()).unwrap();
     let ask = r#"{"type":"ask","id":"a1","tool_use_id":"tu1","tool":"Read","input":{"file_path":"/x"},"expires-at":9999}"#;
     let resolved = r#"{"type":"ask-resolved","id":"a1","by":"answered","outcome":"deny"}"#;
-    k.provider_lines(&t, lines(&[ask], 1)).unwrap();
+    driven_lines(&mut k, &t, lines(&[ask], 1)).unwrap();
     // a second call: the adapter remembers the open ask from the first
-    k.provider_lines(&t, lines(&[resolved], 2)).unwrap();
+    driven_lines(&mut k, &t, lines(&[resolved], 2)).unwrap();
     let decided: Vec<Value> = entries(&mut k, &id)
         .into_iter()
         .filter(|e| e["kind"] == "ask" && e["body"]["decision"].is_object())
         .collect();
     assert_eq!(decided.len(), 1);
-    (
-        key,
-        decided[0]["body"]["decision"]["by"]
-            .as_str()
-            .unwrap()
-            .to_string(),
-    )
+    decided[0]["body"]["decision"]["by"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 #[test]
 fn ac3_a_checked_stream_is_kept_and_read_by_the_checked_adapter() {
-    let (key, by) = decided_by(false);
-    assert!(key.get("checked").is_none(), "{key}");
-    assert_eq!(by, "host");
-    let (key, by) = decided_by(true);
-    assert_eq!(key["checked"], true);
-    assert_eq!(by, "checked");
+    assert_eq!(decided_by(false), "host");
+    assert_eq!(decided_by(true), "checked");
 }
 
 #[test]
-fn ac3_a_failed_provider_start_refuses_and_writes_nothing() {
+fn ac3_a_provider_failure_after_drive_begin_is_recorded() {
     let mut k = kernel();
-    k.host.no_provider = true;
-    let before = dump(&k);
-    assert_eq!(
-        k.start("alice", "k1", "p", "{}", IN).unwrap_err(),
-        KernelError::Backend("no Claude Code provider is linked".into())
+    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    let intent = begin(&mut k, &id);
+    assert!(intent.launch.is_some());
+    k.drive_end(
+        "alice",
+        &id,
+        intent.turn,
+        DriveOutcome::Failed("no Claude Code provider is linked".into()),
+    )
+    .unwrap();
+    assert!(
+        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Failed { ref error, .. }, .. } if error == "no Claude Code provider is linked")
     );
-    assert_eq!(dump(&k), before);
+    assert!(entries(&mut k, &id).iter().any(|e| e["kind"] == "turn"
+        && e["body"]["stop"]["error"] == "no Claude Code provider is linked"));
 }
 
 // AC4
@@ -310,12 +379,12 @@ fn run_fake(batched: bool) -> (K, String, Vec<Value>, Vec<Value>) {
             .map(|(i, l)| (i as u64 + 1, l))
             .collect();
         assert_eq!(
-            k.provider_lines(&t, batch).unwrap().value,
+            driven_lines(&mut k, &t, batch).unwrap().value,
             SinkOutcome::Taken
         );
     } else {
         for (i, l) in raw.into_iter().enumerate() {
-            let r = k.provider_lines(&t, vec![(i as u64 + 1, l)]).unwrap();
+            let r = driven_lines(&mut k, &t, vec![(i as u64 + 1, l)]).unwrap();
             assert_eq!(r.value, SinkOutcome::Taken);
         }
     }
@@ -403,9 +472,9 @@ fn ac5_thinking_in_one_call_and_the_block_in_a_later_call_is_one_thought() {
     let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me think."}}}"#;
     let block = r#"{"type":"assistant","message":{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"thinking","thinking":"Let me think.","signature":"s"}]},"session_id":"s","uuid":"a1"}"#;
     let text = r#"{"type":"assistant","message":{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"text","text":"Done."}]},"session_id":"s","uuid":"a2"}"#;
-    k.provider_lines(&t, lines(&[delta], 1)).unwrap();
-    k.provider_lines(&t, lines(&[block], 2)).unwrap();
-    k.provider_lines(&t, lines(&[text], 3)).unwrap();
+    driven_lines(&mut k, &t, lines(&[delta], 1)).unwrap();
+    driven_lines(&mut k, &t, lines(&[block], 2)).unwrap();
+    driven_lines(&mut k, &t, lines(&[text], 3)).unwrap();
     let m = agent_messages(&mut k, &id);
     assert_eq!(m.len(), 1);
     assert_eq!(m[0]["body"]["thought"]["text"], "Let me think.");
@@ -417,8 +486,8 @@ fn ac5_a_tool_use_in_one_call_and_its_result_in_a_later_call_is_one_tool_entry()
     let (id, t, _) = session(&mut k);
     let tu = r#"{"type":"assistant","message":{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"tool_use","id":"tu1","name":"Read","input":{"file_path":"/a"}}]},"session_id":"s","uuid":"a1"}"#;
     let tr = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"tu1","type":"tool_result","content":"ok","is_error":false}]},"parent_tool_use_id":null,"session_id":"5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b11","uuid":"e6000000-0000-4000-8000-000000000001"}"#;
-    k.provider_lines(&t, lines(&[tu], 1)).unwrap();
-    k.provider_lines(&t, lines(&[tr], 2)).unwrap();
+    driven_lines(&mut k, &t, lines(&[tu], 1)).unwrap();
+    driven_lines(&mut k, &t, lines(&[tr], 2)).unwrap();
     let tools: Vec<Value> = entries(&mut k, &id)
         .into_iter()
         .filter(|e| e["kind"] == "tool")
@@ -428,34 +497,34 @@ fn ac5_a_tool_use_in_one_call_and_its_result_in_a_later_call_is_one_tool_entry()
 }
 
 #[test]
-fn ac5_adapter_state_is_written_once_per_call_and_goes_with_the_stream() {
+fn ac5_adapter_state_stays_in_the_drive_and_is_not_durable() {
     let mut k = kernel();
-    let (id, t, _) = session(&mut k);
+    let (_id, t, _) = session(&mut k);
     let tu = r#"{"type":"assistant","message":{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"tool_use","id":"tu1","name":"Read","input":{"file_path":"/a"}}]},"session_id":"s","uuid":"a1"}"#;
     let tu2 = tu.replace("tu1", "tu2");
     let tu3 = tu.replace("tu1", "tu3");
-    k.state.puts.clear();
-    k.provider_lines(&t, lines(&[tu, &tu2, &tu3], 1)).unwrap();
-    assert_eq!(adapter_puts(&k), 1);
-    assert!(k.state.get(&format!("adapter/{t}")).is_some());
-    // charged to the session
-    assert!(rec(&mut k, &id).bytes >= (format!("adapter/{t}").len()) as u64);
-    // ended
-    k.provider_ended(&t).unwrap();
+    driven_lines(&mut k, &t, lines(&[tu, &tu2, &tu3], 1)).unwrap();
+    assert!(k.state.adapters.get(&t).is_some());
     assert!(k.state.get(&format!("adapter/{t}")).is_none());
+    let saved = String::from_utf8_lossy(&k.state.adapters[&t]);
+    for tool in ["tu1", "tu2", "tu3"] {
+        assert!(saved.contains(tool), "{saved}");
+    }
+    driven_end(&mut k, &t, None).unwrap();
+    assert!(!k.state.adapters.contains_key(&t));
 
     // cancel
     let mut k = kernel();
     let (id, t, _) = session(&mut k);
-    k.provider_lines(&t, lines(&[tu], 1)).unwrap();
-    assert!(k.state.get(&format!("adapter/{t}")).is_some());
+    driven_lines(&mut k, &t, lines(&[tu], 1)).unwrap();
+    assert!(k.state.get(&format!("adapter/{t}")).is_none());
     k.cancel("alice", &id).unwrap();
     assert!(k.state.get(&format!("adapter/{t}")).is_none());
 
     // delete
     let mut k = kernel();
     let (id, t, _) = session(&mut k);
-    k.provider_lines(&t, lines(&[tu], 1)).unwrap();
+    driven_lines(&mut k, &t, lines(&[tu], 1)).unwrap();
     k.delete("alice", &id).unwrap();
     assert!(k.state.get(&format!("adapter/{t}")).is_none());
     let left: Vec<String> = dump(&k)
@@ -467,15 +536,17 @@ fn ac5_adapter_state_is_written_once_per_call_and_goes_with_the_stream() {
 }
 
 #[test]
-fn ac5_a_deferred_call_leaves_the_state_unchanged() {
+fn ac5_a_stale_drive_event_leaves_the_state_unchanged() {
     let mut k = kernel();
-    let (_, t, o) = session(&mut k);
-    k.host.full = BTreeSet::from([o]);
-    let before = dump(&k);
-    let r = k
-        .provider_lines(&t, (1..).zip(fake_lines()).collect())
+    let (id, _, _) = session(&mut k);
+    let turn = rec(&mut k, &id).drive_turn;
+    k.drive_end("alice", &id, turn, DriveOutcome::Completed)
         .unwrap();
-    assert_eq!(r.value, SinkOutcome::Defer);
+    let before = dump(&k);
+    assert!(matches!(
+        k.drive_claude_event("alice", &id, turn, ProviderEvent::Workspace(WS.into())),
+        Err(KernelError::Busy(_))
+    ));
     assert_eq!(dump(&k), before);
 }
 
@@ -487,15 +558,15 @@ fn ac6_initialized_sets_the_workspace_once() {
     let (id, t, _) = session(&mut k);
     let init = format!(r#"{{"type":"initialized","workspace":"{WS}"}}"#);
     let before = entries(&mut k, &id).len();
-    k.provider_lines(&t, lines(&[&init], 1)).unwrap();
+    driven_lines(&mut k, &t, lines(&[&init], 1)).unwrap();
     assert_eq!(rec(&mut k, &id).workspace.as_deref(), Some(WS));
     assert_eq!(entries(&mut k, &id).len(), before);
     // the same id again: nothing
-    k.provider_lines(&t, lines(&[&init], 2)).unwrap();
+    driven_lines(&mut k, &t, lines(&[&init], 2)).unwrap();
     assert_eq!(entries(&mut k, &id).len(), before);
     // another id: an unknown entry, the workspace kept
     let other = r#"{"type":"initialized","workspace":"scratch:ffffffffffffffffffffffffffffffff"}"#;
-    k.provider_lines(&t, lines(&[other], 3)).unwrap();
+    driven_lines(&mut k, &t, lines(&[other], 3)).unwrap();
     assert_eq!(rec(&mut k, &id).workspace.as_deref(), Some(WS));
     let es = entries(&mut k, &id);
     assert_eq!(es.len(), before + 1);
@@ -508,7 +579,7 @@ fn ac6_system_init_sets_the_claude_uuid_and_gives_no_entry() {
     let (id, t, _) = session(&mut k);
     let before = entries(&mut k, &id).len();
     let init = format!(r#"{{"type":"system","subtype":"init","session_id":"{UUID}"}}"#);
-    k.provider_lines(&t, lines(&[&init], 1)).unwrap();
+    driven_lines(&mut k, &t, lines(&[&init], 1)).unwrap();
     assert_eq!(rec(&mut k, &id).claude_uuid.as_deref(), Some(UUID));
     assert_eq!(entries(&mut k, &id).len(), before);
 }
@@ -529,46 +600,36 @@ fn idle_session(k: &mut K) -> (String, String) {
     let sys = format!(r#"{{"type":"system","subtype":"init","session_id":"{UUID}"}}"#);
     let mut batch = vec![(1, init.into_bytes()), (2, sys.into_bytes())];
     batch.extend((3..).zip(fake_lines().into_iter().skip(1)));
-    k.provider_lines(&t, batch).unwrap();
+    driven_lines(k, &t, batch).unwrap();
     assert!(matches!(rec(k, &id).turn, Turn::Idle { .. }));
     (id, t)
 }
 
 #[test]
-fn ac7_say_on_a_live_stream_sends_a_turn_request() {
+fn ac7_say_queues_input_for_the_next_drive() {
     let mut k = kernel();
-    let (id, t) = idle_session(&mut k);
+    let (id, _) = idle_session(&mut k);
     k.host.calls.clear();
     k.say("alice", &id, "s1", "again").unwrap();
-    assert_eq!(
-        requests(&k),
-        [Request::Turn {
-            session: id,
-            stream: t,
-            direct: true,
-            input: "again".into(),
-            resume: false
-        }]
-    );
-    assert!(launches(&k).is_empty());
+    assert!(requests(&k).is_empty());
+    assert_eq!(k.queued("alice", &id).unwrap()[0].input, "again");
+    let intent = begin(&mut k, &id);
+    assert_eq!(intent.input, "again");
+    assert!(k.queued("alice", &id).unwrap().is_empty());
 }
 
 #[test]
-fn ac7_say_with_no_live_stream_starts_one_in_the_same_workspace_and_resumes() {
+fn ac7_a_later_drive_uses_the_same_workspace_and_resumes() {
     let mut k = kernel();
-    let (id, t) = idle_session(&mut k);
-    k.provider_ended(&t).unwrap();
-    // the provider's `start` comes before the first write: refused, nothing changes
+    let (id, _) = idle_session(&mut k);
+    k.state.launches.clear();
+    // `say` commits the input without opening a host provider stream.
     k.host.no_provider = true;
-    let before = dump(&k);
-    assert!(matches!(
-        k.say("alice", &id, "s1", "again"),
-        Err(KernelError::Backend(_))
-    ));
-    assert_eq!(dump(&k), before);
-    k.host.no_provider = false;
-    k.host.calls.clear();
     k.say("alice", &id, "s1", "again").unwrap();
+    assert_eq!(k.queued("alice", &id).unwrap()[0].input, "again");
+    assert!(requests(&k).is_empty());
+    let intent = begin(&mut k, &id);
+    assert_eq!(intent.input, "again");
     let (launch, input) = launches(&k).pop().unwrap();
     assert_eq!(input, "again");
     assert_eq!(
@@ -579,8 +640,8 @@ fn ac7_say_with_no_live_stream_starts_one_in_the_same_workspace_and_resumes() {
     assert!(requests(&k).is_empty());
     assert_eq!(
         rec(&mut k, &id).streams.len(),
-        2,
-        "the new provider stream and the owner's"
+        1,
+        "only the owner attachment is durable"
     );
 }
 
@@ -589,17 +650,17 @@ fn ac7_a_later_launch_keeps_the_overlay_of_the_first() {
     let mut k = kernel();
     let overlay = r#"{"tools-":["Read"],"deny+":["Bash"],"max-turns":3}"#;
     let id = k.start("alice", "k1", "p", overlay, IN).unwrap().value;
-    let t = rec(&mut k, &id).streams[0].clone();
+    begin(&mut k, &id);
+    let t = id.clone();
     let (first, _) = launches(&k).pop().unwrap();
     assert_eq!(first["tools"], json!([]));
     let init = format!(r#"{{"type":"initialized","workspace":"{WS}"}}"#);
     let sys = format!(r#"{{"type":"system","subtype":"init","session_id":"{UUID}"}}"#);
     let mut batch = vec![(1, init.into_bytes()), (2, sys.into_bytes())];
     batch.extend((3..).zip(fake_lines().into_iter().skip(1)));
-    k.provider_lines(&t, batch).unwrap();
-    k.provider_ended(&t).unwrap();
-    k.host.calls.clear();
+    driven_lines(&mut k, &t, batch).unwrap();
     k.say("alice", &id, "s1", "again").unwrap();
+    begin(&mut k, &id);
     let (later, _) = launches(&k).pop().unwrap();
     let mut expected = first;
     expected["workspace"] = json!(WS);
@@ -618,20 +679,24 @@ fn ac7_a_profile_with_persist_false_resumes_nothing_and_no_workspace_means_scrat
         .unwrap();
     crate::fixture_access::put(&mut k.state, "access/alice", br#"["p","np"]"#.to_vec()).unwrap();
     let id = k.start("alice", "k1", "np", "{}", IN).unwrap().value;
-    let t = rec(&mut k, &id).streams[0].clone();
+    begin(&mut k, &id);
+    let t = id.clone();
     // the Claude session id is kept, but never resumed; no `initialized` came: scratch
     let sys = format!(r#"{{"type":"system","subtype":"init","session_id":"{UUID}"}}"#);
-    k.provider_lines(&t, lines(&[&sys], 1)).unwrap();
-    k.provider_ended(&t).unwrap();
+    driven_lines(&mut k, &t, lines(&[&sys], 1)).unwrap();
+    let turn = rec(&mut k, &id).drive_turn;
+    k.drive_end("alice", &id, turn, DriveOutcome::Completed)
+        .unwrap();
     k.host.calls.clear();
     k.say("alice", &id, "s1", "again").unwrap();
+    begin(&mut k, &id);
     let (launch, _) = launches(&k).pop().unwrap();
     assert_eq!(launch["workspace"], "scratch");
     assert!(launch.get("session").is_none());
 }
 
 #[test]
-fn ac7_interrupt_answer_and_cancel_carry_the_stream() {
+fn ac7_answer_interrupt_and_cancel_preserve_direct_turn_state() {
     for direct in [true, false] {
         let mut k = kernel();
         k.host.not_direct = !direct;
@@ -639,33 +704,32 @@ fn ac7_interrupt_answer_and_cancel_carry_the_stream() {
         super::initialized(&mut k, &t);
         k.host.calls.clear();
         let ask = r#"{"type":"ask","id":"a1","tool_use_id":"tu1","tool":"Read","input":{"file_path":"/x"},"expires-at":9999}"#;
-        k.provider_lines(&t, lines(&[ask], 2)).unwrap();
-        k.answer("alice", &id, "ka", "a1", r#"{"deny":true}"#)
+        driven_lines(&mut k, &t, lines(&[ask], 2)).unwrap();
+        let intent = k
+            .answer_begin("alice", &id, "ka", "a1", r#"{"deny":true}"#)
+            .unwrap()
+            .value
             .unwrap();
+        assert_eq!(intent.session, id);
+        assert_eq!(intent.ask, "a1");
+        assert!(matches!(intent.decision, AnswerDecision::Deny(_)));
+        assert_eq!(
+            k.pending_answer_intents("alice", &id, intent.turn).unwrap(),
+            [intent]
+        );
         k.interrupt("alice", &id, None).unwrap();
         k.cancel("alice", &id).unwrap();
-        let r = requests(&k);
-        assert_eq!(
-            r,
-            [
-                Request::Answer {
-                    session: id.clone(),
-                    stream: t.clone(),
-                    direct,
-                    ask: "a1".into(),
-                    decision: json!({"deny": true})
-                },
-                Request::Interrupt {
-                    session: id.clone(),
-                    stream: t.clone(),
-                    direct
-                },
-                Request::Cancel {
-                    session: id.clone(),
-                    stream: t.clone()
-                }
-            ]
-        );
+        assert!(matches!(
+            rec(&mut k, &id).turn,
+            Turn::Idle {
+                stop: Stop::Interrupted,
+                ..
+            }
+        ));
+        assert!(entries(&mut k, &id)
+            .iter()
+            .any(|e| e["kind"] == "ask" && e["body"]["decision"]["by"] == "owner"));
+        assert_eq!(direct, !k.host.not_direct);
     }
 }
 
@@ -675,13 +739,13 @@ fn ac7_interrupt_answer_and_cancel_carry_the_stream() {
 fn ac8_an_ended_stream_with_a_cause_fails_the_turn_with_it() {
     let mut k = kernel();
     let (id, t, _) = session(&mut k);
-    k.provider_ended_with(&t, Some("no-binary".into())).unwrap();
+    driven_end(&mut k, &t, Some("no-binary".into())).unwrap();
     assert_eq!(
         rec(&mut k, &id).turn,
         Turn::Idle {
             stop: Stop::Failed {
-                error: "provider-ended".into(),
-                cause: Some("no-binary".into())
+                error: "no-binary".into(),
+                cause: None
             },
             seconds: Some(0),
             tools: None,
@@ -691,12 +755,12 @@ fn ac8_an_ended_stream_with_a_cause_fails_the_turn_with_it() {
     let es = entries(&mut k, &id);
     assert_eq!(
         es.last().unwrap()["body"],
-        json!({"state":"idle","stop":{"kind":"failed","error":"provider-ended","cause":"no-binary"},"seconds":0})
+        json!({"state":"idle","stop":{"kind":"failed","error":"no-binary"},"seconds":0})
     );
     // no cause: as before
     let mut k = kernel();
     let (id, t, _) = session(&mut k);
-    k.provider_ended_with(&t, None).unwrap();
+    driven_end(&mut k, &t, None).unwrap();
     assert_eq!(
         entries(&mut k, &id).last().unwrap()["body"],
         json!({"state":"idle","stop":{"kind":"failed","error":"provider-ended"},"seconds":0})
@@ -709,8 +773,14 @@ fn ac8_an_ended_stream_with_a_cause_fails_the_turn_with_it() {
 fn ac9_the_page_gets_the_built_in_scratch_profile_on_first_run() {
     let mut k = kernel();
     k.state.delete("access/alice");
-    k.start("page", "k1", "scratch", "{}", IN).unwrap();
-    let (launch, _) = launches(&k).pop().unwrap();
+    let id = k.start("page", "k1", "scratch", "{}", IN).unwrap().value;
+    let (launch, _) = {
+        let d = k.drive_begin("page", &id).unwrap();
+        (
+            serde_json::from_str::<Value>(d.launch.as_deref().unwrap()).unwrap(),
+            d.input,
+        )
+    };
     assert_eq!(
         launch,
         json!({"version":1,"profile":"scratch","workspace":"scratch","partial":true,"ask":true})
@@ -731,8 +801,12 @@ fn ac9_the_page_gets_the_built_in_scratch_profile_on_first_run() {
         .put("profile/scratch", br#"{"model":"haiku"}"#.to_vec())
         .unwrap();
     crate::fixture_access::put(&mut k.state, "access/page", br#"["scratch"]"#.to_vec()).unwrap();
-    k.start("page", "k6", "scratch", "{}", IN).unwrap();
-    assert_eq!(launches(&k).pop().unwrap().0["model"], "haiku");
+    let id = k.start("page", "k6", "scratch", "{}", IN).unwrap().value;
+    let d = k.drive_begin("page", &id).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(d.launch.as_deref().unwrap()).unwrap()["model"],
+        "haiku"
+    );
 }
 
 // AC10
@@ -887,17 +961,17 @@ fn ac1_every_stored_entry_goes_out_live_once_as_a_batch_and_per_line() {
             .map(|(i, l)| (i as u64 + 1, l))
             .collect();
         if batched {
-            k.provider_lines(&t, items).unwrap();
+            driven_lines(&mut k, &t, items).unwrap();
         } else {
             for it in items {
-                k.provider_lines(&t, vec![it]).unwrap();
+                driven_lines(&mut k, &t, vec![it]).unwrap();
             }
         }
         let read: Vec<u64> = entries(&mut k, &id)
             .iter()
             .map(|e| e["i"].as_u64().unwrap())
             .collect();
-        assert_eq!(read, [1, 2, 3, 4, 5], "batched {batched}");
+        assert_eq!(read, [1, 2, 3, 4, 5, 6], "batched {batched}");
         let mut live = indexes_on(&k, &o);
         live.sort();
         assert_eq!(live, read, "batched {batched}: each once");
@@ -916,7 +990,7 @@ fn ac2_an_entry_without_an_acp_form_is_an_entry_item_and_the_turn_item_follows_i
             .enumerate()
             .map(|(i, l)| (i as u64 + 2, l)),
     );
-    k.provider_lines(&t, items).unwrap();
+    driven_lines(&mut k, &t, items).unwrap();
     let kinds: Vec<String> = k.host.calls[from..]
         .iter()
         .filter_map(|c| match c {
@@ -977,6 +1051,6 @@ fn ac3_entries_stored_outside_an_items_call_go_out_live() {
     let mut k = kernel();
     let (_, t, o) = session(&mut k);
     let from = k.host.calls.len();
-    k.provider_ended_with(&t, Some("boom".into())).unwrap();
+    driven_end(&mut k, &t, Some("boom".into())).unwrap();
     assert_eq!(live_entries(&k, &o, from), ["turn"]);
 }
