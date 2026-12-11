@@ -107,9 +107,8 @@ pub struct LoopState {
     /// Completed model steps of the turn, for `max-turns` (9.7 "Limits").
     #[serde(skip_serializing_if = "is_zero32")]
     pub turn_steps: u32,
-    /// Original absolute turn deadline while a usage pause owns the only session timer.
+    /// Remaining working milliseconds while a usage pause suspends the turn deadline.
     #[serde(skip_serializing_if = "Option::is_none")]
-    /// Remaining working milliseconds when a usage pause suspends the turn deadline.
     pub paused_turn_deadline: Option<u64>,
     /// Failed or denied calls in a row, for `max-tool-errors`; a success resets it.
     #[serde(skip_serializing_if = "is_zero32")]
@@ -193,9 +192,9 @@ fn is_zero(n: &u64) -> bool {
 
 /// `slots/wait/<n>` (9.1).
 #[derive(Serialize, Deserialize)]
-struct Waiting {
-    session: String,
-    boot: u64,
+pub(crate) struct Waiting {
+    pub(crate) session: String,
+    pub(crate) boot: u64,
 }
 
 /// The call in hand: the slots and accounts it read, what it pushes, and the clock.
@@ -534,6 +533,37 @@ impl<S: State, H: Host> Kernel<S, H> {
                     Phase::Retrying { .. } | Phase::Paused | Phase::Ready { .. }
                 ) {
                     return self.drive_openai_resume(owner, session, turn);
+                }
+                if matches!(ls.phase, Phase::Waiting | Phase::Tools { .. }) {
+                    let rec = self.load_owned(owner, session)?;
+                    if !rec.drive_active || rec.drive_turn != turn || rec.backend != "openai" {
+                        return Err(KernelError::Busy(
+                            "the OpenAI drive no longer owns this turn".into(),
+                        ));
+                    }
+                    if !self.may_work(owner, &rec) {
+                        return Err(self.work_access_error(owner, &rec));
+                    }
+                    let ready = if let Phase::Tools { wait } = ls.phase {
+                        let slots = Slots::load(&mut self.state);
+                        let acct = self.accounts(owner);
+                        let earlier = self.earlier_job_waiter(&slots, wait.unwrap_or(slots.tail));
+                        ls.calls.iter().any(|c| c.st == CallState::Pending)
+                            && ls.jobs < self.limits.session_job
+                            && slots.job < self.limits.job
+                            && acct.owner.job_at(slots.boot) < self.limits.owner_job
+                            && !earlier
+                    } else {
+                        false
+                    };
+                    return Ok(Called {
+                        value: Some(if ready {
+                            OpenAiNext::AwaitTools
+                        } else {
+                            OpenAiNext::WaitUntil(self.host.now().saturating_add(50))
+                        }),
+                        pushes: Vec::new(),
+                    });
                 }
             }
         }
@@ -2474,6 +2504,40 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     // ---- the FIFO
 
+    /// An older live and eligible waiter must take a freed job slot first. Stale boots and
+    /// owners already at their own cap do not hold up another owner.
+    pub(crate) fn earlier_job_waiter(&mut self, slots: &Slots, before: u64) -> bool {
+        for n in slots.head..before {
+            let Some(bytes) = self.state.get(&format!("slots/wait/{n}")) else {
+                continue;
+            };
+            let Ok(waiting) = serde_json::from_slice::<Waiting>(&bytes) else {
+                continue;
+            };
+            if waiting.boot != slots.boot {
+                continue;
+            }
+            let Some(rec) = Record::load(&mut self.state, &waiting.session) else {
+                continue;
+            };
+            let Some(ls) = self.loop_load(&waiting.session) else {
+                continue;
+            };
+            if !matches!(ls.phase, Phase::Tools { wait: Some(at) } if at == n)
+                || ls.calls.is_empty()
+            {
+                continue;
+            }
+            let acct = self.accounts(&rec.owner);
+            if acct.owner.job_at(slots.boot) < self.limits.owner_job
+                && ls.jobs < self.limits.session_job
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Sends the oldest waiting requests whose session and owner are under their caps, while
     /// request slots are free (9.5 Slots). Each starts in a write of its own.
     pub(crate) fn after_call(&mut self) {
@@ -2592,6 +2656,11 @@ impl<S: State, H: Host> Kernel<S, H> {
             Phase::Tools { wait: Some(n) } if n == at && !ls.calls.is_empty() => (0, true),
             _ => return stale(self),
         };
+        // A driven turn is resumed by its owner's awaited wrapper. The legacy FIFO dispatcher
+        // must never start a host job for its durable ticket in another call.
+        if jobs && rec.drive_active {
+            return Drain::Kept;
+        }
         // An entry whose kind of slot is all taken waits (9.5 Slots): another kind's still goes.
         let full = if jobs {
             slots.job >= self.limits.job

@@ -3210,7 +3210,7 @@ fn review_a_continuation_with_no_request_slot_is_refused_busy_and_never_sent_in_
     k.say("alice", &id, "s1", r#"[{"type":"text","text":"continue"}]"#)
         .unwrap();
     let r = k.drive_begin("alice", &id);
-    assert!(matches!(r, Err(KernelError::Busy(_))), "{r:?}",);
+    assert!(matches!(r, Err(KernelError::Capacity(_))), "{r:?}",);
     assert_eq!(turn(&mut k, &id), Turn::Unknown);
     let sl = slots(&mut k);
     assert_eq!(sl.head, sl.tail, "nothing waits in the FIFO");

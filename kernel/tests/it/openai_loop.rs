@@ -1189,7 +1189,7 @@ fn ac7_cancel_ends_the_stream_and_delete_removes_the_loop_and_the_wire() {
 /// at its owner's cap, is refused `busy` and waits in no FIFO, so no other origin's call sends
 /// it; the owner sends again once a slot is free, and an owner at her cap never blocks another.
 #[test]
-fn ac8_a_request_with_no_slot_is_refused_busy_and_an_owner_at_its_cap_never_blocks_another() {
+fn ac8_a_request_with_no_slot_is_refused_capacity_and_an_owner_at_its_cap_never_blocks_another() {
     let mut k = kernel();
     crate::fixture_access::put(&mut k.state, "access/carol", br#"["o"]"#.to_vec()).unwrap();
     let mut a = Vec::new();
@@ -1208,7 +1208,7 @@ fn ac8_a_request_with_no_slot_is_refused_busy_and_an_owner_at_its_cap_never_bloc
     let c = started(&mut k, "carol", "c0");
     assert!(matches!(
         k.drive_begin("carol", &c),
-        Err(KernelError::Busy(_))
+        Err(KernelError::Capacity(_))
     ));
     assert_eq!(k.queued("carol", &c).unwrap().len(), 1);
     let sl = slots(&mut k);
@@ -1225,7 +1225,7 @@ fn ac8_a_request_with_no_slot_is_refused_busy_and_an_owner_at_its_cap_never_bloc
     let a4 = started(&mut k, "alice", "a4");
     assert!(matches!(
         k.drive_begin("alice", &a4),
-        Err(KernelError::Busy(_))
+        Err(KernelError::Capacity(_))
     ));
     assert!(k.drive_begin("carol", &c).unwrap().request.is_some());
     assert_eq!(lp(&mut k, &c)["state"], "driving");

@@ -438,11 +438,27 @@ impl<S: State, H: Host> Kernel<S, H> {
                         }
                         continue;
                     }
-                    if ls.jobs >= this.limits.session_job
+                    if ls.jobs >= this.limits.session_job {
+                        break;
+                    }
+                    let wait = match ls.phase {
+                        Phase::Tools { wait } => wait,
+                        _ => None,
+                    };
+                    let earlier = this.earlier_job_waiter(cx.slots, wait.unwrap_or(cx.slots.tail));
+                    if earlier
                         || cx.slots.job >= this.limits.job
                         || cx.a.owner.job_at(cx.slots.boot) >= this.limits.owner_job
                     {
+                        if wait.is_none() {
+                            let n = this.fifo_entry(rec, cx)?;
+                            ls.phase = Phase::Tools { wait: Some(n) };
+                        }
                         break;
+                    }
+                    if let Some(n) = wait {
+                        this.driven_fifo_release(cx, n);
+                        ls.phase = Phase::Tools { wait: None };
                     }
                     let item = &ls.calls[i].item;
                     let call_id = item["call_id"].as_str().unwrap_or_default().to_string();
@@ -484,6 +500,19 @@ impl<S: State, H: Host> Kernel<S, H> {
             value: intents,
             pushes: self.flush(work, rec.live.as_deref()),
         })
+    }
+
+    fn driven_fifo_release(&mut self, cx: &mut Cx, n: u64) {
+        self.state.delete(&format!("slots/wait/{n}"));
+        while cx.slots.head < cx.slots.tail
+            && self
+                .state
+                .get(&format!("slots/wait/{}", cx.slots.head))
+                .is_none()
+        {
+            cx.slots.head += 1;
+            cx.dirty = true;
+        }
     }
 
     pub fn tool_call_end(
@@ -1280,6 +1309,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         ls: &mut LoopState,
         cx: &mut Cx,
     ) -> Result<(), KernelError> {
+        if rec.drive_active {
+            if let Phase::Tools { wait: Some(n) } = ls.phase {
+                self.driven_fifo_release(cx, n);
+                ls.phase = Phase::Tools { wait: None };
+            }
+        }
         // A live child's call is closed with the others, so the child stops too: interrupt
         // semantics, as the cleanup of 9.5 (S134 r1 F1.1: a limit or quota stop of the root
         // leaves no child running). A child its root's interrupt, cancel or delete already
