@@ -20,6 +20,7 @@ use agent_kernel::{
 };
 use futures::future::{AbortHandle, Abortable, Either, select};
 use futures::pin_mut;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,149 @@ struct Export;
 
 thread_local! {
     static ACCESS_LEASES: RefCell<HashMap<String, AbortHandle>> = RefCell::new(HashMap::new());
+    static ACTIVE_ROLES: RefCell<HashMap<String, (String, u64)>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_ROLE_CLAIM: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct RoleLive {
+    owner: String,
+    key: String,
+    session: String,
+    turn: u64,
+    generation: u64,
+    claim: String,
+    beat_ms: u64,
+}
+
+fn clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn role_live_key(session: &str) -> String {
+    format!("role-live/{session}")
+}
+fn role_timer_id(session: &str, claim: &str) -> String {
+    format!("role-watch/{session}/{claim}")
+}
+
+fn role_live_begin(
+    owner: &str,
+    key: &str,
+    session: &str,
+    turn: u64,
+) -> Result<(), sessions::Error> {
+    let generation = host_info::generation()
+        .map_err(|e| sessions::Error::Backend(format!("generation: {e:?}")))?;
+    let claim = format!(
+        "{generation}-{}",
+        NEXT_ROLE_CLAIM.fetch_add(1, Ordering::Relaxed)
+    );
+    let live = RoleLive {
+        owner: owner.into(),
+        key: key.into(),
+        session: session.into(),
+        turn,
+        generation,
+        claim: claim.clone(),
+        beat_ms: clock_ms(),
+    };
+    let bytes = serde_json::to_vec(&live)
+        .map_err(|e| sessions::Error::Backend(format!("role claim: {e}")))?;
+    state::put(&role_live_key(session), &bytes)
+        .map_err(|e| sessions::Error::Backend(format!("role claim: {e:?}")))?;
+    state::commit().map_err(|e| sessions::Error::Backend(format!("role claim: {e:?}")))?;
+    timers::after(&role_timer_id(session, &claim), 1_000)
+        .map_err(|e| sessions::Error::Backend(format!("role timer: {e:?}")))?;
+    ACTIVE_ROLES.with(|roles| {
+        roles
+            .borrow_mut()
+            .insert(session.into(), (claim, clock_ms()));
+    });
+    Ok(())
+}
+
+fn role_live_beat(session: &str) -> Result<(), sessions::Error> {
+    let active = ACTIVE_ROLES.with(|roles| roles.borrow().get(session).cloned());
+    let Some((claim, last_beat)) = active else {
+        return Ok(());
+    };
+    if clock_ms().saturating_sub(last_beat) < 500 {
+        return Ok(());
+    }
+    // A commit also renews the host's read snapshot after another call changed state.
+    state::commit().map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?;
+    let Some(bytes) = state::get(&role_live_key(session))
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?
+    else {
+        return Ok(());
+    };
+    let mut live: RoleLive = serde_json::from_slice(&bytes)
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e}")))?;
+    if live.claim != claim {
+        return Ok(());
+    }
+    live.beat_ms = clock_ms();
+    let bytes = serde_json::to_vec(&live)
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e}")))?;
+    state::put(&role_live_key(session), &bytes)
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?;
+    state::commit().map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?;
+    ACTIVE_ROLES.with(|roles| {
+        if let Some((current, last)) = roles.borrow_mut().get_mut(session) {
+            if current == &claim {
+                *last = live.beat_ms;
+            }
+        }
+    });
+    Ok(())
+}
+
+fn role_live_finish(session: &str) {
+    let claim =
+        ACTIVE_ROLES.with(|roles| roles.borrow_mut().remove(session).map(|(claim, _)| claim));
+    let _ = state::delete(&role_live_key(session));
+    let _ = state::commit();
+    if let Some(claim) = claim {
+        let _ = timers::cancel(&role_timer_id(session, &claim));
+    }
+}
+
+fn role_timer_fired(id: &str) {
+    let Some((session, claim)) = id
+        .strip_prefix("role-watch/")
+        .and_then(|part| part.split_once('/'))
+    else {
+        return;
+    };
+    if state::commit().is_err() {
+        return;
+    }
+    let Ok(Some(bytes)) = state::get(&role_live_key(session)) else {
+        return;
+    };
+    let Ok(live) = serde_json::from_slice::<RoleLive>(&bytes) else {
+        return;
+    };
+    if live.session != session
+        || live.claim != claim
+        || host_info::generation().ok() != Some(live.generation)
+    {
+        return;
+    }
+    if clock_ms().saturating_sub(live.beat_ms) < 2_000 {
+        let _ = timers::after(id, 1_000);
+        return;
+    }
+    let failure = agent_kernel::RoleFailure::Failed("cancelled: caller dropped role turn".into());
+    let _ =
+        run(|k| Ok(k.role_turn_finish(&live.owner, &live.key, session, live.turn, Err(failure))));
+    let _ = state::delete(&role_live_key(session));
+    let _ = state::commit();
 }
 
 crate::export!(Export with_types_in crate);
@@ -445,6 +589,7 @@ async fn await_step<T>(
                 ));
             }
             Either::Right((false, _)) => {
+                role_live_beat(session)?;
                 if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
                     return Err(sessions::Error::Backend(format!("turn stopped: {stop:?}")));
                 }
@@ -572,6 +717,7 @@ async fn drive_claude(
         let bytes = match select(next, wake).await {
             Either::Left((bytes, _)) => bytes,
             Either::Right((false, _)) => {
+                role_live_beat(session)?;
                 deliver_claude_answers(
                     owner,
                     session,
@@ -627,6 +773,7 @@ async fn drive_claude(
             )
             .await?;
         }
+        role_live_beat(session)?;
         if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
             return match stop {
                 Stop::Completed => Ok(()),
@@ -785,8 +932,13 @@ async fn drive_openai(
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
-                monotonic_clock::wait_for(until.saturating_sub(now).saturating_mul(1_000_000))
-                    .await;
+                await_step(
+                    monotonic_clock::wait_for(until.saturating_sub(now).saturating_mul(1_000_000)),
+                    owner,
+                    session,
+                    turn,
+                )
+                .await?;
                 let resumed = run_client(|k| k.drive_openai_end(owner, session, turn, None))
                     .map_err(map::error)?;
                 next = resumed.value.unwrap_or(OpenAiNext::Done);
@@ -977,6 +1129,7 @@ async fn drive_openai(
             let byte = await_step(body.next(), owner, session, turn).await?;
             let Some(byte) = byte else { break };
             frame.push(byte);
+            role_live_beat(session)?;
             if frame.len() > 2_000_000 {
                 continuation = Some(
                     run_client(|k| {
@@ -1035,9 +1188,17 @@ async fn drive_openai(
 
 async fn drive_session(owner: &str, session: &str) -> Result<(), sessions::Error> {
     let intent = run_client(|k| k.drive_begin(owner, session)).map_err(map::error)?;
+    drive_intent(owner, &intent).await
+}
+
+async fn drive_intent(
+    owner: &str,
+    intent: &agent_kernel::DriveIntent,
+) -> Result<(), sessions::Error> {
+    let session = &intent.session;
     let result = match intent.backend {
-        Backend::Claude => drive_claude(owner, &intent).await,
-        Backend::Openai => drive_openai(owner, &intent).await,
+        Backend::Claude => drive_claude(owner, intent).await,
+        Backend::Openai => drive_openai(owner, intent).await,
     };
     if let Err(error) = &result {
         finish_drive(
@@ -1107,9 +1268,44 @@ impl sessions::Guest for Export {
                 result.map(map::role_answer).map_err(map::role_failure)
             }
             agent_kernel::RoleBegin::Pending { session, turn, .. } => {
-                let result = match drive_session(&owner, &session).await {
-                    Ok(()) => run_client(|k| Ok(k.role_turn_final_text(&owner, &session, turn)))
-                        .map_err(|error| sessions::RoleError::Failed(error.to_string()))?,
+                let claim = run_client(|k| k.drive_begin(&owner, &session)).map_err(map::error);
+                let result = match claim {
+                    Ok(intent) => {
+                        if intent.turn != turn {
+                            return Err(sessions::RoleError::Failed(
+                                "role turn claim changed".into(),
+                            ));
+                        }
+                        let driven = match role_live_begin(&owner, &key, &session, turn) {
+                            Ok(()) => drive_intent(&owner, &intent).await,
+                            Err(error) => {
+                                finish_drive(
+                                    &owner,
+                                    &session,
+                                    turn,
+                                    DriveOutcome::Failed(format!("{error:?}")),
+                                );
+                                Err(error)
+                            }
+                        };
+                        let result = match driven {
+                            Ok(()) => run_client(|k| {
+                                Ok(k.role_turn_final_text(&owner, &session, turn))
+                            })
+                            .map_err(|error| sessions::RoleError::Failed(error.to_string()))?,
+                            Err(error) => Err(role_drive_error(error)),
+                        };
+                        let finished = run_client(|k| {
+                            Ok(k.role_turn_finish(&owner, &key, &session, turn, result))
+                        });
+                        if finished.is_ok() {
+                            role_live_finish(&session);
+                        }
+                        return finished
+                            .map_err(|error| sessions::RoleError::Failed(error.to_string()))?
+                            .map(map::role_answer)
+                            .map_err(map::role_failure);
+                    }
                     Err(sessions::Error::Busy) => {
                         // Another invocation owns the pending key's drive. Wait for its
                         // same-step terminal result without claiming another provider call.
@@ -1428,6 +1624,10 @@ impl manage::Guest for Export {
 
 impl timer_sink::Guest for Export {
     async fn fired(id: String) {
+        if id.starts_with("role-watch/") {
+            role_timer_fired(&id);
+            return;
+        }
         let _ = run(|k| Ok(k.timer(&id)));
     }
 }
