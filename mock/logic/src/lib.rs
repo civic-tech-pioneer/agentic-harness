@@ -285,11 +285,16 @@ fn user_turn(s: &mut Session, input: &str) {
     s.turn = running.to_string();
     entry(s, "turn", running);
 }
-fn wire_entry(e: &str) -> Vec<u8> {
-    let entry: serde_json::Value = serde_json::from_str(e).unwrap();
-    serde_json::json!({"type":"entry","entry":entry})
+const REPLAY_ENTRIES: usize = 128;
+const REPLAY_BYTES: usize = 2 * 1024 * 1024;
+fn watane_item(item: serde_json::Value) -> Vec<u8> {
+    serde_json::json!({"_meta":{"watane":item}})
         .to_string()
         .into_bytes()
+}
+fn wire_entry(e: &str) -> Vec<u8> {
+    let entry: serde_json::Value = serde_json::from_str(e).unwrap();
+    watane_item(serde_json::json!({"type":"entry","entry":entry}))
 }
 fn stream_error(e: &Error) -> (&'static str, String) {
     match e {
@@ -303,29 +308,29 @@ fn attachment_items(session: &str, after: u64) -> Vec<Vec<u8>> {
     match get(&d, session) {
         Err(e) => {
             let (code, message) = stream_error(&e);
-            vec![
-                serde_json::json!({"type":"error","code":code,"message":message})
-                    .to_string()
-                    .into_bytes(),
-            ]
+            vec![watane_item(
+                serde_json::json!({"type":"error","code":code,"message":message}),
+            )]
         }
-        Ok(s) if s.entries.len() as u64 > after.saturating_add(256) => vec![
-            serde_json::json!({"type":"error","code":"behind","message":"replay window exceeded"})
-                .to_string()
-                .into_bytes(),
-        ],
         Ok(s) => {
+            let replay = s.entries.iter().skip(after as usize).collect::<Vec<_>>();
+            if replay.len() > REPLAY_ENTRIES
+                || replay.iter().map(|e| e.len()).sum::<usize>() > REPLAY_BYTES
+            {
+                return vec![watane_item(serde_json::json!({
+                    "type":"error", "code":"behind",
+                    "message":"Read pages before attaching", "through":s.entries.len()
+                }))];
+            }
             let mut out: Vec<Vec<u8>> = s
                 .entries
                 .iter()
                 .skip(after as usize)
                 .map(|e| wire_entry(e))
                 .collect();
-            out.push(
-                serde_json::json!({"type":"synced","through":s.entries.len()})
-                    .to_string()
-                    .into_bytes(),
-            );
+            out.push(watane_item(
+                serde_json::json!({"type":"synced","through":s.entries.len()}),
+            ));
             out
         }
     }
@@ -1331,19 +1336,22 @@ mod review_tests {
             .collect();
         assert_eq!(json.len(), 5);
         for (i, item) in json.iter().enumerate().take(4) {
-            assert_eq!(item["entry"]["i"], i + 1);
+            assert_eq!(item["_meta"]["watane"]["entry"]["i"], i + 1);
         }
-        assert_eq!(json[4]["type"], "synced");
+        assert_eq!(json[4]["_meta"]["watane"]["type"], "synced");
         fake::who("local/other");
         let error: serde_json::Value =
             serde_json::from_slice(&attachment_items(&id, 0)[0]).unwrap();
-        assert_eq!(error["type"], "error");
+        assert_eq!(error["_meta"]["watane"]["type"], "error");
     }
     #[test]
     fn s424_r2_attach_items_follow_technical_9_4_wire() {
         setup();
         let id = ready(<Mock as Guest>::start(
-            "wire".into(), "rater".into(), "{}".into(), IN1.into(),
+            "wire".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
         ))
         .unwrap();
         let items = attachment_items(&id, 0);
@@ -1354,7 +1362,8 @@ mod review_tests {
         }
         assert_eq!(items.len(), 5);
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&items[4]).unwrap()["_meta"]["watane"]["through"],
+            serde_json::from_slice::<serde_json::Value>(&items[4]).unwrap()["_meta"]["watane"]
+                ["through"],
             4
         );
 
@@ -1369,7 +1378,10 @@ mod review_tests {
         let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
         assert_eq!(item["_meta"]["watane"]["type"], "error");
         assert_eq!(item["_meta"]["watane"]["code"], "behind");
-        assert_eq!(item["_meta"]["watane"]["message"], "Read pages before attaching");
+        assert_eq!(
+            item["_meta"]["watane"]["message"],
+            "Read pages before attaching"
+        );
         assert_eq!(item["_meta"]["watane"]["through"], 129);
 
         let mut d = load();
@@ -1739,7 +1751,7 @@ mod review_tests {
         ));
         let refused = attachment_items(&a, 0);
         let message: serde_json::Value = serde_json::from_slice(&refused[0]).unwrap();
-        assert_eq!(message["type"], "error");
+        assert_eq!(message["_meta"]["watane"]["type"], "error");
         assert!(matches!(
             ready(<Mock as Guest>::say(a.clone(), "other".into(), IN2.into())),
             Err(Error::NotOwner)

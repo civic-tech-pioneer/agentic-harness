@@ -48,7 +48,7 @@ async function capture(page) {
       const items = window.__c5streams.get(message.stream) ?? [];
       if (message.type === "stream") {
         const event = JSON.parse(new TextDecoder().decode(new Uint8Array(message.value)));
-        items.push(event._meta?.watane ?? event);
+        items.push(event);
       } else {
         items.push({ type: "stream-end" });
       }
@@ -56,7 +56,15 @@ async function capture(page) {
     });
   });
 }
-const streamItems = (page, id) => page.evaluate((stream) => window.__c5streams.get(stream) ?? [], id);
+const streamItems = async (page, id) => {
+  const items = await page.evaluate((stream) => window.__c5streams.get(stream) ?? [], id);
+  return items.map((event) => {
+    if (event.type === "stream-end") return event;
+    assert.ok(event._meta?.watane && typeof event._meta.watane.type === "string",
+      `C5 attach item lacks _meta.watane envelope: ${JSON.stringify(event)}`);
+    return event._meta.watane;
+  });
+};
 async function attached(page, fn, args) {
   const result = await call(page, fn, args);
   assert.equal(typeof result?.stream, "string", `${fn}: direct byte stream id`);
