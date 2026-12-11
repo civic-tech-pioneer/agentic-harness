@@ -241,19 +241,27 @@ mod tests {
         let item: serde_json::Value = serde_json::from_slice(&not_owner_item()).unwrap();
         assert_eq!(
             item,
-            serde_json::json!({"type":"error","code":"not-owner","message":"only the kernel may read this session"})
+            serde_json::json!({"type":"error","code":"not-owner","message":"caller is not the kernel"})
         );
     }
 
     #[test]
-    fn ac3_consent_withdrawal_cause_reaches_final_item() {
-        let item: serde_json::Value = serde_json::from_slice(&end_item(&end_cause(Err(
-            End::ConsentRefused("workspace".into()),
-        ))))
-        .unwrap();
-        assert_eq!(
-            item,
-            serde_json::json!({"type":"provider-ended","cause":"consent-refused:workspace"})
-        );
+    fn ac3_host_end_codes_and_details_reach_final_item() {
+        use watane::host::claude_types::VersionNeed;
+        let cases = [
+            (Ok(()), "closed", ""),
+            (Err(End::Closed), "closed", ""),
+            (Err(End::Cancelled), "cancelled", ""),
+            (Err(End::Gone), "gone", ""),
+            (Err(End::Mismatch("launch.tools".into())), "mismatch", "launch.tools"),
+            (Err(End::NoBinary), "no-binary", ""),
+            (Err(End::Version(VersionNeed { found: "1.2".into(), need: "2.0".into() })), "version", "found 1.2; need 2.0"),
+            (Err(End::ConsentRefused("workspace".into())), "consent-refused", "workspace"),
+            (Err(End::Failed("host detail: timeout".into())), "failed", "host detail: timeout"),
+        ];
+        for (end, cause, message) in cases {
+            let item: serde_json::Value = serde_json::from_slice(&end_item(&end_cause(end))).unwrap();
+            assert_eq!(item, serde_json::json!({"type":"provider-ended","cause":cause,"message":message}));
+        }
     }
 }
