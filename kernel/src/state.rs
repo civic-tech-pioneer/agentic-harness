@@ -9,6 +9,39 @@ pub const MAX_VALUE: usize = 4 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge(pub usize);
 
+/// A state operation that cannot be treated as an absent key or successful write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateError {
+    Conflict,
+    Refused(String),
+    TooLarge(usize),
+}
+
+/// Fallible host-state operations used while the native callers migrate to the 0.2.0 seam.
+/// A `commit` is the durable point; adapters must keep staged writes invisible until it succeeds.
+pub trait TryState {
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError>;
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError>;
+    fn try_delete(&mut self, key: &str) -> Result<(), StateError>;
+    fn try_commit(&mut self) -> Result<(), StateError>;
+}
+
+/// Retry one state-only step from fresh reads. The closure must perform no external effect;
+/// a conflict can rerun it, while a refusal immediately fails closed.
+pub fn retry_state_step<S, T>(
+    state: &mut S,
+    attempts: usize,
+    mut step: impl FnMut(&mut S) -> Result<T, StateError>,
+) -> Result<T, StateError> {
+    for _ in 0..attempts {
+        match step(state) {
+            Err(StateError::Conflict) => continue,
+            answer => return answer,
+        }
+    }
+    Err(StateError::Conflict)
+}
+
 /// Host state as the kernel sees it: get, put, delete; nothing else.
 pub trait State {
     /// `&mut`: a counting state counts reads.
@@ -96,6 +129,23 @@ impl State for MemState {
     }
 }
 
+impl TryState for MemState {
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+        Ok(self.get(key))
+    }
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+        self.put(key, value)
+            .map_err(|error| StateError::TooLarge(error.0))
+    }
+    fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+        self.delete(key);
+        Ok(())
+    }
+    fn try_commit(&mut self) -> Result<(), StateError> {
+        Ok(())
+    }
+}
+
 /// A state that keeps a call's writes to itself until `commit` (TECHNICAL 2.1, "A failed call
 /// commits nothing", S32 R1): `get` sees them, the inner state does not, and `discard` drops them.
 #[derive(Debug)]
@@ -141,6 +191,26 @@ impl<S: State> Buffered<S> {
     }
 }
 
+impl<S: State + TryState> Buffered<S> {
+    /// Apply a call's writes to a transactional inner state, then make them durable.
+    /// An error is returned with the inner state so the caller can abort its transaction.
+    pub fn commit_fallible(mut self) -> Result<S, (StateError, S)> {
+        for (key, value) in std::mem::take(&mut self.writes) {
+            let result = match value {
+                Some(value) => self.inner.try_put(&key, value),
+                None => self.inner.try_delete(&key),
+            };
+            if let Err(error) = result {
+                return Err((error, self.inner));
+            }
+        }
+        if let Err(error) = self.inner.try_commit() {
+            return Err((error, self.inner));
+        }
+        Ok(self.inner)
+    }
+}
+
 impl<S: State> State for Buffered<S> {
     fn get(&mut self, key: &str) -> Option<Vec<u8>> {
         match self.last.get(key) {
@@ -159,5 +229,129 @@ impl<S: State> State for Buffered<S> {
 
     fn delete(&mut self, key: &str) {
         self.write(key, None);
+    }
+}
+
+#[cfg(test)]
+mod fallible_tests {
+    use super::*;
+
+    #[derive(Default, Debug)]
+    struct Transaction {
+        stored: BTreeMap<String, Vec<u8>>,
+        staged: BTreeMap<String, Option<Vec<u8>>>,
+        log: Vec<String>,
+        commit_error: Option<StateError>,
+    }
+    impl State for Transaction {
+        fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+            self.staged
+                .get(key)
+                .cloned()
+                .flatten()
+                .or_else(|| self.stored.get(key).cloned())
+        }
+        fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), TooLarge> {
+            self.staged.insert(key.into(), Some(value));
+            Ok(())
+        }
+        fn delete(&mut self, key: &str) {
+            self.staged.insert(key.into(), None);
+        }
+    }
+    impl TryState for Transaction {
+        fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+            Ok(self.get(key))
+        }
+        fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+            self.log.push(format!("put:{key}"));
+            self.put(key, value).map_err(|e| StateError::TooLarge(e.0))
+        }
+        fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+            self.log.push(format!("delete:{key}"));
+            self.delete(key);
+            Ok(())
+        }
+        fn try_commit(&mut self) -> Result<(), StateError> {
+            self.log.push("commit".into());
+            if let Some(error) = self.commit_error.take() {
+                return Err(error);
+            }
+            for (key, value) in std::mem::take(&mut self.staged) {
+                match value {
+                    Some(value) => {
+                        self.stored.insert(key, value);
+                    }
+                    None => {
+                        self.stored.remove(&key);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ac1_failed_commit_does_not_make_staged_writes_visible() {
+        let inner = Transaction {
+            commit_error: Some(StateError::Refused("storage".into())),
+            ..Default::default()
+        };
+        let mut buffered = Buffered::new(inner);
+        buffered.put("intent", b"effect".to_vec()).unwrap();
+        let (error, inner) = buffered.commit_fallible().unwrap_err();
+        assert_eq!(error, StateError::Refused("storage".into()));
+        assert!(!inner.stored.contains_key("intent"));
+        assert_eq!(inner.log, ["put:intent", "commit"]);
+    }
+
+    #[test]
+    fn ac2_commit_is_after_all_writes_and_before_publication() {
+        let mut buffered = Buffered::new(Transaction::default());
+        buffered.put("intent", b"effect".to_vec()).unwrap();
+        buffered.delete("old");
+        let mut inner = buffered.commit_fallible().unwrap();
+        inner.log.push("publish".into());
+        assert_eq!(inner.log, ["put:intent", "delete:old", "commit", "publish"]);
+        assert_eq!(inner.stored.get("intent"), Some(&b"effect".to_vec()));
+    }
+
+    #[derive(Default)]
+    struct Faults {
+        reads: u8,
+        effects: u8,
+    }
+
+    #[test]
+    fn ac3_conflict_retries_from_a_fresh_read_without_effect() {
+        let mut state = Faults::default();
+        let result = retry_state_step(&mut state, 3, |state| {
+            state.reads += 1;
+            if state.reads == 1 {
+                Err(StateError::Conflict)
+            } else {
+                Ok(state.reads)
+            }
+        });
+        assert_eq!(result, Ok(2));
+        assert_eq!(state.reads, 2);
+        assert_eq!(state.effects, 0);
+    }
+
+    #[test]
+    fn ac3_refusal_and_exhaustion_are_named_once() {
+        let mut state = Faults::default();
+        let refusal = retry_state_step(&mut state, 3, |state| {
+            state.reads += 1;
+            Err::<(), _>(StateError::Refused("limit-state-size".into()))
+        });
+        assert_eq!(refusal, Err(StateError::Refused("limit-state-size".into())));
+        assert_eq!(state.reads, 1);
+        let exhaustion = retry_state_step(&mut state, 2, |state| {
+            state.reads += 1;
+            Err::<(), _>(StateError::Conflict)
+        });
+        assert_eq!(exhaustion, Err(StateError::Conflict));
+        assert_eq!(state.reads, 3);
     }
 }
