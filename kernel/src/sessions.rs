@@ -1659,6 +1659,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         } else if let Some(p) = rec.active_page {
             active::set_boot(&mut self.state, p, &rec.id, slots.boot)?;
         }
+        if rec.backend == "claude" {
+            // A provider task and its claim belong to the previous boot.
+            rec.drive_active = false;
+            rec.claude_launching = false;
+            rec.claude_consent = None;
+        }
         for s in stale_streams {
             self.state.delete(&stream_key(&s));
             self.drop_adapter(&s);
@@ -1677,7 +1683,11 @@ impl<S: State, H: Host> Kernel<S, H> {
             && matches!(rec.turn, Turn::Paused { .. })
         {
             self.openai_restart_paused(rec, a, slots, work, now)?;
+            rec.drive_active = false;
             self.sync_active(rec, slots, true)?;
+        } else if rec.backend == "openai" && matches!(rec.turn, Turn::Paused { .. }) {
+            // A root's durable usage pause keeps its owner drive claim and reset time.
+            // The due owner timer only wakes that drive; it issues no request itself.
         } else if rec.backend == "openai" && rec.turn.is_active() {
             self.openai_restart(rec, a, slots, work, now)?;
             rec.drive_active = false;
@@ -3026,6 +3036,9 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<DriveIntent, KernelError> {
         let mut slots = self.begin()?;
         let mut rec = self.load_owned(caller, session)?;
+        let mut acct = self.accounts(caller);
+        let mut work = Work::default();
+        self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
         if !self.may_work(caller, &rec) {
             return Err(self.work_access_error(caller, &rec));
         }
@@ -3042,7 +3055,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             .backend
             .parse::<Backend>()
             .map_err(KernelError::Backend)?;
-        let mut acct = self.accounts(caller);
         self.refuse_past(&acct)?;
         Self::room(&rec)?;
         active::check_room(&slots)?;
@@ -3069,7 +3081,65 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         let request =
             if backend == Backend::Openai && self.loop_for(&rec).policy.toolsets.is_empty() {
-                Some(self.openai_drive_request(&rec, Some(&next.input))?)
+                match self.openai_drive_request(&rec, Some(&next.input)) {
+                    Ok(request) => Some(request),
+                    Err(KernelError::TooLarge(_)) => {
+                        q.take_oldest();
+                        q.save(&mut self.state, session)?;
+                        let now = self.host.now();
+                        rec.drive_turn += 1;
+                        rec.drive_active = true;
+                        self.openai_drive_start(&rec, &next.input, rec.drive_turn)?;
+                        self.start_turn(
+                            &mut rec,
+                            acct.past,
+                            next.input.clone(),
+                            false,
+                            None,
+                            now,
+                            &mut work,
+                        )?;
+                        let mut ls = self.loop_load(session).ok_or_else(|| {
+                            KernelError::Backend("OpenAI loop state is missing".into())
+                        })?;
+                        ls.too_large = true;
+                        let past = acct.past;
+                        let mut cx = Cx {
+                            slots: &mut slots,
+                            a: &mut acct,
+                            work: &mut work,
+                            past,
+                            now,
+                            dirty: false,
+                        };
+                        self.end_turn(
+                            &mut rec,
+                            &mut ls,
+                            &mut cx,
+                            Stop::Failed {
+                                error: "too-large".into(),
+                                cause: None,
+                            },
+                        )?;
+                        if cx.dirty {
+                            slots.save(&mut self.state)?;
+                        }
+                        self.loop_save(session, &ls)?;
+                        rec.updated = now;
+                        work.pushes.push(Push::of(session, q.push_value()));
+                        self.finish(Some(&mut rec), &mut acct)?;
+                        self.flush(work, rec.live.as_deref());
+                        return Ok(DriveIntent {
+                            session: session.into(),
+                            turn: rec.drive_turn,
+                            backend,
+                            input: next.input,
+                            launch: None,
+                            request: None,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 None
             };
@@ -3084,16 +3154,15 @@ impl<S: State, H: Host> Kernel<S, H> {
         rec.drive_turn += 1;
         rec.drive_active = true;
         if backend == Backend::Claude {
+            rec.claude_launching = true;
+            rec.claude_consent = None;
             slots.provider += 1;
             acct.owner.open_provider(slots.boot);
-            slots.save(&mut self.state)?;
         } else {
             self.openai_drive_start(&rec, &next.input, rec.drive_turn)?;
             slots.request += 1;
             acct.owner.open_request(slots.boot);
-            slots.save(&mut self.state)?;
         }
-        let mut work = Work::default();
         self.turn_to(
             &mut rec,
             acct.past,
@@ -3104,10 +3173,15 @@ impl<S: State, H: Host> Kernel<S, H> {
             now,
             &mut work,
         )?;
-        self.sync_active(&mut rec, &mut slots, false)?;
-        if self.sync_timer(&rec, &mut slots, &mut acct, &before_deadlines, now, false) {
-            slots.save(&mut self.state)?;
-        }
+        let boot = slots.boot;
+        rec.active_page = Some(active::add_deferred(
+            &mut self.state,
+            &mut slots,
+            &rec.id,
+            boot,
+        )?);
+        self.sync_timer(&rec, &mut slots, &mut acct, &before_deadlines, now, false);
+        slots.save(&mut self.state)?;
         rec.updated = now;
         work.pushes.push(Push::of(session, q.push_value()));
         self.seal(&mut rec)?;
@@ -3865,10 +3939,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         if !self.sync_active(rec, cx.slots, was)? && freed {
             cx.slots.save(&mut self.state)?;
         }
-        cx.work.requests.push(Request::Cancel {
-            session: rec.id.clone(),
-            stream: provider.unwrap_or_default(),
-        });
+        if let Some(stream) = provider {
+            cx.work.requests.push(Request::Cancel {
+                session: rec.id.clone(),
+                stream,
+            });
+        }
         if was || closed {
             rec.updated = now;
         }
@@ -4666,6 +4742,14 @@ impl<S: State, H: Host> Kernel<S, H> {
                     .map(|what| crate::record::Activity::Consent { what });
             }
         }
+        if rec.backend == "claude" && rec.drive_active {
+            if let Turn::Running { activity, .. } = &mut turn {
+                *activity = rec
+                    .claude_consent
+                    .clone()
+                    .map(|what| crate::record::Activity::Consent { what });
+            }
+        }
         Ok(AttachSnapshot {
             replay,
             through: meta.last,
@@ -4897,23 +4981,45 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut work = Work::default();
         match event {
             ProviderEvent::Consent(what) => {
+                let late = stream.is_none() && what.is_some() && !rec.claude_launching;
+                if stream.is_none() && !late {
+                    rec.claude_consent = what.clone();
+                }
                 if let Turn::Running { since, .. } = rec.turn {
-                    let activity = what.map(|what| crate::record::Activity::Consent { what });
-                    work.pushes.push(Push::of(
-                        &rec.id,
-                        turn_push(&Turn::Running { since, activity }),
-                    ));
+                    if !late {
+                        let activity = what.map(|what| crate::record::Activity::Consent { what });
+                        work.pushes.push(Push::of(
+                            &rec.id,
+                            turn_push(&Turn::Running { since, activity }),
+                        ));
+                    }
                 }
             }
             ProviderEvent::Turn(t) => self.change_turn(&mut rec, past, t, now, &mut work)?,
-            ProviderEvent::Workspace(id) => match rec.workspace.as_deref() {
-                None => rec.workspace = Some(id),
-                Some(kept) if kept == id => {}
-                Some(_) => {
-                    let raw = json!({"type": "initialized", "workspace": id});
-                    self.unknown_entry(&mut rec, past, raw, now, &mut work)?;
+            ProviderEvent::Workspace(id) => {
+                if stream.is_none() {
+                    rec.claude_launching = false;
+                    if rec.claude_consent.take().is_some() {
+                        if let Turn::Running { since, .. } = rec.turn {
+                            work.pushes.push(Push::of(
+                                &rec.id,
+                                turn_push(&Turn::Running {
+                                    since,
+                                    activity: None,
+                                }),
+                            ));
+                        }
+                    }
                 }
-            },
+                match rec.workspace.as_deref() {
+                    None => rec.workspace = Some(id),
+                    Some(kept) if kept == id => {}
+                    Some(_) => {
+                        let raw = json!({"type": "initialized", "workspace": id});
+                        self.unknown_entry(&mut rec, past, raw, now, &mut work)?;
+                    }
+                }
+            }
             ProviderEvent::ClaudeSession(uuid) => rec.claude_uuid = Some(uuid),
             ProviderEvent::Folder(cwd) => {
                 if !rec.init_seen {

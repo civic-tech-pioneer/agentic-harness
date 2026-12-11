@@ -7,6 +7,7 @@
 
 use crate::adapters::responses;
 use crate::error::KernelError;
+use crate::openai::answer::Failure;
 use crate::openai::run::{Cx, LoopState, OpenAiNext, Pending, Phase};
 use crate::openai::skill::{self, SKILL};
 use crate::openai::task::TASK;
@@ -255,7 +256,18 @@ impl<S: State, H: Host> Kernel<S, H> {
         turn: u64,
         cause: &str,
     ) -> Result<Called<Option<OpenAiNext>>, KernelError> {
-        self.drive_openai_end(owner, session, turn, Some(cause))
+        self.driven_step(owner, session, turn, |this, rec, ls, cx| {
+            this.drive_release(cx, rec);
+            if let Some(what) = consent_pending(cause) {
+                ls.consent = Some(what);
+            }
+            let failure = if cause.starts_with("consent-pending(") || cause == "opening toolset" {
+                Failure::Retryable(cause.to_owned())
+            } else {
+                Failure::Fatal(cause.to_owned())
+            };
+            this.apply_failure(rec, ls, cx, failure)
+        })
     }
 
     pub fn toolset_begin(

@@ -107,6 +107,9 @@ pub struct LoopState {
     /// Completed model steps of the turn, for `max-turns` (9.7 "Limits").
     #[serde(skip_serializing_if = "is_zero32")]
     pub turn_steps: u32,
+    /// Original absolute turn deadline while a usage pause owns the only session timer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_turn_deadline: Option<u64>,
     /// Failed or denied calls in a row, for `max-tool-errors`; a success resets it.
     #[serde(skip_serializing_if = "is_zero32")]
     pub tool_errors_in_a_row: u32,
@@ -173,6 +176,7 @@ impl LoopState {
         self.turn_tokens = 0;
         self.turn_calls = 0;
         self.turn_steps = 0;
+        self.paused_turn_deadline = None;
         self.tool_errors_in_a_row = 0;
         self.summary = false;
     }
@@ -584,6 +588,18 @@ impl<S: State, H: Host> Kernel<S, H> {
             None => 0,
         };
         let now = self.host.now();
+        if ls.paused_turn_deadline.is_some_and(|at| now >= at) {
+            self.drive_end(
+                owner,
+                session,
+                turn,
+                crate::sessions::DriveOutcome::Limit("turn-deadline".into()),
+            )?;
+            return Ok(Called {
+                value: Some(OpenAiNext::Done),
+                pushes: Vec::new(),
+            });
+        }
         if now < at {
             return Ok(Called {
                 value: Some(OpenAiNext::WaitUntil(at)),
@@ -606,6 +622,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         let before = rec.deadlines.clone();
         if let Some(deadline) = deadline {
             rec.deadlines.retain(|d| d.what != deadline);
+        }
+        if let Some(at) = ls.paused_turn_deadline.take() {
+            rec.add_deadline(Deadline {
+                what: "turn-deadline".into(),
+                at,
+            })?;
         }
         ls.phase = Phase::Driving { turn, attempt };
         ls.drive_status = None;
@@ -639,7 +661,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         })
     }
 
-    fn drive_release(&mut self, cx: &mut Cx, rec: &Record) {
+    pub(crate) fn drive_release(&mut self, cx: &mut Cx, rec: &Record) {
         if rec.boot == cx.slots.boot {
             cx.slots.request = cx.slots.request.saturating_sub(1);
             cx.a.owner.close_request(cx.slots.boot);
@@ -748,6 +770,12 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         let mut ls = self.loop_for(rec);
         ls.reset_turn();
+        if ls.too_large {
+            let summary = self.summary_text(rec);
+            ls.wire
+                .restart_from_summary(&mut self.state, &rec.id, &summary)?;
+            ls.too_large = false;
+        }
         let input = user_message(&input_text(input));
         if ls.calls.iter().any(|c| c.st == CallState::Reissue) {
             ls.held.push(input);
@@ -1448,6 +1476,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         cx: &mut Cx,
         until: Option<u64>,
     ) -> Result<(), KernelError> {
+        ls.paused_turn_deadline = rec
+            .deadlines
+            .iter()
+            .find(|d| d.what == "turn-deadline")
+            .map(|d| d.at);
         rec.deadlines
             .retain(|d| d.what != RETRY && d.what != RESUME && d.what != "turn-deadline");
         let at = until
@@ -1496,7 +1529,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(())
     }
 
-    fn apply_failure(
+    pub(crate) fn apply_failure(
         &mut self,
         rec: &mut Record,
         ls: &mut LoopState,
