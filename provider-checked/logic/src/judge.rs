@@ -1,7 +1,10 @@
 //! The judge call of the checked provider (TECHNICAL 10 "Judge call"): the System One request, the
 //! reading of its answer and the mapping to a verdict. Pure functions; no host call lives here.
 
+use crate::wasi::http::types::{Fields, Method, Request, Response, Scheme};
+use crate::{wit_future, wit_stream};
 use serde_json::{Value, json};
+use wit_bindgen::rt::async_support::spawn_local;
 
 /// The judge's origin, fixed when the provider is built (`JUDGE_ORIGIN`); `mod.toml` `[http]` names its host.
 pub const ORIGIN: &str = match option_env!("JUDGE_ORIGIN") {
@@ -105,6 +108,57 @@ pub fn request(origin: &str, state: &Value) -> String {
         "account": "judge",
     })
     .to_string()
+}
+
+/// Send one account-bound request. The host supplies the participant's key.
+pub async fn send(state: &Value) -> Result<(u64, Vec<u8>), String> {
+    let envelope: Value =
+        serde_json::from_str(&request(ORIGIN, state)).map_err(|e| e.to_string())?;
+    let url = envelope["url"].as_str().ok_or("judge url")?;
+    let body = envelope["body"]
+        .as_str()
+        .ok_or("judge body")?
+        .as_bytes()
+        .to_vec();
+    let (_, rest) = url.split_once("://").ok_or("judge url")?;
+    let (authority, path) = rest.split_once('/').ok_or("judge url")?;
+    let headers = Fields::from_list(&[("content-type".into(), b"application/json".to_vec())])
+        .map_err(|e| format!("{e:?}"))?;
+    let (trailers_writer, trailers) = wit_future::new(|| Ok(None));
+    drop(trailers_writer);
+    let (mut body_writer, body_reader) = wit_stream::new::<u8>();
+    drop(spawn_local(async move {
+        let _ = body_writer.write_all(body).await;
+    }));
+    let (req, _sent) = Request::new(headers, Some(body_reader), trailers, None);
+    req.set_method(&Method::Post)
+        .map_err(|e| format!("{e:?}"))?;
+    req.set_scheme(Some(&Scheme::Https))
+        .map_err(|e| format!("{e:?}"))?;
+    req.set_authority(Some(authority))
+        .map_err(|e| format!("{e:?}"))?;
+    req.set_path_with_query(Some(&format!("/{path}")))
+        .map_err(|e| format!("{e:?}"))?;
+    let sending =
+        crate::watane::host::accounts::send("judge", req).map_err(|e| format!("{e:?}"))?;
+    drop(spawn_local(async move {
+        let mut progress = sending.progress;
+        while progress.next().await.is_some() {}
+    }));
+    let response = sending.response.await.map_err(|e| format!("{e:?}"))?;
+    let status = response.get_status_code() as u64;
+    let (done_writer, done) = wit_future::new(|| Ok(()));
+    drop(done_writer);
+    let (mut content, trailers) = Response::consume_body(response, done);
+    let mut bytes = Vec::new();
+    while let Some(byte) = content.next().await {
+        if bytes.len() == 1 << 20 {
+            return Err("response too large".into());
+        }
+        bytes.push(byte);
+    }
+    trailers.await.map_err(|e| format!("{e:?}"))?;
+    Ok((status, bytes))
 }
 
 /// The `noul` score (the probability of yes) of each question, in `QUESTIONS` order, from the body of a 200 answer; `None` when

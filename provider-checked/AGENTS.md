@@ -1,8 +1,8 @@
 # This mod: Claude Code, checked
 
-This is the checked Claude Code provider of the agentic harness (`mods:claude-code@0.1.0`): only the
+This is the checked Claude Code provider of the agentic harness (`mods:claude-code@0.2.0`): only the
 kernel (`local/agent` while the kernel is unpublished, `KERNEL` in `logic/src/lib.rs`) may call its
-`sessions`. It starts `claude` with `pre-tool-check`, forwards every item to its own stream, and
+`sessions`. It starts `claude` with `pre-tool-check`, forwards every item to its own direct stream, and
 judges every input, `check` and `ask` with TypeSafe System One before it reaches `claude` or is
 answered. A safe call goes on; anything else denies. It lives in `provider-checked/` of the
 agentic-harness repository (R-B1) and is specified in `design/TECHNICAL.md` section 10 "Checked".
@@ -14,14 +14,16 @@ it. Native tests: `cargo test` in `logic/`, against a fake host (no network, no 
 | Path | What it holds |
 |---|---|
 | mod.toml | name, summary, `[http] hosts` (the judge's host) |
-| wit/world.wit | contract: `sessions`, `settings`, the host's sinks |
-| wit/deps/watane-host/host.wit | the host's WIT, a copy of `provider/`'s; do not edit |
+| wit/world.wit | contract: async `sessions`, direct events, and `settings` |
+| wit/deps/ | Watane host 0.2.0 and WASI HTTP/clocks WIT copies from Watane rc.5; do not edit by hand |
 | logic/Cargo.toml | allowed dependencies (serde_json, wit-bindgen) |
-| logic/src/lib.rs | the logic behind a `Host` trait; the state layout is described at its top |
+| logic/src/lib.rs | host Claude resources, direct event writer and judge-first turn control |
 | logic/src/judge.rs | the judge request, the reading of its answer, the verdict mapping |
 | logic/src/tests.rs | whole scenarios against a fake host; the judge is played as raw bodies |
+| logic/src/async_tests.rs | 0.2.0 awaited scenarios through the shared Host effect seam |
+| logic/src/policy.rs | host independent input, ask and breaker state |
 | ui/ | the settings page: thresholds and the judge's origin |
-| tests/not_owner.json | contract test: every `sessions` function refuses a caller that is not the kernel |
+| tests/not_owner.json | contract test: session commands refuse a caller that is not the kernel; `events` emits an in-band error |
 | AGENTS.md, CLAUDE.md | Keep these guides |
 
 The judge's origin is `JUDGE_ORIGIN` at build time (default `https://api.typesafe.ai`); the kernel's
