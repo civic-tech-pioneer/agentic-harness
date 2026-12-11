@@ -955,6 +955,14 @@ fn ac5_a_response_failed_with_a_usage_limit_pauses_with_no_time_and_say_resumes(
         .unwrap();
     assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
     assert!(starts(&k).is_empty());
+    let resumed = k.drive_begin("alice", &id).unwrap();
+    assert!(
+        resumed
+            .request
+            .as_deref()
+            .is_some_and(|request| request.contains("again")),
+        "the owner's next say starts a new driven request"
+    );
 }
 
 #[test]
@@ -1453,12 +1461,13 @@ fn items_of_a_stream_that_is_no_longer_the_loops_are_ignored() {
 fn r1_f1_4_a_timed_pause_whose_profile_was_revoked_stays_paused_with_no_time() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
-    let s = stream_of(&mut k, &id);
-    feed(
-        &mut k,
-        &s,
-        vec![head(429, "application/json"), usage_limit_body(60)],
-    );
+    let intent = k.drive_begin("alice", &id).unwrap();
+    assert!(intent.request.is_some());
+    k.drive_openai_head("alice", &id, intent.turn, 429, "application/json")
+        .unwrap();
+    k.drive_openai_event("alice", &id, intent.turn, &usage_limit_body(60))
+        .unwrap();
+    k.drive_openai_end("alice", &id, intent.turn, None).unwrap();
     let until = k.host.now + 60_000;
     assert_eq!(turn(&mut k, &id), Turn::Paused { until: Some(until) });
     k.state.put("access/alice", b"[]".to_vec()).unwrap();
@@ -1466,7 +1475,14 @@ fn r1_f1_4_a_timed_pause_whose_profile_was_revoked_stays_paused_with_no_time() {
     k.host.firing_origin = Some("alice".into());
     k.timer(&format!("s/{id}"));
     assert_eq!(turn(&mut k, &id), Turn::Paused { until: None });
-    assert_eq!(starts(&k).len(), 1, "no request is sent");
+    assert!(
+        starts(&k).is_empty(),
+        "the revoked pause sends no host request"
+    );
+    assert!(
+        k.drive_begin("alice", &id).is_err(),
+        "revoked access cannot claim a new drive"
+    );
     assert_eq!(lp(&mut k, &id)["state"], "paused");
     assert!(rec(&mut k, &id).deadlines.is_empty());
     assert_eq!(slots(&mut k).timers, 0);
