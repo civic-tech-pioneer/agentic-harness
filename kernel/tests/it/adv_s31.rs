@@ -35,38 +35,41 @@ fn kernel() -> K {
 fn started(k: &mut K, who: &str) -> String {
     let id = k.start(who, "k", "p", "{}", IN).unwrap().value;
     k.attach(who, &id, 0).unwrap();
+    k.drive_begin(who, &id).unwrap();
     id
 }
 
-fn feed(k: &mut K, a: &mut ClaudeAdapter, id: &str, line: Value) {
+fn feed(k: &mut K, a: &mut ClaudeAdapter, id: &str, line: Value) -> Vec<AnswerIntent> {
+    let turn = Record::load(&mut k.state, id).unwrap().drive_turn;
+    let mut answers = Vec::new();
     for out in a.line(line.to_string().as_bytes(), 1000) {
-        k.provider(id, ProviderEvent::Out(out)).unwrap();
+        answers.extend(
+            k.drive_claude_event("alice", id, turn, ProviderEvent::Out(out))
+                .unwrap()
+                .value,
+        );
     }
+    answers
 }
 
-fn ask(k: &mut K, a: &mut ClaudeAdapter, s: &str, id: &str, kind: &str, tool: &str, input: Value) {
+fn ask(
+    k: &mut K,
+    a: &mut ClaudeAdapter,
+    s: &str,
+    id: &str,
+    kind: &str,
+    tool: &str,
+    input: Value,
+) -> Vec<AnswerIntent> {
     let line = json!({"type": kind, "id": id, "tool": tool, "input": input,
         "tool_use_id": format!("t-{id}"), "expires-at": 9000});
-    feed(k, a, s, line);
+    feed(k, a, s, line)
 }
 
-fn answers(k: &K) -> Vec<(String, Value)> {
-    k.host
-        .calls
+fn kernel_allowed(answers: &[AnswerIntent], id: &str) -> bool {
+    answers
         .iter()
-        .filter_map(|c| match c {
-            HostCall::Request(Request::Answer { ask, decision, .. }) => {
-                Some((ask.clone(), decision.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn kernel_allowed(k: &K, id: &str) -> bool {
-    answers(k)
-        .iter()
-        .any(|(a, d)| a == id && d.get("allow") == Some(&json!(true)))
+        .any(|a| a.ask == id && matches!(a.decision, AnswerDecision::Allow(_)))
 }
 
 /// The owner allows `ls` (sandboxed) for the session; then the agent asks to run the same command
@@ -87,14 +90,21 @@ fn adv_s31_bash_allow_covers_sandbox_escape() {
         "Bash",
         json!({"command": "ls"}),
     );
-    k.answer("alice", &s, "k1", "a1", SESSION).unwrap();
+    assert_eq!(
+        k.answer_begin("alice", &s, "k1", "a1", SESSION)
+            .unwrap()
+            .value
+            .unwrap()
+            .decision,
+        AnswerDecision::Allow(None)
+    );
     feed(
         &mut k,
         &mut a,
         &s,
         json!({"type":"ask-resolved","id":"a1","by":"answered","outcome":"allow"}),
     );
-    ask(
+    let answers = ask(
         &mut k,
         &mut a,
         &s,
@@ -104,7 +114,7 @@ fn adv_s31_bash_allow_covers_sandbox_escape() {
         json!({"command": "ls", "dangerouslyDisableSandbox": true}),
     );
     assert!(
-        !kernel_allowed(&k, "a2"),
+        !kernel_allowed(&answers, "a2"),
         "an unsandboxed run was allowed from a sandboxed session allow"
     );
 }
