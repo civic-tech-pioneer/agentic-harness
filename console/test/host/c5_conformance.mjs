@@ -10,7 +10,18 @@ async function until(what, read, ms = 20_000) {
   }
   throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
 }
-const call = (page, fn, args = {}) => page.evaluate(([fn, args]) => window.watane.call(fn, args), [fn, args]);
+async function call(page, fn, args = {}) {
+  const name = `${fn}${args.key ? ` key=${args.key}` : ""}${args.session ? ` session=${args.session}` : ""}`;
+  let timer;
+  try {
+    return await Promise.race([
+      page.evaluate(([method, value]) => window.watane.call(method, value), [fn, args]),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: C5 served call ${name}`)), 30_000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
 
 export const ok = (result, what) => {
@@ -52,6 +63,7 @@ async function attached(page, fn, args) {
 // AGT-F-58 and AGT-F-59: these assertions run unchanged against kernel and mock.
 // The optional owner page is a second identity; another tab of client would be the same identity.
 export async function conformance(client, label, ownerPage = null, sparePage = null, prepareCase = async () => {}) {
+  console.log(`C5 ${label}: checking profile and first role turn`);
   if (ownerPage) assert.equal(await api(client, "identity"), "page", `${label}: page enters the fixture`);
   assert.ok((await api(client, "profiles")).includes("rater"), `${label}: profile visible`);
   assert.deepEqual(await api(client, "check", { profile: "rater", overlay: "{}" }), [], `${label}: profile checks`);
@@ -61,6 +73,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
   assert.equal(typeof answer.session, "string", `${label}: session id`);
   assert.equal(answer.turn, 1, `${label}: first turn id`);
   assert.deepEqual(ok(await api(client, "role-turn", request), `${label}: repeated role turn`), answer, `${label}: key is idempotent`);
+  console.log(`C5 ${label}: checking transcript and streams`);
   assert.deepEqual(ok(await api(client, "list"), `${label}: list`), [answer.session], `${label}: no second session`);
 
   const page = ok(await api(client, "read", { session: answer.session, after: 0, before: null, max: 256 }), `${label}: read`);
@@ -116,12 +129,14 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
     assert.equal(errorKind(tooLarge), "refused", `${label}: oversize input is refused`);
 
     for (const [subject, expected] of [["item-failed", "failed"], ["item-unreadable", "unreadable"], ["item-outage", "unavailable"]]) {
+      console.log(`C5 ${label}: checking ${subject}`);
       await prepareCase(subject);
       const result = await api(client, "role-turn", { key: `c5-${subject}`, profile: "rater", text: subject });
       assert.equal(errorKind(result), expected, `${label}: ${subject} has a typed failure: ${JSON.stringify(result)}`);
     }
 
     if (sparePage) {
+      console.log(`C5 ${label}: checking dropped caller`);
       await prepareCase("item-cancel");
       const before = ok(await api(client, "list"), `${label}: list before cancellation`);
       await sparePage.evaluate(() => { window.__c5pending = window.watane.call("api.role-turn", { key: "c5-cancel", profile: "rater", text: "item-cancel" }); });
