@@ -1821,6 +1821,38 @@ fn review_f1_2_waiting_job_sessions_keep_fifo_order() {
 
 // ---- AC7: restart
 
+#[test]
+fn review_r2_reissue_into_a_toolset_without_the_tool_sends_unknown_tool() {
+    let mut k = kernel();
+    let (id, first) =
+        session_with_driven_calls(&mut k, "alice", "k", &[call_of("a", "notes_a", "{}")]);
+    assert_eq!(k.tool_calls_ready("alice", &id, first).unwrap().value.len(), 1);
+
+    k.host.generation = 2;
+    k.read("alice", &id, 0, None, 10).unwrap();
+    k.say("alice", &id, "s1", r#"[{"type":"text","text":"go on"}]"#)
+        .unwrap();
+    let next = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(k.toolset_begin("alice", &id, next.turn).unwrap(), Some(vec!["notes".into()]));
+    assert_eq!(
+        k.toolset_described("alice", &id, next.turn, vec![tool("notes_b", true, false)])
+            .unwrap()
+            .value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    );
+    assert!(k.tool_calls_ready("alice", &id, next.turn).unwrap().value.is_empty());
+
+    let resumed = k.drive_openai_end("alice", &id, next.turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = resumed.value else {
+        panic!("expected a request containing the unknown-tool output: {resumed:?}");
+    };
+    let request: Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(
+        outputs(&request),
+        [("a".to_string(), r#"{"error":"unknown tool"}"#.to_string())]
+    );
+}
+
 /// 9.5 "After a restart", case 22 (S180-1 AC1, AC2): the restart step aborts the open job of a
 /// tool that is not `idempotent` and keeps the idempotent one, owed, with no host call; the turn
 /// becomes `unknown` with no request. The owner's `say` reopens the toolset and runs the kept job
