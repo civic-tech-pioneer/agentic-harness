@@ -284,32 +284,55 @@ fn ac1_max_turns_aborts_the_calls_and_sends_one_tool_free_summary() {
 #[test]
 fn ac1_a_retry_of_the_summary_is_tool_free_again() {
     let mut k = kernel(r#","max-turns":1"#);
-    let id = start(&mut k);
-    reply(&mut k, &id, &[call("c1", "notes_a")]);
-    assert_eq!(starts(&k).len(), 2);
-    let s = stream_of(&mut k, &id);
-    k.provider_lines(&s, vec![(1, head(503, "application/json"))])
+    let (id, turn) = driven_start(&mut k);
+    let first = driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((10, 5)));
+    let Some(agent_kernel::openai::OpenAiNext::Request(first)) = first else {
+        panic!("expected summary")
+    };
+    let first: Value = serde_json::from_str(&first).unwrap();
+    assert!(
+        serde_json::from_str::<Value>(first["body"].as_str().unwrap())
+            .unwrap()
+            .get("tools")
+            .is_none()
+    );
+    k.drive_openai_head("alice", &id, turn, 503, "application/json")
         .unwrap();
-    k.provider_ended_with(&s, None).unwrap();
+    k.drive_openai_end("alice", &id, turn, None).unwrap();
     assert_eq!(lp(&mut k, &id)["state"], "retrying");
     k.host.now += 1_000;
-    k.host.firing_origin = Some("alice".into());
-    k.timer(&format!("s/{id}"));
-    let reqs = starts(&k);
-    assert_eq!(reqs.len(), 3);
-    assert!(reqs[1].get("tools").is_none());
-    assert!(reqs[2].get("tools").is_none(), "the retry is tool-free");
+    let retry = k.drive_openai_end("alice", &id, turn, None).unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(retry)) = retry.value else {
+        panic!("expected retry")
+    };
+    let retry: Value = serde_json::from_str(&retry).unwrap();
+    assert!(
+        serde_json::from_str::<Value>(retry["body"].as_str().unwrap())
+            .unwrap()
+            .get("tools")
+            .is_none(),
+        "the retry is tool-free"
+    );
     assert_eq!(lp(&mut k, &id)["summary"], true);
 }
 
 #[test]
 fn ac1_a_summary_that_calls_a_tool_runs_nothing() {
     let mut k = kernel(r#","max-turns":1"#);
-    let id = start(&mut k);
-    reply(&mut k, &id, &[call("c1", "notes_a")]);
-    reply(&mut k, &id, &[call("c2", "notes_b")]);
-    assert!(ran(&k).is_empty());
-    assert_eq!(starts(&k).len(), 2, "no second summary");
+    let (id, turn) = driven_start(&mut k);
+    assert!(matches!(
+        driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((10, 5))),
+        Some(agent_kernel::openai::OpenAiNext::Request(_))
+    ));
+    assert_eq!(
+        driven_reply(&mut k, &id, turn, &[call("c2", "notes_b")], Some((10, 5))),
+        Some(agent_kernel::openai::OpenAiNext::Done),
+        "no second summary"
+    );
+    assert!(
+        k.tool_calls_ready("alice", &id, turn).is_err(),
+        "no job starts"
+    );
     assert_eq!(stop_of(&mut k, &id), stopped("model-steps"));
 }
 
@@ -384,13 +407,27 @@ fn ac3_a_success_between_two_failures_resets_the_streak() {
 #[test]
 fn ac4_a_response_over_the_token_cap_starts_no_job() {
     let mut k = kernel(r#","max-tokens":100"#);
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[call("c1", "notes_a")], Some((60, 50)));
-    assert!(ran(&k).is_empty());
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((60, 50)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
-    assert_eq!(starts(&k).len(), 1);
+    assert!(starts(&k).is_empty());
     k.say("alice", &id, "k2", MORE).unwrap();
-    assert!(outputs(&starts(&k)[1]).contains(&("c1".into(), "aborted".into())));
+    let next = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(next.turn, turn + 1);
+    let described = k
+        .toolset_described(
+            "alice",
+            &id,
+            next.turn,
+            vec![tool("notes_a"), tool("notes_b"), tool("notes_c")],
+        )
+        .unwrap();
+    let Some(agent_kernel::openai::OpenAiNext::Request(request)) = described.value else {
+        panic!("expected next request")
+    };
+    let request: Value = serde_json::from_str(&request).unwrap();
+    let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    assert!(outputs(&body).contains(&("c1".into(), "aborted".into())));
 }
 
 #[test]
@@ -417,11 +454,16 @@ fn ac4_the_token_cap_wins_over_the_step_cap() {
 #[test]
 fn ac4_tokens_add_up_over_the_steps_of_the_turn() {
     let mut k = kernel(r#","max-tokens":100"#);
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[call("c1", "notes_a")], Some((30, 20)));
-    ok(&mut k, &id, "c1");
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], Some((30, 20)));
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        1
+    );
+    k.tool_call_end("alice", &id, turn, "c1", Ok(r#"{"ok":1}"#.into()))
+        .unwrap();
     assert_eq!(lp(&mut k, &id)["turn-tokens"], 50); // AGT-F-36 input plus output tokens within the turn
-    reply_with(&mut k, &id, &[text("end")], Some((30, 30)));
+    driven_reply(&mut k, &id, turn, &[text("end")], Some((30, 30)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
 }
 
@@ -443,9 +485,12 @@ fn ac5_a_token_cap_and_a_response_without_usage_fails_the_turn() {
 #[test]
 fn ac5_without_a_token_cap_a_response_without_usage_goes_on() {
     let mut k = kernel("");
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[call("c1", "notes_a")], None);
-    assert_eq!(ran(&k), ["c1"]);
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[call("c1", "notes_a")], None);
+    assert_eq!(
+        k.tool_calls_ready("alice", &id, turn).unwrap().value.len(),
+        1
+    );
     assert!(rec(&mut k, &id).turn.is_active());
 }
 
@@ -454,12 +499,21 @@ fn ac5_without_a_token_cap_a_response_without_usage_goes_on() {
 #[test]
 fn ac6_a_new_turn_gets_the_full_budget_again() {
     let mut k = kernel(r#","max-tokens":100"#);
-    let id = start(&mut k);
-    reply_with(&mut k, &id, &[text("big")], Some((60, 50)));
+    let (id, turn) = driven_start(&mut k);
+    driven_reply(&mut k, &id, turn, &[text("big")], Some((60, 50)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
     assert!(lp(&mut k, &id).get("turn-tokens").is_none());
     k.say("alice", &id, "k2", MORE).unwrap();
-    reply_with(&mut k, &id, &[text("small")], Some((60, 30)));
+    let next = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(next.turn, turn + 1);
+    k.toolset_described(
+        "alice",
+        &id,
+        next.turn,
+        vec![tool("notes_a"), tool("notes_b"), tool("notes_c")],
+    )
+    .unwrap();
+    driven_reply(&mut k, &id, next.turn, &[text("small")], Some((60, 30)));
     assert_eq!(stop_of(&mut k, &id), Stop::Completed);
 }
 
