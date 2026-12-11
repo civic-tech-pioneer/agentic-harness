@@ -53,10 +53,6 @@ fn lp(k: &mut K, id: &str) -> Value {
     serde_json::from_slice(&k.state.get(&format!("loop/{id}")).unwrap()).unwrap()
 }
 
-fn stream_of(k: &mut K, id: &str) -> String {
-    lp(k, id)["stream"].as_str().unwrap().to_string()
-}
-
 fn starts(k: &K) -> Vec<Value> {
     k.host
         .calls
@@ -82,16 +78,6 @@ fn ran(k: &K) -> Vec<String> {
         .collect()
 }
 
-fn head(status: u16, ct: &str) -> Vec<u8> {
-    json!({"status": status, "headers": {"content-type": ct}})
-        .to_string()
-        .into_bytes()
-}
-
-fn sse_head() -> Vec<u8> {
-    head(200, "text/event-stream")
-}
-
 fn call(id: &str, name: &str) -> Value {
     json!({"type":"function_call","id":"fc","call_id":id,"name":name,"arguments":"{}"})
 }
@@ -109,64 +95,6 @@ fn done(output: &[Value], usage: Option<(u64, u64)>) -> Vec<u8> {
     json!({"type":"response.completed","response":r})
         .to_string()
         .into_bytes()
-}
-
-/// Answers the loop's current request with `output`, 10 + 5 tokens, and ends its stream.
-fn reply(k: &mut K, id: &str, output: &[Value]) {
-    reply_with(k, id, output, Some((10, 5)));
-}
-
-fn reply_with(k: &mut K, id: &str, output: &[Value], usage: Option<(u64, u64)>) {
-    let s = stream_of(k, id);
-    let last = |k: &mut K| {
-        k.state
-            .get(&format!("stream/{s}"))
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["last"].as_u64())
-            .unwrap_or(0)
-    };
-    let n = last(k);
-    k.provider_lines(&s, vec![(n + 1, sse_head()), (n + 2, done(output, usage))])
-        .unwrap();
-    k.provider_ended_with(&s, None).unwrap();
-}
-
-fn jobs(k: &mut K, id: &str) -> Vec<(String, String)> {
-    lp(k, id)["calls"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .filter(|c| c["st"] == "job")
-        .map(|c| {
-            (
-                c["item"]["call_id"].as_str().unwrap().to_string(),
-                c["stream"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
-fn job_end(k: &mut K, stream: &str, v: Value) {
-    k.provider_lines(stream, vec![(1, v.to_string().into_bytes())])
-        .unwrap();
-    k.provider_ended_with(stream, None).unwrap();
-}
-
-fn ok(k: &mut K, id: &str, call_id: &str) {
-    let j = jobs(k, id);
-    let s = &j.iter().find(|(c, _)| c == call_id).unwrap().1;
-    job_end(k, &s.clone(), json!({"ok": 1}));
-}
-
-fn err(k: &mut K, id: &str, call_id: &str) {
-    let j = jobs(k, id);
-    let s = &j.iter().find(|(c, _)| c == call_id).unwrap().1;
-    job_end(
-        k,
-        &s.clone(),
-        json!({"err": {"code": "boom", "message": "m"}}),
-    );
 }
 
 fn start(k: &mut K) -> String {
@@ -722,10 +650,11 @@ fn claude() -> (K, String, String, String) {
     };
     let mut k = Kernel::new(st, host);
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = rec(&mut k, &id).streams[0].clone();
     let Attached::Live { stream: o } = k.attach("alice", &id, 0).unwrap().value else {
         panic!("not live");
     };
+    k.drive_begin("alice", &id).unwrap();
+    let t = id.clone();
     (k, id, t, o)
 }
 
@@ -744,12 +673,12 @@ fn pushes(k: &K, o: &str) -> Vec<Value> {
 }
 
 fn feed(k: &mut K, t: &str, from: u64, raw: &[&str]) {
-    let items = raw
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (from + i as u64, l.as_bytes().to_vec()))
-        .collect();
-    k.provider_lines(t, items).unwrap();
+    let mut adapter = ClaudeAdapter::new();
+    for (i, line) in raw.iter().enumerate() {
+        for out in adapter.line(line.as_bytes(), from + i as u64) {
+            k.provider(t, ProviderEvent::Out(out)).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -787,14 +716,23 @@ fn ac7_a_success_result_still_completes() {
 #[test]
 fn ac7_the_late_result_of_an_interrupted_turn_does_not_end_the_replacement() {
     let (mut k, id, t, o) = claude();
-    super::initialized(&mut k, &t);
-    k.interrupt("alice", &id, Some(MORE)).unwrap();
-    feed(
-        &mut k,
-        &t,
-        2,
-        &[&result("error_max_turns", ONE_MODEL), IDLE],
-    );
+    let old = rec(&mut k, &id).drive_turn;
+    k.say("alice", &id, "next", MORE).unwrap();
+    k.drive_end("alice", &id, old, DriveOutcome::Interrupted)
+        .unwrap();
+    let mut adapter = ClaudeAdapter::new();
+    for raw in [result("error_max_turns", ONE_MODEL), IDLE.into()] {
+        for out in adapter.line(raw.as_bytes(), 1000) {
+            assert_eq!(
+                k.drive_claude_event("alice", &id, old, ProviderEvent::Out(out))
+                    .unwrap_err()
+                    .code(),
+                "busy"
+            );
+        }
+    }
+    let next = k.drive_begin("alice", &id).unwrap();
+    assert_eq!(next.turn, old + 1);
     assert!(
         rec(&mut k, &id).turn.is_active(),
         "{:?}",
@@ -853,6 +791,7 @@ fn ac8_a_later_turn_without_a_sample_clears_the_earlier_one() {
     let (mut k, id, t, o) = claude();
     feed(&mut k, &t, 1, &[&result("success", ONE_MODEL), IDLE]);
     k.say("alice", &id, "k2", MORE).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     feed(&mut k, &t, 3, &[&result("success", ""), IDLE]);
     let p = pushes(&k, &o);
     assert_eq!(p.len(), 2);
@@ -881,7 +820,7 @@ fn ac7_the_adapter_reports_the_limit_with_the_idle() {
 #[test]
 fn r1_f1_8_a_loop_saved_before_stage_f_gets_the_profiles_limits() {
     let mut k = kernel(r#","max-tokens":100"#);
-    let id = start(&mut k);
+    let (id, turn) = driven_start(&mut k);
     // Rewrite the loop as an earlier build saved it: no caps, no marker.
     let key = format!("loop/{id}");
     let mut v: Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
@@ -892,7 +831,7 @@ fn r1_f1_8_a_loop_saved_before_stage_f_gets_the_profiles_limits() {
     assert!(v.get("limits-compiled").is_none());
     k.state.put(&key, serde_json::to_vec(&v).unwrap()).unwrap();
     // The turn in flight stops at the cap.
-    reply_with(&mut k, &id, &[text("big")], Some((60, 50)));
+    driven_reply(&mut k, &id, turn, &[text("big")], Some((60, 50)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
     assert_eq!(lp(&mut k, &id)["limits-compiled"], true);
 }
@@ -900,7 +839,7 @@ fn r1_f1_8_a_loop_saved_before_stage_f_gets_the_profiles_limits() {
 #[test]
 fn legacy_record_without_digest_keeps_profile_caps() {
     let mut k = kernel(r#", "max-tokens":100"#);
-    let id = start(&mut k);
+    let (id, turn) = driven_start(&mut k);
     let key = format!("loop/{id}");
     let mut v: Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
     v.as_object_mut().unwrap().remove("limits-compiled");
@@ -910,14 +849,14 @@ fn legacy_record_without_digest_keeps_profile_caps() {
     let mut v: Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
     v.as_object_mut().unwrap().remove("profile-digest");
     k.state.put(&key, serde_json::to_vec(&v).unwrap()).unwrap();
-    reply_with(&mut k, &id, &[text("big")], Some((60, 50)));
+    driven_reply(&mut k, &id, turn, &[text("big")], Some((60, 50)));
     assert_eq!(stop_of(&mut k, &id), stopped("max-tokens"));
 }
 
 #[test]
 fn changed_profile_ends_openai_step_refused() {
     let mut k = kernel(r#", "max-tokens":100"#);
-    let id = start(&mut k);
+    let (id, turn) = driven_start(&mut k);
     let key = format!("loop/{id}");
     let mut v: Value = serde_json::from_slice(&k.state.get(&key).unwrap()).unwrap();
     v.as_object_mut().unwrap().remove("limits-compiled");
@@ -929,7 +868,15 @@ fn changed_profile_ends_openai_step_refused() {
             br#"{"backend":"openai","model":"gpt-5","max-tokens":200}"#.to_vec(),
         )
         .unwrap();
-    reply_with(&mut k, &id, &[text("reply")], Some((10, 5)));
+    // The first driven response transition notices the pinned profile changed and closes
+    // the turn before any response body is accepted.
+    let next = k
+        .drive_openai_head("alice", &id, turn, 200, "text/event-stream")
+        .unwrap();
+    assert!(matches!(
+        next.value,
+        Some(agent_kernel::openai::OpenAiNext::Done)
+    ));
     assert_eq!(
         stop_of(&mut k, &id),
         Stop::Failed {

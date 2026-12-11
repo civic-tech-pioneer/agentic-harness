@@ -1894,6 +1894,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // Past its quota, or at the chunk cap, a session starts no queued input (9.3 Quota).
         if before
             && matches!(rec.turn, Turn::Idle { .. })
+            && !rec.drive_active
             && !past.is_past()
             && Self::room(rec).is_ok()
         {
@@ -4467,6 +4468,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             slots = Some(s);
         }
         let mut saved = false;
+        if rec.backend == "claude" && rec.drive_active && !rec.turn.is_active() {
+            rec.drive_active = false;
+        }
         if was != rec.turn.is_active() {
             let mut s = match slots.take() {
                 Some(s) => s,
