@@ -65,7 +65,7 @@
       "args": {
         "session": "mock-1",
         "after": 0,
-        "caps": "{}"
+        "caps": "{\"snapshot\":true}"
       }
     },
     {

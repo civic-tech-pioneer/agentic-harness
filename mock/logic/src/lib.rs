@@ -15,6 +15,8 @@ use std::{
     task::{Poll, Waker},
 };
 #[cfg(not(test))]
+use wasi::clocks::monotonic_clock;
+#[cfg(not(test))]
 use watane::host::{caller, state};
 use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
 
@@ -313,6 +315,7 @@ fn close_live(session: &str) {
         }
     });
 }
+#[cfg(test)]
 async fn next_live(queue: &Rc<RefCell<LiveQueue>>) -> Option<Vec<u8>> {
     poll_fn(|cx| {
         let mut q = queue.borrow_mut();
@@ -791,14 +794,23 @@ impl Guest for Mock {
     ) -> Result<String, Error> {
         Err(refusal("folder", "mock has no workspace"))
     }
-    async fn attach(session: String, after: u64, _caps: String) -> StreamReader<Vec<u8>> {
+    async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
+        // The contract runner collects streams to EOF. This explicit test control
+        // leaves the normal attachment live for served C5 clients.
+        let snapshot_only = serde_json::from_str::<serde_json::Value>(&caps)
+            .is_ok_and(|value| value["snapshot"] == true);
         let items = attachment_items(&session, after);
-        let valid = items
+        let through = items
             .last()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-            .is_some_and(|v| v["type"] == "synced");
+            .and_then(|v| {
+                (v["type"] == "synced")
+                    .then(|| v["through"].as_u64())
+                    .flatten()
+            });
+        let valid = through.is_some();
         let queue = Rc::new(RefCell::new(LiveQueue::default()));
-        if valid {
+        if valid && !snapshot_only {
             close_live(&session);
             LIVE.with(|live| {
                 live.borrow_mut().push((session.clone(), queue.clone()));
@@ -813,6 +825,36 @@ impl Guest for Mock {
                     return;
                 }
             }
+            if snapshot_only {
+                return;
+            }
+            // A Watane call has its own Wasm instance. A later `say` therefore cannot
+            // wake this instance's local queue. The async export keeps its call frame
+            // after returning the stream; commit renews its state read snapshot.
+            #[cfg(not(test))]
+            if let Some(mut cursor) = through {
+                loop {
+                    monotonic_clock::wait_for(50_000_000).await;
+                    if caller::cancelled() {
+                        break;
+                    }
+                    if state::commit().is_err() {
+                        break;
+                    }
+                    let data = load();
+                    let Some(record) = data.sessions.iter().find(|s| s.id == session) else {
+                        break;
+                    };
+                    let next = record.entries.len() as u64;
+                    for entry in record.entries.iter().skip(cursor as usize) {
+                        if writer.write_one(wire_entry(entry)).await.is_some() {
+                            return;
+                        }
+                    }
+                    cursor = next;
+                }
+            }
+            #[cfg(test)]
             while let Some(item) = next_live(&queue).await {
                 if writer.write_one(item).await.is_some() {
                     break;
