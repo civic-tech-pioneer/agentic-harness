@@ -46,7 +46,7 @@ else
 fi
 
 if [ -f mock/logic/Cargo.toml ]; then
-  echo "gate: host.wit copies are the consumers' copy"
+  echo "gate: Watane rc.5 host WIT copies"
   factory/check-host-wit.sh
   factory/regress_S287_host_wit_missing_copy.sh
   factory/regress_S421_host_wit_different_copy.sh
