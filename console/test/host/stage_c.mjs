@@ -288,12 +288,12 @@ async function main() {
         const asked = home.asked.length;
         await startInPage(page, notesDir, "read my notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
-        ensure(q.what === pendingFolder && q.origin === "agent" && q.via === "claude-code", `the question: ${JSON.stringify(q)}`);
+        ensure(q.what === pendingFolder && q.origin === "agent" && q.via === "claude-code", `F-AGENT-7 folder question for the origin client: ${JSON.stringify(q)}`);
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), folder, { timeout: 15_000 });
         // AGT-F-28
         first = await sessionOf(url, "read my notes");
         await sleep(400);
-        ensure(fake.cwds().length === 0, () => `the fake started before the answer: ${JSON.stringify(fake.starts())}`);
+        ensure(fake.cwds().length === 0, () => `F-AGENT-5 Claude started before participant consent: ${JSON.stringify(fake.starts())}`);
         await home.send({ op: "answer", i: q.i, answer: "granted" });
         await page.getByText("I read the notes.", { exact: true }).first().waitFor({ timeout: 20_000 });
         await page.waitForFunction(() => document.querySelector(".wa-status-word")?.textContent === "Idle", null, { timeout: 20_000 });
@@ -303,7 +303,7 @@ async function main() {
         const listed = (await ok(url, "sessions.list", { after: null, max: 256 })).find((s) => s.id === first.id);
         ensure(listed?.workspace === folder, `the session's workspace is ${JSON.stringify(listed?.workspace)}`);
         const consents = await home.send({ op: "consents", local: "agent" });
-        ensure(JSON.stringify(consents).includes(folder), `the home kept no consent: ${JSON.stringify(consents)}`);
+        ensure(JSON.stringify(consents).includes(folder), `F-AGENT-7 the home kept no consent: ${JSON.stringify(consents)}`);
       });
       await check("home, outcome 3: withdrawing the consent mid-turn ends that session, keeps its transcript to the last finished message, the page names the cause; the next session there asks again", async () => {
         ensure(first, "no session from outcome 1");
@@ -322,7 +322,7 @@ async function main() {
         const t = lastTurn(es);
         ensure(t?.state === "idle" && t.stop?.kind === "failed" && t.stop.cause === "gone", `the turn: ${JSON.stringify(t)}`);
         ensure(es.some((e) => e.kind === "message" && textOf(e) === "Working through them."), "the last finished message is gone");
-        ensure(!es.some((e) => textOf(e) === "never sent"), "a message after the withdrawal"); // AGT-F-29
+        ensure(!es.some((e) => textOf(e) === "never sent"), "F-AGENT-7 a message after the withdrawal"); // AGT-F-29
         // the withdrawal ended the stream at the host: the fake claude of that session exits (host 19.7 "Withdrawal")
         const live = (pid) => { try { return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
         await until(() => fake.starts().every(({ pid }) => !live(pid)), 5_000, "the session's fake claude to exit");

@@ -565,7 +565,7 @@ async function main() {
           const entries = await transcript(session.id);
           ensure(entries.some((entry) => entry.kind === "tool" &&
             entry.body.status === "completed" && JSON.stringify(entry.body).includes("preview tool result")),
-          `tool and turn entries: ${JSON.stringify(entries.filter((entry) => ["tool", "turn"].includes(entry.kind)))}`);
+          `AGT-F-26 approved toolset call: ${JSON.stringify(entries.filter((entry) => ["tool", "turn"].includes(entry.kind)))}`);
         });
         await check("meter: context used reflects the scripted usage", async () => {
           const meter = page.getByRole("meter", { name: "Context used" });
