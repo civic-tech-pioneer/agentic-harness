@@ -1272,20 +1272,7 @@ async fn drive_intent(
 
 fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
     match error {
-        sessions::Error::Backend(cause)
-            if matches!(
-                cause.as_str(),
-                "no-binary"
-                    | "gone"
-                    | "no-app"
-                    | "no-account"
-                    | "destination"
-                    | "provider-unavailable"
-            ) =>
-        {
-            agent_kernel::RoleFailure::Unavailable(cause)
-        }
-        sessions::Error::Backend(cause) => agent_kernel::RoleFailure::Failed(cause),
+        sessions::Error::Backend(cause) => agent_kernel::RoleFailure::from_backend_cause(cause),
         sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(
             map::drive_error_cause(&sessions::Error::Refused(refusals)),
         ),

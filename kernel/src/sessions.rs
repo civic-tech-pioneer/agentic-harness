@@ -230,6 +230,17 @@ pub enum RoleFailure {
 }
 
 impl RoleFailure {
+    pub fn from_backend_cause(cause: String) -> Self {
+        if matches!(
+            cause.as_str(),
+            "no-binary" | "gone" | "no-app" | "no-account" | "destination" | "provider-unavailable"
+        ) {
+            Self::Unavailable(cause)
+        } else {
+            Self::Failed(cause)
+        }
+    }
+
     pub fn from_kernel(error: KernelError) -> Self {
         match error {
             KernelError::Quota(_)
@@ -2500,37 +2511,29 @@ impl<S: State, H: Host> Kernel<S, H> {
                         && Queue::load(&mut self.state, &id).inputs.is_empty()
                     {
                         if let Turn::Idle { stop, .. } = &rec.turn {
-                            let failure = match stop {
+                            let result = match stop {
                                 Stop::AwaitingDrive => None,
-                                Stop::Completed => Some(RoleFailure::Failed(
-                                    "completed role turn has no durable answer".into(),
-                                )),
+                                Stop::Completed => {
+                                    Some(self.role_turn_final_text(owner, &id, turn).map(
+                                        |answer| RoleAnswer {
+                                            session: id.clone(),
+                                            turn,
+                                            answer,
+                                        },
+                                    ))
+                                }
                                 Stop::Interrupted => {
-                                    Some(RoleFailure::Failed("interrupted".into()))
+                                    Some(Err(RoleFailure::Failed("interrupted".into())))
                                 }
                                 Stop::Stopped { limit } => {
-                                    Some(RoleFailure::Failed(format!("stopped: {limit}")))
+                                    Some(Err(RoleFailure::Failed(format!("stopped: {limit}"))))
                                 }
                                 Stop::Failed { error, cause } => {
                                     let reason = cause.as_deref().unwrap_or(error);
-                                    Some(
-                                        if matches!(
-                                            reason,
-                                            "no-binary"
-                                                | "gone"
-                                                | "no-app"
-                                                | "no-account"
-                                                | "destination"
-                                                | "provider-unavailable"
-                                        ) {
-                                            RoleFailure::Unavailable(reason.into())
-                                        } else {
-                                            RoleFailure::Failed(reason.into())
-                                        },
-                                    )
+                                    Some(Err(RoleFailure::from_backend_cause(reason.into())))
                                 }
                             };
-                            if let Some(failure) = failure {
+                            if let Some(result) = result {
                                 self.key_put(
                                     "role-turn",
                                     owner,
@@ -2538,15 +2541,15 @@ impl<S: State, H: Host> Kernel<S, H> {
                                     Some(&id),
                                     &RoleStored::Done {
                                         turn,
-                                        result: Err(failure.clone()),
+                                        result: result.clone(),
                                     },
                                 )?;
                                 let mut acct = self.accounts(owner);
-                                // This is the terminal failure left by an already ended drive.
+                                // This is the terminal result left by an already ended drive.
                                 // Charge its replay key through the same reserved cleanup path
                                 // as drive_end, even when the byte cap remains reached.
                                 self.finish_as(None, &mut acct, true)?;
-                                return Ok(Ok(RoleBegin::Replay(Err(failure))));
+                                return Ok(Ok(RoleBegin::Replay(result)));
                             }
                         }
                     }
