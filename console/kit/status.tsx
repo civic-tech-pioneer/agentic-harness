@@ -51,6 +51,7 @@ function failedWords(stop: { error: string; cause?: string }): string {
   const reason = stop.cause ?? stop.error;
   if (reason === "no-binary") return "Choose a Claude Code binary in Settings → Claude Code";
   if (stop.error === "judge" && stop.cause === undefined) return "your judge denied it";
+  if (reason === "consent-refused") return "Consent was refused or withdrawn";
   const refused = reason.match(/^consent-refused\((.*)\)$/s);
   const folder = refused ? workspaceFolder(refused[1]!) : undefined;
   if (folder) return `Workspace access was refused for ${folder}`;
