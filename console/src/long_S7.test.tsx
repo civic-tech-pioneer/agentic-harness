@@ -122,6 +122,27 @@ describe("a session of 5 000 entries with the stream running", () => {
     expect(rowCount()).toBeGreaterThan(5);
   });
 
+  it("ac7_stream_delta_reaches_its_text", async () => {
+    await settled();
+    // Measure a steady 50/s stream. The setup can leave a few deltas queued
+    // for React; ten rendered deltas consume that work before the 20-sample
+    // window starts (#295). Run before the interaction checks so their React
+    // updates do not enter the stream budget.
+    delays.length = 0;
+    await until(() => delays.length >= 10, TIMED ? 5000 : 60_000);
+    results.pendingAtSample = sent.size;
+    sent.clear();
+    delays.length = 0;
+    await until(() => delays.length >= 20, TIMED ? 5000 : 60_000);
+    const ms = delays.slice(0, 20);
+    results.stream = p95(ms);
+    results.observerScan = p95(observerScan);
+    results.play = p95(playCost);
+    results.frameWait = p95(frameWait);
+    results.frameWork = p95(frameWork);
+    within("stream p95", results.stream!, 100);
+  });
+
   it("ac7_input_reaches_the_box", () => {
     const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
     const ms: number[] = [];
@@ -158,26 +179,6 @@ describe("a session of 5 000 entries with the stream running", () => {
       expect(reason.value).toBe("not this file");
       expect(rowCount()).toBeLessThanOrEqual(120);
     }
-  });
-
-  it("ac7_stream_delta_reaches_its_text", async () => {
-    await settled();
-    // Measure a steady 50/s stream. The setup and preceding interactions can
-    // leave a few deltas queued for React; ten rendered deltas warm the view
-    // and consume that work before the 20-sample window starts (#295).
-    delays.length = 0;
-    await until(() => delays.length >= 10, TIMED ? 5000 : 60_000);
-    results.pendingAtSample = sent.size;
-    sent.clear();
-    delays.length = 0;
-    await until(() => delays.length >= 20, TIMED ? 5000 : 60_000); // the next 20 deltas of the stream that is playing
-    const ms = delays.slice(0, 20);
-    results.stream = p95(ms);
-    results.observerScan = p95(observerScan);
-    results.play = p95(playCost);
-    results.frameWait = p95(frameWait);
-    results.frameWork = p95(frameWork);
-    within("stream p95", results.stream!, 100);
   });
 
   it("ac7_stop_and_esc_stop", async () => {
