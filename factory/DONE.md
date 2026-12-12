@@ -1262,3 +1262,14 @@ Sketched 2026-12-11 by Deputy Paper. Main line. Builder Codex, reviewer Claude. 
 - Size: large; the human may want it cut in two (kernel and providers first, console second). The foreman decides.
 
 Done 2026-12-12 (PR #286, 949f7879 squash): the kernel, its providers and the mock run on watane 0.2.0; a client gets one tool-less role turn as one awaited call with a typed failure (not-allowed, refused, unavailable, failed, unreadable), dropping the call cancels it, and the mock passes the same C5-async conformance as the kernel (outcomes 2, 3 and the conformance half of 4; outcome 1 and the console half of 4 are S425). Builder Codex, reviewer Claude; 3 rounds (9/16, 4/7, 0/3 approve under the pre-decided cut); user-sim ACCEPTED; adversary BREACHED (2, one gap A3.2) accepted. Known limit A3.1 (#288, fixed first in S425); A3.2 accepted (#289); C5 item-failed flake (#290); polish and the S35 synced.writing slow test (#291). About 13 h in flight.
+
+### S425 agentic-harness: the console on watane 0.2.0 and the installed demo (async-first M2, part 2)
+Sketched 2026-12-11 by Deputy Scissors, split from S424 (Deputy decision below). Main line. Builder Codex, reviewer Claude. Initiative part: async-first / M2. Builds on S424 (merged 2026-12-11, 949f7879).
+0. First, before the console work: fix #288 (S424 known limit A3.1: a racing duplicate turns a completed role turn's answer into a permanent `failed`; red test and about 10-line fix in the issue) and remove its TECHNICAL 2.3 known-limit line (#289).
+1. Alice opens the kernel's page on a real watane 0.2.0 install, starts a Claude Code session through the fake `claude` of watane-dev, sees its transcript arrive live in the console, answers its ask once with the diff and the time left shown, and the turn ends (AGT-F-8, AGT-F-10, AGT-F-14, AGT-F-15, AGT-F-42, AGT-F-47, AGT-F-49; journey AGT-J6). This is S424's outcome 1.
+2. Alice withdraws a consent while a session streams: the stream ends and the console says why (AGT-F-29). This is S424's outcome 4, console half; S424 covers the kernel side.
+- Touches: `kernel/src/sessions.rs` (only #288), `console/`, `console/test/host/` (console checks only; the C5 conformance suite is S424's), `factory/c5-installed-mac.sh`, the installed-agent CI.
+- Interfaces: none new; consumes S424's async `mods:agent` sessions and C5-async as merged.
+- Constraints: S424's tasks 17 to 24 as its foreman cut them (in slice/S424's briefs); `watane:host@0.2.0` as merged; no host streams, `https-stream`, defer or resume; fake `claude` and scripted OpenAI server only.
+
+Done 2026-12-12 (PR #293, 2549200d rebase): the console runs on watane 0.2.0 and the installed demo; a session the page may not open is refused fail-closed with its cause in words (the owner-present answered ask waits on watane#626 and #294). Builder Codex, reviewer Claude, 3 rounds (1/4, 0/4, 0/4), user-sim ACCEPTED in r3. PR open 3.8 h (01:13Z to 05:00Z). Polish: #296; flakes #295, #290.
