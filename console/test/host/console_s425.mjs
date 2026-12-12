@@ -32,7 +32,7 @@ const until = async (label, read, timeout = 20_000) => {
   throw new Error(`Timed out waiting for ${label}`);
 };
 
-let browser, preview;
+let browser, preview, page;
 try {
   for (const bin of ["watane-dev", "watane", "fake-claude", "cargo"]) {
     if (spawnSync(bin, ["--version"]).error?.code === "ENOENT") throw new NotRun(`${bin} missing`);
@@ -60,7 +60,7 @@ try {
     { do: "message", text: "S425 answer complete" },
     { do: "result" }, { do: "idle" },
   ] }));
-  const page = await browser.newPage();
+  page = await browser.newPage();
   await page.goto(url);
   await page.locator("textarea[aria-label=Message]").fill("S425 console question");
   await page.locator(".wa-send:enabled").click();
@@ -79,6 +79,9 @@ try {
 } catch (error) {
   const notRun = error instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:console: ${error.stack ?? error}`);
+  if (page) console.error(`Console page: ${await page.locator("body").innerText().catch(String)}`);
+  const fakeLog = preview?.home && join(dirname(preview.home), "claude", "fake-claude.log");
+  if (fakeLog && existsSync(fakeLog)) console.error(`Fake Claude: ${readFileSync(fakeLog, "utf8").slice(-3000)}`);
   if (preview?.log && existsSync(preview.log)) console.error(readFileSync(preview.log, "utf8").split("\n").slice(-35).join("\n"));
   process.exitCode = notRun ? 2 : 1;
 } finally {
