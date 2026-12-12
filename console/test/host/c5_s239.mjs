@@ -160,7 +160,7 @@ try {
       console.error(`C5 fake Claude stdin: ${JSON.stringify(stdin.slice(-10))}`);
     }
   }
-  if (preview?.log && existsSync(preview.log)) console.error(readFileSync(preview.log, "utf8").split("\n").slice(-30).join("\n"));
+  if (preview?.log && existsSync(preview.log)) console.error(`C5 host log (${preview.log}):\n${readFileSync(preview.log, "utf8").split("\n").slice(-200).join("\n")}`);
   process.exitCode = notRun ? 2 : 1;
 } finally {
   await browser?.close();

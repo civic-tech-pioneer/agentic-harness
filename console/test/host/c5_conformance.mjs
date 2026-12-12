@@ -145,9 +145,15 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
 
     for (const [subject, expected] of [["item-failed", "failed"], ["item-unreadable", "unreadable"], ["item-outage", "unavailable"]]) {
       console.log(`C5 ${label}: checking ${subject}`);
-      await prepareCase(subject);
-      const result = await api(client, "role-turn", { key: `c5-${subject}`, profile: "rater", text: subject });
-      assert.equal(errorKind(result), expected, `${label}: ${subject} has a typed failure: ${JSON.stringify(result)}`);
+      const runs = subject === "item-failed" && label === "kernel" ? Number(process.env.C5_FAILED_RUNS ?? 1) : 1;
+      assert.ok(Number.isInteger(runs) && runs >= 1 && runs <= 20, "C5_FAILED_RUNS must be 1..20");
+      for (let run = 1; run <= runs; run++) {
+        const key = run === 1 ? `c5-${subject}` : `c5-${subject}-${run}`;
+        console.log(`C5 ${label}: ${subject} run ${run}/${runs} key=${key}`);
+        await prepareCase(subject);
+        const result = await api(client, "role-turn", { key, profile: "rater", text: subject });
+        assert.equal(errorKind(result), expected, `${label}: ${subject} run ${run}/${runs} key=${key} has a typed failure: ${JSON.stringify(result)}`);
+      }
     }
 
     if (sparePage) {
