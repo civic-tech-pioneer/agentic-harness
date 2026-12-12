@@ -150,6 +150,16 @@ try {
   const notRun = e instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:c5: ${e.stack ?? e}`);
   if (preview?.pages) console.error(`C5 preview pages: ${JSON.stringify(preview.pages)}`);
+  if (preview?.home) {
+    const fakeLog = join(dirname(preview.home), "claude", "fake-claude.log");
+    if (existsSync(fakeLog)) {
+      const stdin = readFileSync(fakeLog, "utf8").split("\n").flatMap((line) => {
+        try { const item = JSON.parse(line); return typeof item.stdin === "string" ? [item.stdin] : []; }
+        catch { return []; }
+      });
+      console.error(`C5 fake Claude stdin: ${JSON.stringify(stdin.slice(-10))}`);
+    }
+  }
   if (preview?.log && existsSync(preview.log)) console.error(readFileSync(preview.log, "utf8").split("\n").slice(-30).join("\n"));
   process.exitCode = notRun ? 2 : 1;
 } finally {
