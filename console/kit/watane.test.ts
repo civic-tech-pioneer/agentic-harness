@@ -9,6 +9,30 @@ import { entry, fakeWatane, items, synced } from "./watane_fake";
 const noop = () => {};
 const direct = (stream: string, seq: number, body: string) =>
   ({ type: "stream", stream, seq, value: [...new TextEncoder().encode(body)] });
+const kernelError = (e: object) => JSON.stringify({ _meta: { watane: e } });
+
+describe("in-band errors as the kernel writes them", () => {
+  it("kernel_behind_error_is_paged_not_delivered", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    await Promise.resolve();
+    f.push(direct("st", 1, kernelError({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
+    f.push({ type: "stream-end", stream: "st" });
+    expect(await opened).toEqual({ behind: 300 });
+    expect(got).toEqual([]);
+  });
+  it("kernel_not_owner_error_ends_the_attach", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const got: string[] = []; const ends: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), (r) => ends.push(r));
+    await Promise.resolve();
+    f.push(direct("st", 1, kernelError({ type: "error", code: "not-owner", message: "not-owner: the caller does not own this session" })));
+    await opened;
+    expect(got).toEqual([]);
+    expect(ends[0]).toMatch(/^not-owner/);
+  });
+});
 
 describe("S425-17 direct async attachment", () => {
   it("ac1_reads_direct_bytes_in_order_once", async () => {
