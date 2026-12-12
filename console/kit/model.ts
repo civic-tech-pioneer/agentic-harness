@@ -72,6 +72,8 @@ export interface SessionView {
   allows: { id: string; reach: string }[]; lastIndex: number; synced: boolean;
   /** Paging in the history behind the attach: the turn is not known yet. */
   loading: boolean;
+  /** An in-band attach refusal before sync, kept apart from the session's turn. */
+  attachRefusal?: string;
   x?: Internal;
 }
 export const emptyView: SessionView = {

@@ -76,6 +76,7 @@ function failedWords(stop: { error: string; cause?: string }): string {
 }
 
 function spec(view: SessionView, now: number, answered: number, actions: Actions): Spec {
+  if (view.attachRefusal) return { word: `Cannot open session: ${view.attachRefusal}`, shape: "triangle" };
   const t = view.turn;
   if (!t) return view.loading ? { word: "Loading", shape: "loading" } : { word: "Idle", shape: "ring" };
   switch (t.state) {

@@ -86,6 +86,18 @@ describe("S425-17 direct async attachment", () => {
     expect(await opened).toEqual({ ok: true });
     expect(got).toEqual([entry(1, "early"), entry(2, "later")]);
   });
+  it("keeps arrival order for unsequenced values after the handle is known", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    const value = (body: string) => ({ type: "stream", stream: "st", value: [...new TextEncoder().encode(body)] });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    f.push(value(synced(0)));
+    expect(await opened).toEqual({ ok: true });
+    f.push(value(entry(1, "live")));
+    f.push(value(entry(2, "later")));
+    expect(got).toEqual([synced(0), entry(1, "live"), entry(2, "later")]);
+  });
   it("ends a direct attach with no first item", async () => {
     vi.useFakeTimers();
     try {
