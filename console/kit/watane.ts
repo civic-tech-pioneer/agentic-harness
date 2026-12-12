@@ -32,7 +32,27 @@ export function wataneKernel(w: Watane): Kernel {
   const live = new Map<string, Live>();
   const ended = new Set<string>();
   const held = new Map<string, Held>();
+  const driving = new Map<string, { running: boolean; queued: boolean }>();
   let pending = 0;
+
+  // A queued say belongs to the next turn. Keep one waiter for it until the current drive
+  // returns; another call to drive during that turn would only get Busy.
+  function scheduleDrive(session: string) {
+    let task = driving.get(session);
+    if (!task) { task = { running: false, queued: false }; driving.set(session, task); }
+    task.queued = true;
+    if (task.running) return;
+    task.running = true;
+    void (async () => {
+      try {
+        while (task.queued) {
+          task.queued = false;
+          try { await call("sessions.drive", { session }); }
+          catch { /* the turn's committed end or refusal is read through attach */ }
+        }
+      } finally { task.running = false; driving.delete(session); }
+    })();
+  }
 
   const deliver = (id: string, s: Live, items: Item[]) => {
     for (const it of [...items].sort((a, b) => a.seq - b.seq)) {
@@ -160,6 +180,7 @@ export function wataneKernel(w: Watane): Kernel {
       const fn = folder === undefined ? "sessions.start" : "sessions.start-in-folder";
       const r = await call(fn, { key, profile, overlay, input, ...(folder === undefined ? {} : { folder }) });
       if (typeof r !== "string") throw fail("unreadable", `${fn}: the session id is not a string`);
+      scheduleDrive(r);
       return r;
     },
     async profiles() {
@@ -174,6 +195,7 @@ export function wataneKernel(w: Watane): Kernel {
     },
     async say(session, key, input) {
       const r = await call("sessions.say", { session, key, input });
+      scheduleDrive(session);
       return typeof r === "number" ? r : 0;
     },
     async answer(session, key, ask, decision) { await call("sessions.answer", { session, key, ask, decision }); },
