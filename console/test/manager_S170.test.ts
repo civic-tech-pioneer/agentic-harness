@@ -61,12 +61,14 @@ describe("the manager", () => {
     expect(root.textContent).toContain("ABC234");
     expect(root.textContent).toContain("Grant only the app question that shows the code ABC234");
     expect([...root.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Save");
+    expect([...root.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Close");
     const polls = f.names().filter((n) => n === "manage.profiles").length;
     expect(polls).toBeGreaterThan(1);
     expect(root.textContent).not.toContain("Stored profiles");
     f.leased = true; await tick(60);
     expect(root.textContent).toContain("Stored profiles");
     expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toContain("Save");
+    expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toContain("Close");
   });
 
   it("ac2_lists_page_to_their_end", async () => {

@@ -6,11 +6,32 @@ on:
   push:
     branches: [main]
   workflow_dispatch: {}
+  schedule:
+    - cron: '17 2 * * *'
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  c5_changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          run=false
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            run=true
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/c5-changed"
+            if rg -q '^(kernel|provider|console)/' "$RUNNER_TEMP/c5-changed"; then run=true; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   contract:
     runs-on: macos-15
     timeout-minutes: 45
@@ -57,14 +78,8 @@ jobs:
           npm ci
           npm install --no-save playwright@1.62.1
           npx playwright install chromium
-          echo "C5 kernel served run 1/20 (with mock and 20 failed keys)"
+          echo "C5 kernel served contract (with mock and 20 failed keys)"
           npm run test:host:c5
-          # #290: repeat the whole kernel leg, including a successful role turn,
-          # across 20 served previews. The first run above is run 1/20.
-          for run in $(seq 2 20); do
-            echo "C5 kernel served run $run/20"
-            C5_LEGS=kernel C5_FAILED_RUNS=1 npm run test:host:c5
-          done
       - name: Check long-session stream budget 20 times
         run: |
           cd console
@@ -75,5 +90,47 @@ jobs:
       - name: Clean checkout after the C5 suite
         run: |
           # #236: the suite builds the console and both components; none of it may change tracked files.
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+  c5_repeats:
+    needs: c5_changes
+    if: needs.c5_changes.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    # Budget: 19 served kernel previews take about 22 macOS minutes plus pinned Watane setup; this job has its own 60-minute cap.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Watane binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.5-rc.5 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
+          rustup target add wasm32-wasip2
+      - name: Build Watane dev and fake Claude from pinned source
+        run: |
+          git init "$RUNNER_TEMP/watane-source"
+          git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9a079907875ba54ebc81c80e6dc3d985b6c884e1
+          git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
+          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude
+          sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
+          echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
+      - name: Run 19 served C5 kernel repeats
+        run: |
+          export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
+          cd console
+          npm ci
+          npm install --no-save playwright@1.62.1
+          npx playwright install chromium
+          for run in $(seq 1 19); do
+            echo "C5 kernel served repeat $run/19"
+            C5_LEGS=kernel C5_FAILED_RUNS=1 npm run test:host:c5
+          done
+      - name: Clean checkout after the C5 repeats
+        run: |
           git status --porcelain
           test -z "$(git status --porcelain)"
