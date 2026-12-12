@@ -337,7 +337,7 @@ fn agt_f_32_slow_judge_denies_and_late_verdict_changes_nothing() {
         &run,
         json!({"type":"check","id":"c1","tool":"Bash","input":{}}),
     );
-    assert!(f.actions("answer")[0].starts_with("answer c1 deny:"));
+    assert!(f.actions("answer")[0].starts_with("answer c1 deny:")); // F-AGENT-9 a failed judge check denies
     assert!(f.lines().iter().any(|s| s == "event verdict:c1:unsafe"));
 }
 
