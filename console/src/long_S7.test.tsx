@@ -108,7 +108,7 @@ describe("a session of 5 000 entries with the stream running", () => {
 
   it("ac7_stream_delta_reaches_its_text", async () => {
     await settled();
-    expect(lastTimedWord).toBe(`word${lastPlayedStep - 1} `); // the clock names the delta just played
+    expect(JSON.parse(script[lastPlayedStep]![0]!).content.text).toBe(lastTimedWord); // the clock names the scripted delta just played
     // Measure a steady 50/s stream. The setup can leave a few deltas queued
     // for React; ten rendered deltas consume that work before the 20-sample
     // window starts (#295). Run before the interaction checks so their React
