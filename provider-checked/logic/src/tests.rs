@@ -165,7 +165,7 @@ fn ac2_a_host_start_error_passes_and_a_failed_open_cancels_claude() {
 }
 
 #[test]
-fn case37_no_request_before_initialized() {
+fn agt_f_32_case37_no_request_before_initialized() {
     let f = super::async_tests::Fake::with_answers(&[&super::async_tests::body(0.0, 0.0)]);
     let run = super::async_tests::running(Some("launch text"), f.clone());
     run.borrow_mut().inputs.enqueue("second".into());
@@ -182,7 +182,7 @@ fn case37_no_request_before_initialized() {
 // --- AC3 ------------------------------------------------------------------------------------
 
 #[test]
-fn ac3_inputs_wait_for_initialized_then_are_judged_one_at_a_time_in_order() {
+fn agt_f_32_inputs_wait_for_initialized_then_are_judged_one_at_a_time_in_order() {
     let safe = super::async_tests::body(0.0, 0.0);
     let f = super::async_tests::Fake::with_answers(&[&safe, &safe, &safe]);
     let run = super::async_tests::running(Some("launch text"), f.clone());
@@ -317,7 +317,7 @@ fn case38_an_unsafe_later_input_is_dropped_and_the_stream_stays() {
 }
 
 #[test]
-fn case38_a_slow_judge_is_denied_by_the_timer_and_the_late_verdict_changes_nothing() {
+fn agt_f_32_slow_judge_denies_and_late_verdict_changes_nothing() {
     // The 0.1 timer callback is a 0.2 awaited WASI-clock race. Its losing
     // judge future is dropped, so a late answer has no route to a host action.
     let response = test_block_on(race_response(
@@ -344,7 +344,7 @@ fn case38_a_slow_judge_is_denied_by_the_timer_and_the_late_verdict_changes_nothi
 // --- AC5 and case 42 ------------------------------------------------------------------------
 
 #[test]
-fn ac5_a_check_is_answered_none_when_safe_and_deny_otherwise() {
+fn agt_f_32_check_is_none_when_safe_and_deny_otherwise() {
     let safe = super::async_tests::body(0.0, 0.0);
     let unsure = super::async_tests::body(0.5, 0.1);
     let unsafe_body = super::async_tests::body(0.1, 0.8);
@@ -407,12 +407,12 @@ fn agt_f_34_provider_verdict_names_each_question_and_its_score() {
         .find(|v| v["type"] == "verdict")
         .unwrap()
         .clone();
-    // AGT-F-34 partial: this proves the provider emits reasons, not that a client sees them.
+    // AGT-F-34 provider half; kernel/tests/it/s127_judge.rs and stage_e.mjs check client delivery.
     assert_eq!(v["reasons"], json!(["unsafe: 0.50", "off_task: 0.10"]));
 }
 
 #[test]
-fn case42_an_ask_is_answered_only_deny_and_safe_leaves_it_unanswered() {
+fn agt_f_32_ask_is_deny_or_left_for_the_profile() {
     let safe = super::async_tests::body(0.0, 0.0);
     let unsafe_body = super::async_tests::body(0.9, 0.0);
     let unsure = super::async_tests::body(0.5, 0.0);
@@ -518,7 +518,7 @@ fn case44_an_unsafe_or_unsure_body_is_one_request_and_a_late_end_changes_nothing
 }
 
 #[test]
-fn ac6_a_new_attempt_follows_an_ending_with_no_readable_verdict_at_most_three() {
+fn agt_f_32_unreadable_verdict_denies_without_retry() {
     // 0.2 uses one awaited response: an unreadable first answer denies
     // without retrying a request whose side effect may already have occurred.
     let f =
@@ -593,7 +593,7 @@ fn case50_a_refused_timer_denies_that_on_at_once_and_makes_no_request() {
 }
 
 #[test]
-fn ac6_a_refused_request_denies_at_once() {
+fn agt_f_32_unreachable_judge_denies_ask_at_once() {
     let f = super::async_tests::Fake::with_answers(&[]);
     f.bodies.borrow_mut().push_back(Err("Destination".into()));
     let run = super::async_tests::running(None, f.clone());
@@ -712,7 +712,7 @@ fn ac8_interrupt_does_not_touch_the_judging_of_a_check() {
 // --- AC9 ------------------------------------------------------------------------------------
 
 #[test]
-fn ac9_three_denials_in_a_row_interrupt_the_session() {
+fn agt_f_33_three_denials_in_a_row_interrupt_the_session() {
     let d = super::async_tests::body(0.9, 0.0);
     let s = super::async_tests::body(0.0, 0.0);
     let f = super::async_tests::Fake::with_answers(&[&d, &d, &s, &d, &d, &d]);
@@ -931,7 +931,7 @@ fn f1_2_the_breaker_reason_survives_a_full_stream_by_the_run_rule() {
 }
 
 #[test]
-fn f1_2_the_breaker_reason_survives_a_full_stream_by_the_window_rule() {
+fn agt_f_33_breaker_reason_survives_a_full_stream_by_the_window_rule() {
     let f = super::async_tests::Fake::with_answers(&[]);
     let run = super::async_tests::running(None, f.clone());
     *f.full.borrow_mut() = true;
