@@ -23,7 +23,7 @@ function fixture() {
     on(handler) { receive = handler; return () => {}; },
     async call(fn) {
       if (fn === "sessions.list") return { ok: [{ id: "s1", title: "Notes", backend: "claude", profile: "scratch" }] };
-      if (fn === "sessions.attach") {
+      if (fn === "sessions.attach" || fn === "owner-reader.attach") {
         const events = [
           { type: "synced", through: 0 },
           { type: "turn", state: { state: "running", since: Date.now(),
