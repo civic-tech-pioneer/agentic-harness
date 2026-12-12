@@ -28,6 +28,14 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S480 agentic-harness: Alice answers her agent's ask in the console (async-first M2, AF1)
+Sketched 2026-12-12 by Deputy Paper. Main line: async-first M2's last open piece, the owner-present answered ask (story AF1, rank 1). Its watane dependency, reader presence and drop notice (watane#626), merged in S460 (fa81242a) and ships in watane 0.1.5-rc.6. Builder Codex, reviewer Claude; adversary runs (TECHNICAL 14: an ask goes to the owner only while the owner is present). spec-check 3211d124 (Paper, 2026-12-12): findings 1-2 are the limit this slice removes; 3 the stale rc.5 text. Issue #294 (`Fixes`).
+1. Alice starts a Claude session from the console on an installed watane 0.2.0, watches its live transcript, sees its ask (input, diff, time left), answers once, and the turn completes with her answer; after a reload she sees the same finished turn (AGT-J6, AGT-F-8, AGT-F-14, AGT-F-15, AGT-F-49).
+2. The ask reaches Alice only while she is verifiably attached: with no reader, or after her reader drops or is replaced, the ask is decided by the profile or denied, never left waiting; a second attach of the same owner ends the first (AGT-F-10, AGT-F-42, AGT-F-47, AGT-F-59).
+3. `npm --prefix console run test:host:console` and `test:installed:owner` pass against the installed 0.2.0 host and run in CI again.
+- Touches: `kernel/src/`, `kernel/wasm/`, `console/`, `console/test/host/`, CI workflow, `design/TECHNICAL.md` (9.4, 9.6 and the limit paragraphs naming rc.5 or watane#626, around lines 122, 343, 396, 476, 850, 958, 1398, 1561-1571, 2134, 3028, 3212, 3656). Interfaces: none new; uses watane:host 0.2.0's reader presence and drop notice.
+- Constraints: pin watane exactly to v0.1.5-rc.6 (the deputy tags it before dispatch); no page heartbeat lease in place of the host's presence signal (S425 ruling C); no host polling or host time limit.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
