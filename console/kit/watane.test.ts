@@ -7,6 +7,51 @@ import { emptyView } from "./model";
 import { entry, fakeWatane, items, synced } from "./watane_fake";
 
 const noop = () => {};
+const direct = (stream: string, seq: number, body: string) =>
+  ({ type: "stream", stream, seq, value: [...new TextEncoder().encode(body)] });
+
+describe("S425-17 direct async attachment", () => {
+  it("ac1_reads_direct_bytes_in_order_once", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    await Promise.resolve();
+    f.push(direct("st", 1, entry(1, "one")));
+    f.push(direct("st", 1, entry(1, "one")));
+    f.push(direct("st", 2, synced(1)));
+    expect(await opened).toEqual({ ok: true });
+    expect(got).toEqual([entry(1, "one"), synced(1)]);
+  });
+  it("ac3_returns_the_in_band_behind_index", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    await Promise.resolve();
+    f.push(direct("st", 1, JSON.stringify({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
+    expect(await opened).toEqual({ behind: 300 });
+    expect(got).toEqual([]);
+  });
+  it("ac2_names_a_terminal_consent_cause", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const ends: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, noop, (reason) => ends.push(reason));
+    await Promise.resolve();
+    f.push(direct("st", 1, synced(0)));
+    await opened;
+    f.push(direct("st", 2, JSON.stringify({ type: "error", code: "consent-refused", message: "workspace consent withdrawn" })));
+    expect(ends).toEqual(["consent-refused: workspace consent withdrawn"]);
+  });
+  it("ac1_reattaches_after_a_replaced_page_connection", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const ends: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, noop, (reason) => ends.push(reason));
+    await Promise.resolve();
+    f.push(direct("st", 1, synced(0)));
+    await opened;
+    f.push({ type: "connection", id: "new", previous: "old" });
+    expect(ends).toEqual(["gone"]);
+  });
+});
 
 describe("S32-3 AC1", () => {
   it("ac1_attach_sends_the_call_and_maps_ok_and_behind", async () => {
