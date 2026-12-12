@@ -316,8 +316,7 @@ try {
   await alice.eval(main, "document.querySelector('#claude-choose').click(); null");
   await until("Claude Code setting to show the selected binary", () => alice.eval(main, "document.querySelector('#claude-status').textContent === 'Claude Code 2.1.295'"));
   console.log("PASS AC1 one consent installs the agent and provider and Settings shows the selected Claude Code binary");
-  // S425 deputy ruling C: the answered-ask journey waits on watane#626's verified
-  // reader presence and drop notice. Keep it runnable explicitly for that later slice.
+  // S480: run the installed owner-present journey explicitly and in installed-agent CI on Watane rc.6.
   if (process.env.INSTALLED_OWNER_PRESENCE === "1") {
     await alice.request("menu", { item: "mods" });
     await openConsole(alice);
@@ -348,16 +347,19 @@ try {
     const received = wire.trim().split("\n").map(JSON.parse)
       .filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin));
     assert(received.some(({ request }) => request?.subtype === "interrupt"), "Claude must receive Stop");
-    assert(received.some(({ response }) => response?.response?.behavior === "allow"), "Claude must receive the tool approval");
+    assert.equal(received.filter(({ response }) => response?.response?.behavior === "allow").length, 1,
+      "AGT-F-15: Claude must receive exactly one tool approval");
 
     await alice.quit();
     alice = startApp(aliceHome);
     await alice.ready;
     await openConsole(alice);
     await until("restored transcript after app restart", () => includes(alice, "The tool answer arrived."));
+    assert(!await alice.eval(consolePage, "Array.from(document.querySelectorAll('button')).some(b => b.textContent.trim() === 'Allow once')"),
+      "AGT-F-15/47: the answered ask stays closed after app restart");
     console.log("PASS AC2 launcher, live reply, tool ask, Stop, and transcript after restart");
   } else {
-    console.log("SKIP AGT-J6 AGT-F-8 AGT-F-10 AGT-F-14 AGT-F-15 AGT-F-42 AGT-F-47 AGT-F-49: waits on watane#626, owner presence (agentic-harness#294)");
+    console.log("SKIP AGT-J6 AGT-F-8 AGT-F-10 AGT-F-14 AGT-F-15 AGT-F-42 AGT-F-47 AGT-F-49: run test:installed:owner for the owner-present journey");
   }
   if (runC5) {
     // A2-AC5: C5 runs in the app host with both signed releases installed.
