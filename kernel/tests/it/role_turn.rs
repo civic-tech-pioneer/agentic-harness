@@ -11,7 +11,9 @@ fn validator_r3_completed_turn_keeps_its_answer_for_a_racing_duplicate() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, turn, .. } =
         k.role_turn_begin("alice", "key", "p", "hello").unwrap()
-    else { panic!("not pending") };
+    else {
+        panic!("not pending")
+    };
     k.drive_begin("alice", &session).unwrap();
     let message = agent_kernel::adapters::Out {
         entry: Some(agent_kernel::adapters::Entry {
@@ -21,15 +23,35 @@ fn validator_r3_completed_turn_keeps_its_answer_for_a_racing_duplicate() {
         }),
         ..Default::default()
     };
-    k.drive_claude_event("alice", &session, turn, ProviderEvent::Out(message)).unwrap();
-    k.drive_claude_event("alice", &session, turn, ProviderEvent::Turn(Turn::Idle {
-        stop: Stop::Completed, seconds: None, tools: None, tokens: None,
-    })).unwrap();
+    k.drive_claude_event("alice", &session, turn, ProviderEvent::Out(message))
+        .unwrap();
+    k.drive_claude_event(
+        "alice",
+        &session,
+        turn,
+        ProviderEvent::Turn(Turn::Idle {
+            stop: Stop::Completed,
+            seconds: None,
+            tools: None,
+            tokens: None,
+        }),
+    )
+    .unwrap();
     // A duplicate lands after the Completed stop committed, before the original's finish.
-    let answer = RoleAnswer { session: session.clone(), turn, answer: "final".into() };
-    assert_eq!(k.role_turn_begin("alice", "key", "p", "hello").unwrap(), RoleBegin::Replay(Ok(answer.clone())));
+    let answer = RoleAnswer {
+        session: session.clone(),
+        turn,
+        answer: "final".into(),
+    };
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Ok(answer.clone()))
+    );
     let text = k.role_turn_final_text("alice", &session, turn);
-    assert_eq!(k.role_turn_finish("alice", "key", &session, turn, text), Ok(answer));
+    assert_eq!(
+        k.role_turn_finish("alice", "key", &session, turn, text),
+        Ok(answer)
+    );
 }
 
 fn effects(k: &K) -> usize {
