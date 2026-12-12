@@ -276,6 +276,8 @@ async function main() {
         const asked = home.asked.length;
         await startInPage(page, stoppedDir, "stop this launch");
         const question = await until(() => home.asked[asked], 20_000, "the folder question");
+        // regress_S471_consent_wait_shown (TECHNICAL 8, 18.5; AGT-F-10)
+        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), realpathSync(stoppedDir), { timeout: 15_000 });
         const session = await sessionOf(url, "stop this launch");
         await page.getByRole("button", { name: "Stop", exact: true }).click();
         await until(() => home.dropped.includes(question.i), 10_000, "the host to drop the folder question");
@@ -288,11 +290,13 @@ async function main() {
         ensure(turn.stop?.kind === "interrupted", `the cancelled turn: ${JSON.stringify(turn)}`);
         ensure(fake.starts().length === 0, "Claude started after the stopped folder launch");
       });
-      await check("home, outcome 1: the app holds the question; once granted the fake runs in that folder and the page shows the turn", async () => {
+      await check("home, outcome 1: the app holds the question and the page shows its consent wait; once granted the fake runs in that folder", async () => {
         const asked = home.asked.length;
         await startInPage(page, notesDir, "read my notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === pendingFolder && q.origin === "agent" && q.via === "claude-code", `F-AGENT-7 folder question for the origin client: ${JSON.stringify(q)}`);
+        // regress_S471_consent_wait_shown (TECHNICAL 8, 18.5; AGT-F-10)
+        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), folder, { timeout: 15_000 });
         // AGT-F-28
         first = await sessionOf(url, "read my notes");
         await sleep(400);
@@ -350,6 +354,8 @@ async function main() {
         await startInPage(page, other, "read the other notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === `workspace:local/claude-code:${realpathSync(other)}` && q.origin === "agent" && q.via === "claude-code", `the question: ${JSON.stringify(q)}`);
+        // regress_S471_consent_wait_shown (TECHNICAL 8, 18.5; AGT-F-10)
+        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), realpathSync(other), { timeout: 15_000 });
         await home.send({ op: "answer", i: q.i, answer: "refused" });
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Failed: Workspace access was refused for ${f}`, realpathSync(other), { timeout: 15_000 });
         const s = await sessionOf(url, "read the other notes");
