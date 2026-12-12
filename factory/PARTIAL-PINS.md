@@ -13,6 +13,7 @@ that the whole requirement is tested; use the checked and unchecked parts below.
 |---|---|---|
 | F-AGENT-5 | `console/test/host/stage_c.mjs` checks a Claude launch waits for workspace consent; `kernel/tests/it/openai_loop.rs` checks plan consent refusal. | Watane's host and app own the subscription, credential and plan consent storage. |
 | F-AGENT-7 | `console/test/host/stage_c.mjs` checks the origin client's folder question, listing and withdrawal. | Watane's app owns the participant's view and withdrawal of plan and toolset consents. |
+| F-AGENT-9 | `provider-checked/logic/src/tests.rs` checks judge failure denial; `console/test/host/stage_e.mjs` checks a participant-selected checked provider on a scripted host. | Watane’s app and host own judge account consent and credential binding. |
 | AGT-F-26 | `kernel/tests/it/openai_tools.rs` checks refused toolset admission and distinct effect keys; `console/test/host/stage_d.mjs` checks an approved fixture call. | Watane's host owns origin-scoped toolset consent and per-call budget enforcement. |
 | AGT-F-22 | `console/test/host/shell_s221.mjs` asserts the host launch's tools, sandbox flag, network domains, and web allows. | Workspace confinement of programs and web use. |
 
