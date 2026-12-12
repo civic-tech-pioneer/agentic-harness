@@ -2,7 +2,8 @@ wit_bindgen::generate!({ world: "mock", path: "../wit", generate_all });
 
 use exports::mods::agent::script::Guest as ScriptGuest;
 use exports::mods::agent::sessions::{
-    Attachment, Error, Guest, Page, ProfileInfo, QueuedInput, Refusal, RoleAnswer, RoleError, SessionInfo,
+    Attachment, Error, Guest, Page, ProfileInfo, QueuedInput, Refusal, RoleAnswer, RoleError,
+    SessionInfo,
 };
 #[cfg(test)]
 use fake::{caller, state};
@@ -620,6 +621,94 @@ impl ScriptGuest for Mock {
         Ok(())
     }
 }
+async fn attach_owner(session: String, after: u64, caps: String) -> Attachment {
+    // The contract runner collects streams to EOF. This explicit test control
+    // leaves the normal attachment live for served C5 clients.
+    let snapshot_only = serde_json::from_str::<serde_json::Value>(&caps)
+        .is_ok_and(|value| value["snapshot"] == true);
+    let items = attachment_items(&session, after);
+    let through = items
+        .last()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+        .and_then(|v| {
+            (v["_meta"]["watane"]["type"] == "synced")
+                .then(|| v["_meta"]["watane"]["through"].as_u64())
+                .flatten()
+        });
+    let valid = through.is_some();
+    let queue = Rc::new(RefCell::new(LiveQueue::default()));
+    if valid && !snapshot_only {
+        close_live(&session);
+        LIVE.with(|live| {
+            live.borrow_mut().push((session.clone(), queue.clone()));
+        });
+    } else {
+        queue.borrow_mut().closed = true;
+    }
+    let (mut writer, reader) = wit_stream::new();
+    drop(spawn_local(async move {
+        for item in items {
+            if writer.write_one(item).await.is_some() {
+                return;
+            }
+        }
+        if snapshot_only {
+            return;
+        }
+        // A Watane call has its own Wasm instance. A later `say` therefore cannot
+        // wake this instance's local queue. The async export keeps its call frame
+        // after returning the stream; commit renews its state read snapshot.
+        #[cfg(not(test))]
+        if let Some(mut cursor) = through {
+            loop {
+                monotonic_clock::wait_for(50_000_000).await;
+                if caller::cancelled() {
+                    break;
+                }
+                if state::commit().is_err() {
+                    break;
+                }
+                let data = load();
+                let Some(record) = data.sessions.iter().find(|s| s.id == session) else {
+                    break;
+                };
+                let next = record.entries.len() as u64;
+                for entry in record.entries.iter().skip(cursor as usize) {
+                    if writer.write_one(wire_entry(entry)).await.is_some() {
+                        return;
+                    }
+                }
+                cursor = next;
+            }
+        }
+        #[cfg(test)]
+        while let Some(item) = next_live(&queue).await {
+            if writer.write_one(item).await.is_some() {
+                break;
+            }
+        }
+        LIVE.with(|live| {
+            let mut live = live.borrow_mut();
+            if let Some(pos) = live
+                .iter()
+                .position(|(id, active)| id == &session && Rc::ptr_eq(active, &queue))
+            {
+                live.remove(pos);
+            }
+        });
+    }));
+    Attachment {
+        reader: 0,
+        body: reader,
+    }
+}
+
+impl exports::mods::agent::owner_reader::Guest for Mock {
+    async fn attach(session: String, after: u64, caps: String) -> Attachment {
+        attach_owner(session, after, caps).await
+    }
+}
+
 impl Guest for Mock {
     async fn role_turn(
         key: String,
@@ -927,83 +1016,12 @@ impl Guest for Mock {
     ) -> Result<String, Error> {
         Err(refusal("folder", "mock has no workspace"))
     }
-    async fn attach(session: String, after: u64, caps: String) -> Attachment {
-        // The contract runner collects streams to EOF. This explicit test control
-        // leaves the normal attachment live for served C5 clients.
-        let snapshot_only = serde_json::from_str::<serde_json::Value>(&caps)
-            .is_ok_and(|value| value["snapshot"] == true);
-        let items = attachment_items(&session, after);
-        let through = items
-            .last()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-            .and_then(|v| {
-                (v["_meta"]["watane"]["type"] == "synced")
-                    .then(|| v["_meta"]["watane"]["through"].as_u64())
-                    .flatten()
-            });
-        let valid = through.is_some();
-        let queue = Rc::new(RefCell::new(LiveQueue::default()));
-        if valid && !snapshot_only {
-            close_live(&session);
-            LIVE.with(|live| {
-                live.borrow_mut().push((session.clone(), queue.clone()));
-            });
-        } else {
-            queue.borrow_mut().closed = true;
-        }
-        let (mut writer, reader) = wit_stream::new();
-        drop(spawn_local(async move {
-            for item in items {
-                if writer.write_one(item).await.is_some() {
-                    return;
-                }
-            }
-            if snapshot_only {
-                return;
-            }
-            // A Watane call has its own Wasm instance. A later `say` therefore cannot
-            // wake this instance's local queue. The async export keeps its call frame
-            // after returning the stream; commit renews its state read snapshot.
-            #[cfg(not(test))]
-            if let Some(mut cursor) = through {
-                loop {
-                    monotonic_clock::wait_for(50_000_000).await;
-                    if caller::cancelled() {
-                        break;
-                    }
-                    if state::commit().is_err() {
-                        break;
-                    }
-                    let data = load();
-                    let Some(record) = data.sessions.iter().find(|s| s.id == session) else {
-                        break;
-                    };
-                    let next = record.entries.len() as u64;
-                    for entry in record.entries.iter().skip(cursor as usize) {
-                        if writer.write_one(wire_entry(entry)).await.is_some() {
-                            return;
-                        }
-                    }
-                    cursor = next;
-                }
-            }
-            #[cfg(test)]
-            while let Some(item) = next_live(&queue).await {
-                if writer.write_one(item).await.is_some() {
-                    break;
-                }
-            }
-            LIVE.with(|live| {
-                let mut live = live.borrow_mut();
-                if let Some(pos) = live
-                    .iter()
-                    .position(|(id, active)| id == &session && Rc::ptr_eq(active, &queue))
-                {
-                    live.remove(pos);
-                }
-            });
-        }));
-        Attachment { reader: 0, body: reader }
+    async fn attach(
+        session: String,
+        after: u64,
+        caps: String,
+    ) -> wit_bindgen::rt::async_support::StreamReader<Vec<u8>> {
+        attach_owner(session, after, caps).await.body
     }
     async fn drive(session: String) -> Result<(), Error> {
         let d = load();

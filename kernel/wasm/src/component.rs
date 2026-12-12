@@ -1,7 +1,7 @@
 //! The glue: the crate's `Host` and `State` over host 19's imports, and the exports (AC4-AC6).
 //! Each call builds a `Kernel` over the imports, runs the one crate call, and maps the result.
 
-use crate::exports::mods::agent::{manage, sessions};
+use crate::exports::mods::agent::{manage, owner_reader, sessions};
 use crate::exports::watane::host::timer_sink;
 use crate::map;
 use crate::mods::claude_code::sessions as provider;
@@ -1424,6 +1424,201 @@ fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
     }
 }
 
+/// Direct attachment replays committed entries and returns an in-band error on refusal.
+async fn attach_owner(session: String, after: u64, caps: String) -> sessions::Attachment {
+    let owner = me();
+    let snapshot_only =
+        serde_json::from_str::<Value>(&caps).is_ok_and(|value| value["snapshot"] == true);
+    let snapshot = run_client(|k| k.attach_snapshot(&owner, &session, after));
+    let detach = serde_json::from_str::<Value>(&caps)
+        .ok()
+        .and_then(|value| value["detach"].as_u64());
+    if let (Ok(_), Some(reader)) = (&snapshot, detach) {
+        let current = state::get(&attachment_state_key(&session)).ok().flatten();
+        if current.as_deref() == Some(attachment_claim(&session, reader).as_bytes()) {
+            let _ = reader_stream::close(&attachment_key(&session));
+        }
+        let (writer, body) = crate::wit_stream::new();
+        drop(writer);
+        return sessions::Attachment { reader: 0, body };
+    }
+    let hosted = if snapshot.is_ok() && !snapshot_only && detach.is_none() {
+        let key = attachment_key(&session);
+        if reader_stream::open(&key).is_ok() {
+            reader_stream::attach(&key).ok().and_then(|attachment| {
+                let bytes = attachment_claim(&session, attachment.reader);
+                state::put(&attachment_state_key(&session), bytes.as_bytes()).ok()?;
+                state::commit().ok()?;
+                Some(attachment)
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let hosted_reader = hosted.as_ref().map(|a| a.reader);
+    let hosted_key = attachment_key(&session);
+    let (mut writer, reader) = crate::wit_stream::new();
+    drop(spawn_local(async move {
+        let reader_active = Cell::new(false);
+        macro_rules! send_item {
+            ($bytes:expr) => {{
+                let bytes = $bytes;
+                if let Some(reader) = hosted_reader {
+                    let failed =
+                        write_attachment_item(&hosted_key, reader, bytes, &reader_active).await;
+                    if failed {
+                        let current = state::get(&attachment_state_key(&session)).ok().flatten();
+                        if current.as_deref() == Some(attachment_claim(&session, reader).as_bytes())
+                        {
+                            let _ = reader_stream::close(&hosted_key);
+                        }
+                    }
+                    failed
+                } else {
+                    writer.write_one(bytes).await.is_some()
+                }
+            }};
+        }
+
+        let mut cursor = after;
+        let mut last_turn = None;
+        let mut last_queue = None;
+        let mut last_usage = None;
+        let items = match snapshot {
+            Ok(snapshot) => {
+                cursor = snapshot.through;
+                last_turn = Some(snapshot.turn.to_json());
+                last_queue = Some(snapshot.queue.clone());
+                last_usage = snapshot.usage.clone();
+                let mut items: Vec<Value> = snapshot.replay.iter()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .map(|entry| serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}}))
+                    .collect();
+                items.push(serde_json::json!({"_meta":{"watane":{"type":"synced","through":snapshot.through}}}));
+                items.push(serde_json::json!({"_meta":{"watane":{"type":"turn","state":snapshot.turn.to_json()}}}));
+                items.push(serde_json::json!({"_meta":{"watane":snapshot.queue}}));
+                if let Some(usage) = snapshot.usage {
+                    items.push(serde_json::json!({"_meta":{"watane":usage}}));
+                }
+                items
+            }
+            Err(error) => {
+                vec![serde_json::json!({"_meta":{"watane":map::attach_error(error)}})]
+            }
+        };
+        for item in items {
+            let Ok(bytes) = serde_json::to_vec(&item) else {
+                break;
+            };
+            if send_item!(bytes) {
+                return;
+            }
+        }
+        if snapshot_only || last_turn.is_none() {
+            return;
+        }
+        let mut reader_end = hosted_reader
+            .map(|reader| Box::pin(reader_stream::reader_ended(hosted_key.clone(), reader)));
+        loop {
+            if let Some(waiting) = reader_end.as_mut() {
+                let tick = monotonic_clock::wait_for(50_000_000);
+                pin_mut!(tick);
+                if let Either::Right((result, _)) = select(tick, waiting.as_mut()).await {
+                    if matches!(result, Ok(reader_stream::End::ReaderGone)) {
+                        let current = state::get(&attachment_state_key(&session)).ok().flatten();
+                        if current.as_deref()
+                            == hosted_reader
+                                .map(|n| attachment_claim(&session, n))
+                                .as_deref()
+                                .map(str::as_bytes)
+                        {
+                            let _ = reader_stream::close(&hosted_key);
+                        }
+                    }
+                    return;
+                }
+            } else {
+                monotonic_clock::wait_for(50_000_000).await;
+            }
+
+            if caller::cancelled() || state::commit().is_err() {
+                break;
+            }
+            let snapshot = match run_client(|k| k.attach_snapshot(&owner, &session, cursor)) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    let value = serde_json::json!({"_meta":{"watane":map::attach_error(error)}});
+                    if let Ok(bytes) = serde_json::to_vec(&value) {
+                        let _ = send_item!(bytes);
+                    }
+                    break;
+                }
+            };
+            for line in &snapshot.replay {
+                if let Ok(entry) = serde_json::from_str::<Value>(line) {
+                    let value =
+                        serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}});
+                    if let Ok(bytes) = serde_json::to_vec(&value) {
+                        if send_item!(bytes) {
+                            return;
+                        }
+                    }
+                }
+            }
+            cursor = snapshot.through;
+            let turn = snapshot.turn.to_json();
+            if last_turn.as_ref() != Some(&turn) {
+                last_turn = Some(turn.clone());
+                let value = serde_json::json!({"_meta":{"watane":{"type":"turn","state":turn}}});
+                if let Ok(bytes) = serde_json::to_vec(&value) {
+                    if send_item!(bytes) {
+                        return;
+                    }
+                }
+            }
+            if last_queue.as_ref() != Some(&snapshot.queue) {
+                last_queue = Some(snapshot.queue.clone());
+                let value = serde_json::json!({"_meta":{"watane":snapshot.queue}});
+                if let Ok(bytes) = serde_json::to_vec(&value) {
+                    if send_item!(bytes) {
+                        return;
+                    }
+                }
+            }
+            if last_usage != snapshot.usage {
+                last_usage = snapshot.usage.clone();
+                if let Some(usage) = snapshot.usage {
+                    let value = serde_json::json!({"_meta":{"watane":usage}});
+                    if let Ok(bytes) = serde_json::to_vec(&value) {
+                        if send_item!(bytes) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }));
+    if let Some(attachment) = hosted {
+        sessions::Attachment {
+            reader: attachment.reader,
+            body: attachment.body,
+        }
+    } else {
+        sessions::Attachment {
+            reader: 0,
+            body: reader,
+        }
+    }
+}
+
+impl owner_reader::Guest for Export {
+    async fn attach(session: String, after: u64, caps: String) -> sessions::Attachment {
+        attach_owner(session, after, caps).await
+    }
+}
+
 impl sessions::Guest for Export {
     async fn start(
         key: String,
@@ -1557,198 +1752,12 @@ impl sessions::Guest for Export {
             })
             .collect()
     }
-    /// Direct attachment replays committed entries and returns an in-band error on refusal.
-    async fn attach(session: String, after: u64, caps: String) -> sessions::Attachment {
-        let owner = me();
-        let snapshot_only =
-            serde_json::from_str::<Value>(&caps).is_ok_and(|value| value["snapshot"] == true);
-        let snapshot = run_client(|k| k.attach_snapshot(&owner, &session, after));
-        let detach = serde_json::from_str::<Value>(&caps)
-            .ok()
-            .and_then(|value| value["detach"].as_u64());
-        if let (Ok(_), Some(reader)) = (&snapshot, detach) {
-            let current = state::get(&attachment_state_key(&session)).ok().flatten();
-            if current.as_deref() == Some(attachment_claim(&session, reader).as_bytes()) {
-                let _ = reader_stream::close(&attachment_key(&session));
-            }
-            let (writer, body) = crate::wit_stream::new();
-            drop(writer);
-            return sessions::Attachment { reader: 0, body };
-        }
-        let hosted = if snapshot.is_ok() && !snapshot_only && detach.is_none() {
-            let key = attachment_key(&session);
-            if reader_stream::open(&key).is_ok() {
-                reader_stream::attach(&key).ok().and_then(|attachment| {
-                    let bytes = attachment_claim(&session, attachment.reader);
-                    state::put(&attachment_state_key(&session), bytes.as_bytes()).ok()?;
-                    state::commit().ok()?;
-                    Some(attachment)
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let hosted_reader = hosted.as_ref().map(|a| a.reader);
-        let hosted_key = attachment_key(&session);
-        let (mut writer, reader) = crate::wit_stream::new();
-        drop(spawn_local(async move {
-            let reader_active = Cell::new(false);
-            macro_rules! send_item {
-                ($bytes:expr) => {{
-                    let bytes = $bytes;
-                    if let Some(reader) = hosted_reader {
-                        let failed =
-                            write_attachment_item(&hosted_key, reader, bytes, &reader_active).await;
-                        if failed {
-                            let current =
-                                state::get(&attachment_state_key(&session)).ok().flatten();
-                            if current.as_deref()
-                                == Some(attachment_claim(&session, reader).as_bytes())
-                            {
-                                let _ = reader_stream::close(&hosted_key);
-                            }
-                        }
-                        failed
-                    } else {
-                        writer.write_one(bytes).await.is_some()
-                    }
-                }};
-            }
-
-            let mut cursor = after;
-            let mut last_turn = None;
-            let mut last_queue = None;
-            let mut last_usage = None;
-            let items = match snapshot {
-                Ok(snapshot) => {
-                    cursor = snapshot.through;
-                    last_turn = Some(snapshot.turn.to_json());
-                    last_queue = Some(snapshot.queue.clone());
-                    last_usage = snapshot.usage.clone();
-                    let mut items: Vec<Value> = snapshot.replay.iter()
-                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                        .map(|entry| serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}}))
-                        .collect();
-                    items.push(serde_json::json!({"_meta":{"watane":{"type":"synced","through":snapshot.through}}}));
-                    items.push(serde_json::json!({"_meta":{"watane":{"type":"turn","state":snapshot.turn.to_json()}}}));
-                    items.push(serde_json::json!({"_meta":{"watane":snapshot.queue}}));
-                    if let Some(usage) = snapshot.usage {
-                        items.push(serde_json::json!({"_meta":{"watane":usage}}));
-                    }
-                    items
-                }
-                Err(error) => {
-                    vec![serde_json::json!({"_meta":{"watane":map::attach_error(error)}})]
-                }
-            };
-            for item in items {
-                let Ok(bytes) = serde_json::to_vec(&item) else {
-                    break;
-                };
-                if send_item!(bytes) {
-                    return;
-                }
-            }
-            if snapshot_only || last_turn.is_none() {
-                return;
-            }
-            let mut reader_end = hosted_reader
-                .map(|reader| Box::pin(reader_stream::reader_ended(hosted_key.clone(), reader)));
-            loop {
-                if let Some(waiting) = reader_end.as_mut() {
-                    let tick = monotonic_clock::wait_for(50_000_000);
-                    pin_mut!(tick);
-                    if let Either::Right((result, _)) = select(tick, waiting.as_mut()).await {
-                        if matches!(result, Ok(reader_stream::End::ReaderGone)) {
-                            let current =
-                                state::get(&attachment_state_key(&session)).ok().flatten();
-                            if current.as_deref()
-                                == hosted_reader
-                                    .map(|n| attachment_claim(&session, n))
-                                    .as_deref()
-                                    .map(str::as_bytes)
-                            {
-                                let _ = reader_stream::close(&hosted_key);
-                            }
-                        }
-                        return;
-                    }
-                } else {
-                    monotonic_clock::wait_for(50_000_000).await;
-                }
-
-                if caller::cancelled() || state::commit().is_err() {
-                    break;
-                }
-                let snapshot = match run_client(|k| k.attach_snapshot(&owner, &session, cursor)) {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        let value =
-                            serde_json::json!({"_meta":{"watane":map::attach_error(error)}});
-                        if let Ok(bytes) = serde_json::to_vec(&value) {
-                            let _ = send_item!(bytes);
-                        }
-                        break;
-                    }
-                };
-                for line in &snapshot.replay {
-                    if let Ok(entry) = serde_json::from_str::<Value>(line) {
-                        let value =
-                            serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}});
-                        if let Ok(bytes) = serde_json::to_vec(&value) {
-                            if send_item!(bytes) {
-                                return;
-                            }
-                        }
-                    }
-                }
-                cursor = snapshot.through;
-                let turn = snapshot.turn.to_json();
-                if last_turn.as_ref() != Some(&turn) {
-                    last_turn = Some(turn.clone());
-                    let value =
-                        serde_json::json!({"_meta":{"watane":{"type":"turn","state":turn}}});
-                    if let Ok(bytes) = serde_json::to_vec(&value) {
-                        if send_item!(bytes) {
-                            return;
-                        }
-                    }
-                }
-                if last_queue.as_ref() != Some(&snapshot.queue) {
-                    last_queue = Some(snapshot.queue.clone());
-                    let value = serde_json::json!({"_meta":{"watane":snapshot.queue}});
-                    if let Ok(bytes) = serde_json::to_vec(&value) {
-                        if send_item!(bytes) {
-                            return;
-                        }
-                    }
-                }
-                if last_usage != snapshot.usage {
-                    last_usage = snapshot.usage.clone();
-                    if let Some(usage) = snapshot.usage {
-                        let value = serde_json::json!({"_meta":{"watane":usage}});
-                        if let Ok(bytes) = serde_json::to_vec(&value) {
-                            if send_item!(bytes) {
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-        }));
-        if let Some(attachment) = hosted {
-            sessions::Attachment {
-                reader: attachment.reader,
-                body: attachment.body,
-            }
-        } else {
-            sessions::Attachment {
-                reader: 0,
-                body: reader,
-            }
-        }
+    async fn attach(
+        session: String,
+        after: u64,
+        caps: String,
+    ) -> wit_bindgen::rt::async_support::StreamReader<Vec<u8>> {
+        attach_owner(session, after, caps).await.body
     }
     async fn read(
         session: String,

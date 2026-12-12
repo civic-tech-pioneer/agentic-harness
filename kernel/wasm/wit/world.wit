@@ -20,7 +20,7 @@ interface sessions {
   profiles: async func() -> list<profile-info>;
   check: async func(profile: string, overlay: string) -> list<refusal>;
   record attachment { reader: u64, body: stream<list<u8>> }
-  attach: async func(session: string, after: u64, caps: string) -> attachment;
+  attach: async func(session: string, after: u64, caps: string) -> stream<list<u8>>;
   drive: async func(session: string) -> result<_, error>;
   read: async func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
   say: async func(session: string, key: string, input: string) -> result<u64, error>;
@@ -33,6 +33,12 @@ interface sessions {
   queued: async func(session: string) -> result<list<queued-input>, error>;
   unqueue: async func(session: string, n: u64) -> result<_, error>;
   take-back: async func(session: string, allow: string) -> result<_, error>;
+}
+
+/// Page-only tracked attachment. Nested callers use sessions.attach's bare stream.
+interface owner-reader {
+  use sessions.{attachment};
+  attach: async func(session: string, after: u64, caps: string) -> attachment;
 }
 
 interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
@@ -75,6 +81,7 @@ world agent {
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
   export sessions;
+  export owner-reader;
   export manage;
   export watane:host/timer-sink@0.2.0;
 }
