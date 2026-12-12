@@ -58,7 +58,7 @@ async function pageAt(browser, url, label) {
 const call = (page, fn, args = {}) => bounded(`C5 setup call ${fn}`, () => page.evaluate(([method, value]) => window.watane.call(method, value), [fn, args]), 30_000);
 const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
 
-let browser, preview, activeClient;
+let browser, preview, activeClient, activeClientPage, activeSparePage;
 try {
   for (const bin of ["watane-dev", "watane", "fake-claude", "cargo"]) if (spawnSync(bin, ["--version"]).error?.code === "ENOENT") throw new NotRun(`${bin} is missing from PATH`);
   browser = await launch().catch((e) => { throw new NotRun(`Chromium cannot start: ${e.message.split("\n")[0]}`); });
@@ -98,7 +98,9 @@ try {
     console.log(`C5 ${label}: preview ready`);
     activeClient = client;
     const clientPage = await pageAt(browser, pageOf(preview, "c5client"), "C5 client");
+    activeClientPage = clientPage;
     const sparePage = await pageAt(browser, pageOf(preview, "c5client"), "second C5 client tab");
+    activeSparePage = sparePage;
     const agentPage = await pageAt(browser, pageOf(preview, "agent"), "agent console");
     let prepareCase = async () => {};
     if (label === "mock") {
@@ -148,6 +150,7 @@ try {
     console.log(`C5 ${label}: stopping preview`);
     await prepareCase("item-cancel"); // restores a parked fake binary after an outage
     await clientPage.close(); await agentPage.close();
+    activeClientPage = null; activeSparePage = null;
     dev(client, "serve", "--stop");
     activeClient = null;
   }
@@ -155,6 +158,22 @@ try {
   const notRun = e instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:c5: ${e.stack ?? e}`);
   if (preview?.pages) console.error(`C5 preview pages: ${JSON.stringify(preview.pages)}`);
+  const diagnosticPage = [activeSparePage, activeClientPage].find((page) => page && !page.isClosed());
+  if (diagnosticPage) {
+    const key = String(e).match(/key=([^\s]+)/)?.[1] ?? "unknown";
+    try {
+      // Public sessions.list/read exposes transcripts, not a key-to-session
+      // lookup. The newest sessions are the closest available kernel view.
+      const listed = await bounded("C5 failure sessions.list", () => diagnosticPage.evaluate(() => window.watane.call("api.list", {})), 2_000);
+      const ids = ok(listed, "C5 failure list");
+      console.error(`C5 kernel view key=${key}: sessions=${JSON.stringify(ids)}`);
+      for (const session of ids.slice(-5)) {
+        const page = await bounded("C5 failure sessions.read", () => diagnosticPage.evaluate((id) => window.watane.call("api.read", { session: id, after: 0, before: null, max: 256 }), session), 2_000);
+        const entries = ok(page, "C5 failure read").entries.map((line) => JSON.parse(line));
+        console.error(`C5 kernel view key=${key} session=${session}: ${JSON.stringify(entries.slice(-12)).slice(0, 8_000)}`);
+      }
+    } catch (diagnostic) { console.error(`C5 kernel view key=${key}: unavailable: ${diagnostic}`); }
+  }
   if (preview?.home) {
     const fakeLog = join(dirname(preview.home), "claude", "fake-claude.log");
     if (existsSync(fakeLog)) {

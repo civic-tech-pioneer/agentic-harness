@@ -399,8 +399,11 @@ transcript.
 Known limit (S424 A3.2, accepted): if finishing a role turn is refused at the
 full state byte cap, an owner `say` into that role session before the retry
 can let the retry claim the next turn or poll `busy` until its caller gives
-up. It requires both the full-cap refusal and a later input from the same
-owner; another owner cannot reach the session. A later fix must settle when
+up. On the claim path, `role_drive_begin` has already set `drive_active`;
+the component then returns `role turn claim changed` without ending that
+drive. The owner's queued input is consumed and the turn holds a provider
+slot until its turn deadline. It requires both the full-cap refusal and a
+later input from the same owner; another owner cannot reach the session. A later fix must settle when
 no drive is active and `drive_turn >= turn`, and distinguish `busy` with no
 pending input from `busy` because a drive owns the turn.
 
