@@ -2,7 +2,7 @@ wit_bindgen::generate!({ world: "mock", path: "../wit", generate_all });
 
 use exports::mods::agent::script::Guest as ScriptGuest;
 use exports::mods::agent::sessions::{
-    Error, Guest, Page, ProfileInfo, QueuedInput, Refusal, RoleAnswer, RoleError, SessionInfo,
+    Attachment, Error, Guest, Page, ProfileInfo, QueuedInput, Refusal, RoleAnswer, RoleError, SessionInfo,
 };
 #[cfg(test)]
 use fake::{caller, state};
@@ -22,7 +22,7 @@ use wasi::clocks::monotonic_clock;
 use watane::host::timers;
 #[cfg(not(test))]
 use watane::host::{caller, state};
-use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
+use wit_bindgen::rt::async_support::spawn_local;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
@@ -927,7 +927,7 @@ impl Guest for Mock {
     ) -> Result<String, Error> {
         Err(refusal("folder", "mock has no workspace"))
     }
-    async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
+    async fn attach(session: String, after: u64, caps: String) -> Attachment {
         // The contract runner collects streams to EOF. This explicit test control
         // leaves the normal attachment live for served C5 clients.
         let snapshot_only = serde_json::from_str::<serde_json::Value>(&caps)
@@ -1003,7 +1003,7 @@ impl Guest for Mock {
                 }
             });
         }));
-        reader
+        Attachment { reader: 0, body: reader }
     }
     async fn drive(session: String) -> Result<(), Error> {
         let d = load();
