@@ -97,7 +97,9 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
 
   if (ownerPage) {
     await capture(client); await capture(ownerPage);
-    const first = await attached(client, "api.attach", { session: answer.session, after: 0, caps: "{}" });
+    // The first reader only verifies replay. Close it before the live reader below:
+    // Watane rc.5 cannot promptly close a replaced reader or bound its pending write.
+    const first = await attached(client, "api.attach", { session: answer.session, after: 0, caps: '{"snapshot":true}' });
     const replay = await until(`${label}: replay then synced`, async () => {
       const items = await streamItems(client, first);
       return items.some((item) => item.type === "synced") ? items : null;
