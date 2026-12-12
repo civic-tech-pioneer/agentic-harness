@@ -2,6 +2,7 @@
 
 use agent_kernel::active::Slots;
 use agent_kernel::adapters::claude::{facts, ClaudeAdapter, Fact};
+use agent_kernel::quota::Usage;
 use agent_kernel::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -151,6 +152,23 @@ fn agt_f_10_checked_activity_reaches_a_direct_attachment_snapshot() {
 fn agt_f_10_stale_checked_activity_is_not_shown_after_a_boot_change() {
     let (mut k, id, stream) = session(false);
     feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    assert_eq!(
+        k.attach_snapshot("alice", &id, 0).unwrap().turn.to_json()["activity"],
+        json!({"kind":"checking","on":"input"})
+    );
+    let mut rec = Record::load(&mut k.state, &id).unwrap();
+    rec.drive_active = false;
+    rec.save(&mut k.state).unwrap();
+    assert!(k.attach_snapshot("alice", &id, 0).unwrap().turn.to_json().get("activity").is_none());
+    rec.drive_active = true;
+    rec.claude_consent = Some("w".into());
+    rec.save(&mut k.state).unwrap();
+    assert_eq!(
+        k.attach_snapshot("alice", &id, 0).unwrap().turn.to_json()["activity"],
+        json!({"kind":"consent","what":"w"})
+    );
+    rec.claude_consent = None;
+    rec.save(&mut k.state).unwrap();
     let mut slots = Slots::load(&mut k.state);
     slots.boot += 1;
     slots.save(&mut k.state).unwrap();
@@ -173,6 +191,17 @@ fn agt_f_10_stale_checked_activity_is_not_shown_after_a_boot_change() {
         .to_json()
         .get("activity")
         .is_none());
+}
+
+#[test]
+fn adv_s471_live_check_is_charged_to_the_owner() {
+    let (mut k, id, stream) = session(false);
+    let before = Usage::load(&mut k.state, "quota/alice").bytes;
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    let key = format!("live-check/{id}");
+    let len = k.state.get(&key).expect("key").len() + key.len();
+    let after = Usage::load(&mut k.state, "quota/alice").bytes;
+    assert_eq!(after - before, len as u64, "9.3 Quota: every key the owner causes is charged");
 }
 
 #[test]
