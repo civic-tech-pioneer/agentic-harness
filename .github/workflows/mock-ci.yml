@@ -29,7 +29,7 @@ jobs:
             run=true
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/c5-changed"
-            if rg -q '^(kernel|provider|console)/' "$RUNNER_TEMP/c5-changed"; then run=true; fi
+            if grep -Eq '^(kernel|provider|console|mock)/|^\.github/workflows/mock-ci\.yml$' "$RUNNER_TEMP/c5-changed"; then run=true; fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
   contract:
@@ -109,6 +109,8 @@ jobs:
           gh release download v0.1.5-rc.5 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
+          # A fresh checkout builds mock/logic.wasm in C5 setup before the kernel leg.
+          rustup target add wasm32-wasip3 --toolchain stable
       - name: Build Watane dev and fake Claude from pinned source
         run: |
           git init "$RUNNER_TEMP/watane-source"
