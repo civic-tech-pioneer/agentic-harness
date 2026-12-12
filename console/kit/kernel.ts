@@ -13,6 +13,7 @@ export interface Kernel {
   attach(session: string, after: number, onMessage: (json: string) => void, onEnd: (reason: string, refusal?: boolean) => void):
     Promise<{ ok: true } | { behind: number }>;
   read(session: string, after: number, max: number): Promise<string[]>;
+  detach?(session: string): void;
   /** 2.3 `start`: the new session's id; an error rejects as `say`'s does. */
   start(key: string, profile: string, overlay: string, input: string, folder?: string): Promise<string>;
   /** 2.3 `profiles`: the profiles this console may use, in the kernel's order. */
@@ -273,5 +274,5 @@ export function openSession(rawKernel: Kernel, session: string, onView: (v: Sess
   }
 
   void connect();
-  return { reattach() { if (closed) return; tries = 0; quick = false; void connect(); }, close() { closed = true; gen++; gov.stop(); if (frame !== undefined) { if (framed) cancelAnimationFrame(frame as number); else clearTimeout(frame as ReturnType<typeof setTimeout>); frame = undefined; } if (timer) clearTimeout(timer); if (stable) clearTimeout(stable); } };
+  return { reattach() { if (closed) return; tries = 0; quick = false; void connect(); }, close() { closed = true; gen++; rawKernel.detach?.(session); gov.stop(); if (frame !== undefined) { if (framed) cancelAnimationFrame(frame as number); else clearTimeout(frame as ReturnType<typeof setTimeout>); frame = undefined; } if (timer) clearTimeout(timer); if (stable) clearTimeout(stable); } };
 }

@@ -443,3 +443,13 @@ describe("S4-fix4 AC2 page budget", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("S480 verified owner reader", () => {
+  it("ac2_closing_the_console_session_detaches_its_host_reader", () => {
+    const k = { ...fakeKernel([]), detach: vi.fn() };
+    const s = openSession(k, "s1", () => {});
+    s.close();
+    expect(k.detach).toHaveBeenCalledTimes(1);
+    expect(k.detach).toHaveBeenCalledWith("s1"); // AGT-F-14: an unseen ask has no page reader
+  });
+});

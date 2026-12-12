@@ -33,6 +33,7 @@ export function wataneKernel(w: Watane): Kernel {
   const live = new Map<string, Live>();
   const ended = new Set<string>();
   const held = new Map<string, Held>();
+  const readers = new Map<string, number>();
   const driving = new Map<string, { running: boolean; queued: boolean }>();
   let pending = 0;
 
@@ -177,6 +178,8 @@ export function wataneKernel(w: Watane): Kernel {
           if (typeof n === "number") return { behind: n };
           throw e;
         }
+        if (typeof id === "object" && id !== null && "reader" in id && typeof (id as { reader: unknown }).reader === "number")
+          readers.set(session, (id as { reader: number }).reader);
         const value = typeof id === "object" && id !== null && "body" in id ? (id as { body: unknown }).body : id;
         const direct = typeof value === "object" && value !== null && typeof (value as { stream?: unknown }).stream === "string";
         const stream = direct ? (value as { stream: string }).stream : value;
@@ -201,6 +204,11 @@ export function wataneKernel(w: Watane): Kernel {
       } finally {
         if (--pending === 0) held.clear();
       }
+    },
+    detach(session) {
+      const reader = readers.get(session);
+      readers.delete(session);
+      if (reader) void w.call("sessions.attach", { session, after: 0, caps: JSON.stringify({ detach: reader }) }).catch(() => {});
     },
     async read(session, after, max) {
       const o = (await call("sessions.read", { session, after, before: null, max })) as { entries?: unknown };
