@@ -48,6 +48,8 @@ jobs:
           git status --porcelain
           test -z "$(git status --porcelain)"
       - name: Run shared C5 async suite on served host
+        env:
+          C5_FAILED_RUNS: 20 # #290: 20 distinct failed role calls on the macOS runner
         run: |
           # The kernel and mock legs both need the source-built dev's host WIT.
           export PATH="$RUNNER_TEMP/watane-source/target/debug:$PATH"
