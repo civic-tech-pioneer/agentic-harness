@@ -1,0 +1,31 @@
+import { describe, expect, it, vi } from "vitest";
+import { wataneKernel } from "./watane";
+import { openSession } from "./kernel";
+import { emptyView } from "./model";
+import { fakeWatane } from "./watane_fake";
+const direct = (stream: string, seq: number, body: string) =>
+  ({ type: "stream", stream, seq, value: [...new TextEncoder().encode(body)] });
+const notOwner = JSON.stringify({ _meta: { watane: { type: "error", code: "not-owner", message: "not-owner: the caller does not own this session" } } });
+describe("regress_S425", () => {
+  it("regress_S425_not_owner_attach_is_a_refusal_not_a_retried_unknown_event", async () => {
+    vi.useFakeTimers();
+    try {
+      let n = 0;
+      const f = fakeWatane({ "sessions.attach": () => {
+        const st = `st${++n}`;
+        setTimeout(() => { f.push(direct(st, 1, notOwner)); f.push({ type: "stream-end", stream: st }); }, 0);
+        return { stream: st };
+      } });
+      let view = emptyView;
+      const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const attaches = f.calls.filter((c) => c.fn === "sessions.attach").length;
+      const shown = JSON.stringify(view);
+      opened.close();
+      expect(attaches, "a kernel refusal is final: the page should not attach again").toBe(1);
+      expect(view.loading).toBe(false);
+      expect(shown).not.toMatch(/"kind":"unknown"/);
+      expect(shown).toMatch(/not-owner/);
+    } finally { vi.useRealTimers(); }
+  });
+});
