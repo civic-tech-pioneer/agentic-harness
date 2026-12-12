@@ -43,6 +43,7 @@ const script = longStory(N, 4000);
 const IDLE = script.length;
 script.push([idle], [running]);
 let fake: FakeKernel, scroller: HTMLElement, opened = 0, next = 1, stream: ReturnType<typeof setInterval>;
+let lastPlayedStep = 0, lastTimedWord = "";
 let top = 0;
 let root: ReturnType<typeof createRoot>;
 const delays: number[] = [];
@@ -107,7 +108,7 @@ beforeAll(async () => {
   });
   watch.observe(document.body, { subtree: true, childList: true, characterData: true });
   watcher = watch;
-  stream = setInterval(() => { if (next < IDLE) { const t = now(); sent.set(`word${next}`, t); fake.play(next++); playCost.push(now() - t); } }, 20);
+  stream = setInterval(() => { if (next < IDLE) { const t = now(); const step = next++; lastPlayedStep = step; lastTimedWord = `word${step}`; sent.set(lastTimedWord, t); fake.play(step); playCost.push(now() - t); } }, 20);
   // the 5 000 rows reach the runtime after the paint: wait until the main thread is free again (one task takes under 30 ms)
   for (let k = 0; k < 40; k++) { const t = now(); await new Promise((r) => setTimeout(r, 5)); if (k > 2 && now() - t < 30) break; }
 }, TIMED ? 30_000 : 240_000);
@@ -124,6 +125,7 @@ describe("a session of 5 000 entries with the stream running", () => {
 
   it("ac7_stream_delta_reaches_its_text", async () => {
     await settled();
+    expect(lastTimedWord).toBe(`word${lastPlayedStep - 1} `); // the clock names the delta just played
     // Measure a steady 50/s stream. The setup can leave a few deltas queued
     // for React; ten rendered deltas consume that work before the 20-sample
     // window starts (#295). Run before the interaction checks so their React
