@@ -3,8 +3,8 @@
 # for a slice in the two-team loop. Returns when the state of slice/<id> differs from <state seen>: its
 # PR opened, closed or merged, its head moved (the build team pushed) or it got a comment (a review, an
 # answer). Prints the new state on line 1 (pass it back as <state seen> next time), then the head
-# commit's message and the last comment. With <max seconds> it also returns after that long (exit 3), a
-# timer for a Codex task, whose result shows only on its task page. Run it from the project root.
+# commit's message and the last comment. With <max seconds> it also returns after that long (exit 3).
+# Run it from the project root.
 ID=$1 SEEN=${2:-} MAX=${3:-0} T0=$(date +%s)
 state() {
   for B in "slice/$ID" "slice/$(echo "$ID" | tr '[:upper:]' '[:lower:]')"; do  # watane: S95 on slice/s95

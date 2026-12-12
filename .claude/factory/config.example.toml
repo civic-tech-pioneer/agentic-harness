@@ -12,9 +12,9 @@ gate = ".claude/factory/check-mod.sh"
 # The Anthropic cloud environment for cloud foremen.
 cloud_env = "env_01KZVAm2cjSpN4wbfAFeQNPD"
 
-# The Codex Cloud environment that Codex teams run in: its name in the environment picker of
-# chatgpt.com/codex (the deputy dispatches through its browser pane; deputy skill, section 4c). It must hold
-# this repository. Leave it out and both teams of a cloud slice are Claude.
+# The Codex Cloud environment that Codex teams run in: its name, which the collection's
+# factory/codex-envs.toml maps to the id that `codex exec --cloud --env` needs (deputy skill,
+# dispatch.md 4c). It must hold this repository. Leave it out and both teams of a cloud slice are Claude.
 # codex_env = "watane"
 
 # The model a Claude team runs on.
