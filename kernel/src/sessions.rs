@@ -1701,7 +1701,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             self.drop_adapter(&s);
         }
         self.state.delete(&format!("live/{}", rec.id));
-        self.state.delete(&checking_key(&rec.id));
         // R4: a child's delegated call belongs to the boot that opened it (9.7).
         rec.task_call = None;
         // R4 clears the root's live child map (9.3 `children`: live delegation only); the links
