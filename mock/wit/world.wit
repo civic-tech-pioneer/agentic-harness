@@ -15,7 +15,8 @@ interface sessions {
   record profile-info { name: string, backend: string, model: option<string> }
   profiles: async func() -> list<profile-info>;
   check: async func(profile: string, overlay: string) -> list<refusal>;
-  attach: async func(session: string, after: u64, caps: string) -> stream<list<u8>>;
+  record attachment { reader: u64, body: stream<list<u8>> }
+  attach: async func(session: string, after: u64, caps: string) -> attachment;
   drive: async func(session: string) -> result<_, error>;
   read: async func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
   say: async func(session: string, key: string, input: string) -> result<u64, error>;

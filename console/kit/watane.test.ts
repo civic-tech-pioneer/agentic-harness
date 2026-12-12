@@ -316,3 +316,47 @@ describe("S32-3 changed", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("S480 rc.6 host attachment record", () => {
+  it("ac1_reads_the_body_stream_from_the_verified_reader_record", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    await Promise.resolve();
+    f.push(direct("reader-7", 1, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    expect(await opened).toEqual({ ok: true });
+    expect(got).toHaveLength(1);
+    const ended: string[] = [];
+    const again = wataneKernel(f.w).attach("s", 0, noop, (reason) => ended.push(reason));
+    await Promise.resolve();
+    f.push(direct("reader-7", 2, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    await again;
+    f.push({ type: "stream-end", stream: "reader-7" });
+    expect(ended).toEqual(["replaced"]);
+  });
+  it("ac1_joins_bounded_host_parts_into_one_transcript_item", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ reader: 8, body: { stream: "reader-8" } }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    await Promise.resolve();
+    const body = JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } });
+    const hex = [...new TextEncoder().encode(body)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const half = hex.length / 2;
+    const part = (n: number, value: string) => JSON.stringify({ _meta: { watane: { type: "wire-part", n, m: 2, hex: value } } });
+    f.push(direct("reader-8", 1, part(1, hex.slice(0, half))));
+    expect(got).toEqual([]);
+    f.push(direct("reader-8", 2, part(2, hex.slice(half))));
+    expect(await opened).toEqual({ ok: true });
+    expect(got).toEqual([body]);
+  });
+  it("ac2_ignores_a_zero_byte_host_presence_probe", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    await Promise.resolve();
+    f.push(direct("reader-7", 1, ""));
+    f.push(direct("reader-7", 2, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    expect(await opened).toEqual({ ok: true });
+    expect(got).toHaveLength(1);
+  });
+});

@@ -12,7 +12,7 @@ const HOLD_MAX = 1000;
 const FIRST_MS = 30_000;
 
 type Item = { seq: number; body: string };
-interface Live { last: number; onMessage: (json: string) => void; onEnd: (reason: string, refusal?: boolean) => void; direct?: boolean; first?: (result: { ok: true } | { behind: number }) => void; firstTimer?: ReturnType<typeof setTimeout> }
+interface Live { last: number; onMessage: (json: string) => void; onEnd: (reason: string, refusal?: boolean) => void; direct?: boolean; hosted?: boolean; parts?: { m: number; n: number; hex: string }; first?: (result: { ok: true } | { behind: number }) => void; firstTimer?: ReturnType<typeof setTimeout> }
 interface Held { since: number; items: Item[]; end?: string }
 
 function fail(kind: string, message: string, extra?: object): Error {
@@ -100,15 +100,33 @@ export function wataneKernel(w: Watane): Kernel {
         if (s) deliver(id, s, m.items);
         else hold(id, (h) => { if (h.end === undefined) for (const it of m.items) if (h.items.length < HOLD_MAX) h.items.push(it); });
       }
-    } else if (s) { settleFirst(s, { ok: true }); finish(id, s, outcomeOf(m.outcome ?? "closed")); }
+    } else if (s) { settleFirst(s, { ok: true }); finish(id, s, s.hosted && m.outcome === undefined ? "replaced" : outcomeOf(m.outcome ?? "closed")); }
     else hold(id, (h) => { h.end ??= outcomeOf(m.outcome); });
   });
 
   function deliverDirect(id: string, s: Live, item: Item) {
     if (!Number.isInteger(item.seq) || item.seq <= s.last) return;
+    if (item.body === "") { s.last = item.seq; return; }
     s.last = item.seq;
+    let body = item.body;
     let error: any;
-    try { const parsed = JSON.parse(item.body); error = parsed?._meta?.watane?.type === "error" ? parsed._meta.watane : parsed; } catch { /* the reducer reports unreadable wire */ }
+    try {
+      const parsed = JSON.parse(body);
+      const frame = parsed?._meta?.watane;
+      if (frame?.type === "wire-part") {
+        if (!Number.isInteger(frame.n) || !Number.isInteger(frame.m) || frame.n < 1 || frame.n > frame.m || frame.m > 256 ||
+            typeof frame.hex !== "string" || frame.hex.length > 32768 || !/^(?:[0-9a-f]{2})*$/.test(frame.hex) ||
+            (s.parts ? frame.m !== s.parts.m || frame.n !== s.parts.n + 1 : frame.n !== 1)) {
+          finish(id, s, "unreadable wire part", true); return;
+        }
+        s.parts = { m: frame.m, n: frame.n, hex: (s.parts?.hex ?? "") + frame.hex };
+        if (frame.n < frame.m) return;
+        const hex = s.parts.hex; s.parts = undefined;
+        body = decoder.decode(Uint8Array.from({ length: hex.length / 2 }, (_, n) => parseInt(hex.slice(n * 2, n * 2 + 2), 16)));
+      }
+      const joined = JSON.parse(body);
+      error = joined?._meta?.watane?.type === "error" ? joined._meta.watane : joined;
+    } catch { finish(id, s, "unreadable wire part", true); return; }
     if (error?.type === "error") {
       if (error.code === "behind" && Number.isSafeInteger(error.through) && s.first) {
         const first = s.first; clearTimeout(s.firstTimer); s.first = undefined; live.delete(id); ended.add(id);
@@ -122,7 +140,7 @@ export function wataneKernel(w: Watane): Kernel {
       return;
     }
     settleFirst(s, { ok: true });
-    s.onMessage(item.body);
+    s.onMessage(body);
   }
 
   /** The `{ok}` payload of a call, or an `Error` whose `kind` is the case name. */
@@ -131,7 +149,7 @@ export function wataneKernel(w: Watane): Kernel {
     try { r = await w.call(fn, args); }
     catch (e) { throw fail("host", `${fn} failed: ${(e as Error)?.message ?? String(e)}`); }
     if (r && typeof r === "object" && "ok" in r) return r.ok;
-    if (fn === "sessions.attach" && r && typeof r === "object" && typeof r.stream === "string") return r;
+    if (fn === "sessions.attach" && r && typeof r === "object" && (typeof r.stream === "string" || (r.body && typeof r.body.stream === "string"))) return r;
     if (r && typeof r === "object" && "err" in r) {
       const [kind, payload] = caseOf(r.err);
       const msg = typeof payload === "string" ? payload : payload === undefined ? "" : JSON.stringify(payload);
@@ -159,11 +177,12 @@ export function wataneKernel(w: Watane): Kernel {
           if (typeof n === "number") return { behind: n };
           throw e;
         }
-        const direct = typeof id === "object" && id !== null && typeof (id as { stream?: unknown }).stream === "string";
-        const stream = direct ? (id as { stream: string }).stream : id;
+        const value = typeof id === "object" && id !== null && "body" in id ? (id as { body: unknown }).body : id;
+        const direct = typeof value === "object" && value !== null && typeof (value as { stream?: unknown }).stream === "string";
+        const stream = direct ? (value as { stream: string }).stream : value;
         if (typeof stream !== "string") throw fail("unreadable", "sessions.attach: the stream id is not a string");
         return await new Promise<{ ok: true } | { behind: number }>((resolve, reject) => {
-          const s: Live = { last: 0, onMessage, onEnd, direct, ...(direct ? { first: resolve } : {}) };
+          const s: Live = { last: 0, onMessage, onEnd, direct, hosted: typeof id === "object" && id !== null && "reader" in id && (id as {reader: unknown}).reader !== 0, ...(direct ? { first: resolve } : {}) };
           live.set(stream, s); ended.delete(stream);
           if (direct) s.firstTimer = setTimeout(() => {
             if (live.get(stream) !== s || !s.first) return;

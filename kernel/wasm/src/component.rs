@@ -8,9 +8,10 @@ use crate::mods::claude_code::sessions as provider;
 use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{Fields, Method, Request as HttpRequest, Response, Scheme};
 use crate::watane::host::{
-    accounts, agent_access, agent_tools, caller, host_info, refusal, state, timers,
+    accounts, agent_access, agent_tools, caller, host_info, reader_stream, refusal, state, timers,
 };
 use agent_kernel::adapters::claude::{facts, unread_init, Fact};
+use agent_kernel::adapters::Kind;
 use agent_kernel::call::{self, CallKernel};
 use agent_kernel::openai::{tools::ToolFailure, OpenAiNext};
 use agent_kernel::state::{StateError, TryState};
@@ -22,12 +23,12 @@ use futures::future::{select, AbortHandle, Abortable, Either};
 use futures::pin_mut;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
+use wit_bindgen::rt::async_support::spawn_local;
 
 struct Export;
 
@@ -653,6 +654,84 @@ async fn deliver_claude_answers(
     Ok(())
 }
 
+fn attachment_key(_session: &str) -> String {
+    "sessions/owner".into()
+}
+fn attachment_state_key(_session: &str) -> String {
+    "reader/owner".into()
+}
+fn attachment_claim(session: &str, reader: u64) -> String {
+    format!("{session}/{reader}")
+}
+
+/// The host accepts a reader only after the page receives its attachment record.
+/// A zero-byte nonblocking write verifies its current generation at the ask itself.
+async fn owner_reader_present(session: &str) -> bool {
+    let Ok(Some(bytes)) = state::get(&attachment_state_key(session)) else {
+        return false;
+    };
+    let claim = std::str::from_utf8(&bytes).unwrap_or("");
+    let Some(reader) = claim
+        .strip_prefix(&format!("{session}/"))
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    reader_stream::write(attachment_key(session), reader, Vec::new(), 0)
+        .await
+        .is_ok()
+}
+
+/// Host items are at most 64 KiB; frame a larger JSON item across bounded host writes.
+async fn write_attachment_item(
+    key: &str,
+    reader: u64,
+    bytes: Vec<u8>,
+    active: &Cell<bool>,
+) -> bool {
+    const FRAME: usize = 16 * 1024;
+    let frames: Vec<Vec<u8>> = if bytes.len() <= 60 * 1024 {
+        vec![bytes]
+    } else {
+        let count = bytes.len().div_ceil(FRAME);
+        bytes
+            .chunks(FRAME)
+            .enumerate()
+            .map(|(index, chunk)| {
+                let mut hex = String::with_capacity(chunk.len() * 2);
+                for byte in chunk {
+                    use std::fmt::Write;
+                    let _ = write!(hex, "{byte:02x}");
+                }
+                serde_json::to_vec(&serde_json::json!({"_meta":{"watane":{
+                    "type":"wire-part", "n":index + 1, "m":count, "hex":hex
+                }}}))
+                .unwrap_or_default()
+            })
+            .collect()
+    };
+    for frame in frames {
+        let mut sent = false;
+        for _ in 0..20 {
+            match reader_stream::write(key.to_owned(), reader, frame.clone(), 100).await {
+                Ok(()) => {
+                    active.set(true);
+                    sent = true;
+                    break;
+                }
+                Err(reader_stream::Error::ReaderGone) if !active.get() => {
+                    monotonic_clock::wait_for(50_000_000).await;
+                }
+                Err(_) => break,
+            }
+        }
+        if !sent {
+            return true;
+        }
+    }
+    false
+}
+
 async fn drive_claude(
     owner: &str,
     intent: &agent_kernel::DriveIntent,
@@ -858,8 +937,11 @@ async fn drive_claude(
                     .collect()
             };
             for event in events {
+                let present = if matches!(&event, ProviderEvent::Out(out) if out.entry.as_ref().is_some_and(|e| e.kind == Kind::Ask)) {
+                    owner_reader_present(session).await
+                } else { false };
                 let called = run_client(|k| {
-                    k.drive_claude_event_with_owner(owner, session, turn, event, false)
+                    k.drive_claude_event_with_owner(owner, session, turn, event, present)
                 })
                 .map_err(map::error)?;
                 deliver_claude_answers(
@@ -1476,13 +1558,53 @@ impl sessions::Guest for Export {
             .collect()
     }
     /// Direct attachment replays committed entries and returns an in-band error on refusal.
-    async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
+    async fn attach(session: String, after: u64, caps: String) -> sessions::Attachment {
         let owner = me();
         let snapshot_only =
             serde_json::from_str::<Value>(&caps).is_ok_and(|value| value["snapshot"] == true);
         let snapshot = run_client(|k| k.attach_snapshot(&owner, &session, after));
+        let hosted = if snapshot.is_ok() && !snapshot_only {
+            let key = attachment_key(&session);
+            if reader_stream::open(&key).is_ok() {
+                reader_stream::attach(&key).ok().and_then(|attachment| {
+                    let bytes = attachment_claim(&session, attachment.reader);
+                    state::put(&attachment_state_key(&session), bytes.as_bytes()).ok()?;
+                    state::commit().ok()?;
+                    Some(attachment)
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let hosted_reader = hosted.as_ref().map(|a| a.reader);
+        let hosted_key = attachment_key(&session);
         let (mut writer, reader) = crate::wit_stream::new();
         drop(spawn_local(async move {
+            let reader_active = Cell::new(false);
+            macro_rules! send_item {
+                ($bytes:expr) => {{
+                    let bytes = $bytes;
+                    if let Some(reader) = hosted_reader {
+                        let failed =
+                            write_attachment_item(&hosted_key, reader, bytes, &reader_active).await;
+                        if failed {
+                            let current =
+                                state::get(&attachment_state_key(&session)).ok().flatten();
+                            if current.as_deref()
+                                == Some(attachment_claim(&session, reader).as_bytes())
+                            {
+                                let _ = reader_stream::close(&hosted_key);
+                            }
+                        }
+                        failed
+                    } else {
+                        writer.write_one(bytes).await.is_some()
+                    }
+                }};
+            }
+
             let mut cursor = after;
             let mut last_turn = None;
             let mut last_queue = None;
@@ -1513,15 +1635,38 @@ impl sessions::Guest for Export {
                 let Ok(bytes) = serde_json::to_vec(&item) else {
                     break;
                 };
-                if writer.write_one(bytes).await.is_some() {
+                if send_item!(bytes) {
                     return;
                 }
             }
             if snapshot_only || last_turn.is_none() {
                 return;
             }
+            let mut reader_end = hosted_reader
+                .map(|reader| Box::pin(reader_stream::reader_ended(hosted_key.clone(), reader)));
             loop {
-                monotonic_clock::wait_for(50_000_000).await;
+                if let Some(waiting) = reader_end.as_mut() {
+                    let tick = monotonic_clock::wait_for(50_000_000);
+                    pin_mut!(tick);
+                    if let Either::Right((result, _)) = select(tick, waiting.as_mut()).await {
+                        if matches!(result, Ok(reader_stream::End::ReaderGone)) {
+                            let current =
+                                state::get(&attachment_state_key(&session)).ok().flatten();
+                            if current.as_deref()
+                                == hosted_reader
+                                    .map(|n| attachment_claim(&session, n))
+                                    .as_deref()
+                                    .map(str::as_bytes)
+                            {
+                                let _ = reader_stream::close(&hosted_key);
+                            }
+                        }
+                        return;
+                    }
+                } else {
+                    monotonic_clock::wait_for(50_000_000).await;
+                }
+
                 if caller::cancelled() || state::commit().is_err() {
                     break;
                 }
@@ -1531,7 +1676,7 @@ impl sessions::Guest for Export {
                         let value =
                             serde_json::json!({"_meta":{"watane":map::attach_error(error)}});
                         if let Ok(bytes) = serde_json::to_vec(&value) {
-                            let _ = writer.write_one(bytes).await;
+                            let _ = send_item!(bytes);
                         }
                         break;
                     }
@@ -1541,7 +1686,7 @@ impl sessions::Guest for Export {
                         let value =
                             serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}});
                         if let Ok(bytes) = serde_json::to_vec(&value) {
-                            if writer.write_one(bytes).await.is_some() {
+                            if send_item!(bytes) {
                                 return;
                             }
                         }
@@ -1554,7 +1699,7 @@ impl sessions::Guest for Export {
                     let value =
                         serde_json::json!({"_meta":{"watane":{"type":"turn","state":turn}}});
                     if let Ok(bytes) = serde_json::to_vec(&value) {
-                        if writer.write_one(bytes).await.is_some() {
+                        if send_item!(bytes) {
                             return;
                         }
                     }
@@ -1563,7 +1708,7 @@ impl sessions::Guest for Export {
                     last_queue = Some(snapshot.queue.clone());
                     let value = serde_json::json!({"_meta":{"watane":snapshot.queue}});
                     if let Ok(bytes) = serde_json::to_vec(&value) {
-                        if writer.write_one(bytes).await.is_some() {
+                        if send_item!(bytes) {
                             return;
                         }
                     }
@@ -1573,7 +1718,7 @@ impl sessions::Guest for Export {
                     if let Some(usage) = snapshot.usage {
                         let value = serde_json::json!({"_meta":{"watane":usage}});
                         if let Ok(bytes) = serde_json::to_vec(&value) {
-                            if writer.write_one(bytes).await.is_some() {
+                            if send_item!(bytes) {
                                 return;
                             }
                         }
@@ -1581,7 +1726,17 @@ impl sessions::Guest for Export {
                 }
             }
         }));
-        reader
+        if let Some(attachment) = hosted {
+            sessions::Attachment {
+                reader: attachment.reader,
+                body: attachment.body,
+            }
+        } else {
+            sessions::Attachment {
+                reader: 0,
+                body: reader,
+            }
+        }
     }
     async fn read(
         session: String,
