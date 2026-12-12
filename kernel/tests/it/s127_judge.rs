@@ -159,7 +159,13 @@ fn agt_f_10_stale_checked_activity_is_not_shown_after_a_boot_change() {
     let mut rec = Record::load(&mut k.state, &id).unwrap();
     rec.drive_active = false;
     rec.save(&mut k.state).unwrap();
-    assert!(k.attach_snapshot("alice", &id, 0).unwrap().turn.to_json().get("activity").is_none());
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
     rec.drive_active = true;
     rec.claude_consent = Some("w".into());
     rec.save(&mut k.state).unwrap();
@@ -201,7 +207,11 @@ fn adv_s471_live_check_is_charged_to_the_owner() {
     let key = format!("live/{id}/check");
     let len = k.state.get(&key).expect("key").len() + key.len();
     let after = Usage::load(&mut k.state, "quota/alice").bytes;
-    assert_eq!(after - before, len as u64, "9.3 Quota: every key the owner causes is charged");
+    assert_eq!(
+        after - before,
+        len as u64,
+        "9.3 Quota: every key the owner causes is charged"
+    );
 }
 
 #[test]

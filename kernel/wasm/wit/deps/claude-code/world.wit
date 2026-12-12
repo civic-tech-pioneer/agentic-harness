@@ -6,7 +6,8 @@ interface sessions {
 
   record started { session: string, direct: bool }
 
-  start: async func(launch: string, input: string) -> result<started, start-error>;
+  start: async func(request: string, launch: string, input: string) -> result<started, start-error>;
+  consent: async func(request: string) -> option<string>;
   events: async func(session: string) -> stream<list<u8>>;
   say: async func(session: string, content: string) -> result<_, session-error>;
   answer: async func(session: string, ask: string, d: decision) -> result<_, session-error>;
