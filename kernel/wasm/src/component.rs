@@ -842,9 +842,15 @@ async fn drive_claude(
     // On caller cancellation Watane cancels descendant work, including the returned
     // events task and its host-owned Claude session. A new async mod call from this task
     // cannot complete, so awaiting provider::interrupt here would strand the role key.
-    // Other non-completed exits still explicitly interrupt the provider session.
+    // Other non-completed exits still ask the provider to interrupt, but its
+    // reader may already be closing that session. Bound this cleanup so the
+    // failed role call can settle its key before the reaper mistakes the
+    // waiting caller for a dropped one (#290).
     if result.is_err() && !caller::cancelled() {
-        let _ = provider::interrupt(provider_session).await;
+        let interrupt = provider::interrupt(provider_session);
+        let beat = monotonic_clock::wait_for(50_000_000);
+        pin_mut!(interrupt, beat);
+        let _ = select(interrupt, beat).await;
     }
     result
 }
