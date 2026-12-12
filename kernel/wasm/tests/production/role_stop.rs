@@ -1,13 +1,13 @@
 //! F1.1: Stop must end an already-started Claude provider process promptly.
 
 use redb::{Database, TableDefinition};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use watane_host::{Caller, Host, Limits, LocalName, Mode};
@@ -74,10 +74,14 @@ fn main() {
     let provider = args.next().expect("Claude provider directory");
     let owner = args.next().expect("echo owner directory");
     let fake = args.next().expect("fake-claude binary");
+    let never_interrupt = args.next().expect("never-interrupt provider directory");
     let home = tempfile::tempdir().unwrap();
     let host = Host::open(home.path(), Mode::Preview, Limits::default()).unwrap();
-    host.install_folders(&[agent.into(), provider.into(), owner.into()], 0)
-        .unwrap();
+    host.install_folders(
+        &[agent.clone().into(), provider.into(), owner.clone().into()],
+        0,
+    )
+    .unwrap();
     drop(host);
     seed(home.path());
     let fixture = home.path().join("fake");
@@ -127,7 +131,10 @@ fn main() {
             .ok()
             .filter(|s| s.contains("hello"))
     });
-    assert!(!exited(pid), "fake Claude pid {pid} was not alive before Stop");
+    assert!(
+        !exited(pid),
+        "fake Claude pid {pid} was not alive before Stop"
+    );
     let session = until("role session", || {
         let list = call(&host, "sessions.list", json!({"after":null,"max":10}));
         list["ok"][0]["id"].as_str().map(str::to_owned)
@@ -190,23 +197,22 @@ fn main() {
     assert_eq!(stop["body"]["stop"]["cause"], "failed", "{stop}");
     println!("F1.7 provider failure cause survived the wrapper");
 
-    // F1.2: an interrupt that never acknowledges must not hold the failed
-    // role caller. The fake emits a failed turn, then stops reading stdin.
-    fs::write(
-        fixture.join("fake-claude.json"),
-        json!({"steps":[
-            {"do":"expect-user","contains":"never-ack"},
-            {"do":"result","subtype":"error_max_turns"}, {"do":"idle"},
-            {"do":"hang"}
-        ]})
-        .to_string(),
-    )
-    .unwrap();
-    let stalled_host = host.clone();
+    // F1.2: a provider stand-in reports failure and its interrupt never
+    // returns. The role caller must settle without cancelling that cleanup.
+    let stalled_home = tempfile::tempdir().unwrap();
+    let installer = Host::open(stalled_home.path(), Mode::Preview, Limits::default()).unwrap();
+    installer
+        .install_folders(&[agent.into(), never_interrupt.into(), owner.into()], 0)
+        .unwrap();
+    drop(installer);
+    seed(stalled_home.path());
+    let stalled_host =
+        Arc::new(Host::open(stalled_home.path(), Mode::Preview, Limits::default()).unwrap());
+    let driven_host = stalled_host.clone();
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let result = call(
-            &stalled_host,
+            &driven_host,
             "sessions.role-turn",
             json!({"key":"never-ack","profile":"fixture","text":"never-ack"}),
         );
@@ -218,5 +224,16 @@ fn main() {
         .expect("an unacknowledged interrupt must not hold the failed caller");
     assert!(failed["err"]["failed"].is_string(), "{failed}");
     assert!(started.elapsed() < Duration::from_secs(2));
+    until("pending provider interrupt survives the caller", || {
+        let probe = stalled_host
+            .call(
+                &Caller::Mod(LocalName::parse("agent").unwrap()),
+                &LocalName::parse("claude-code").unwrap(),
+                "sessions.compact",
+                json!({"session":"stalled"}),
+            )
+            .ok()?;
+        probe.get("ok").map(|_| ())
+    });
     println!("F1.2 failed role settled without interrupt acknowledgement");
 }

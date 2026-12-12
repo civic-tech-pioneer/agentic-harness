@@ -25,6 +25,24 @@ cp -R "$root/kernel/wasm/"{mod.toml,deps.json,wit} "$tmp/agent"
 cp "$(target_dir "$root/kernel/Cargo.toml")/wasm32-wasip2/release/agent_mod.wasm" "$tmp/agent/logic.wasm"
 cp -R "$root/provider/"{mod.toml,wit} "$tmp/claude-code"
 cp "$(target_dir "$root/provider/logic/Cargo.toml")/wasm32-wasip2/release/claude_code.wasm" "$tmp/claude-code/logic.wasm"
+if [[ "$case_name" == role_stop ]]; then
+  mkdir -p "$tmp/never-interrupt/src" "$tmp/claude-code-never"
+  cp -R "$root/provider/wit" "$tmp/never-interrupt/wit"
+  cp "$root/kernel/wasm/tests/production/never_interrupt.rs" "$tmp/never-interrupt/src/lib.rs"
+  cat > "$tmp/never-interrupt/Cargo.toml" <<'TOML'
+[package]
+name = "never-interrupt"
+version = "0.0.0"
+edition = "2024"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+wit-bindgen = { version = "0.63", features = ["async-spawn", "inter-task-wakeup"] }
+TOML
+  cargo build --manifest-path "$tmp/never-interrupt/Cargo.toml" --release --target wasm32-wasip2
+  cp -R "$root/provider/"{mod.toml,wit} "$tmp/claude-code-never"
+  cp "$tmp/never-interrupt/target/wasm32-wasip2/release/never_interrupt.wasm" "$tmp/claude-code-never/logic.wasm"
+fi
 cp "$root/kernel/wasm/tests/production/$case_name.rs" "$tmp/check/src/main.rs"
 python3 - "$watane" >"$tmp/check/Cargo.toml" <<'PY'
 import json
@@ -47,4 +65,4 @@ print(f'watane-host = {{ path = {json.dumps(str(watane / "host"))} }}')
 PY
 cp "$watane/Cargo.lock" "$tmp/check/Cargo.lock"
 CARGO_TARGET_DIR="${WATANE_CHECK_TARGET_DIR:-$watane/target}" cargo run --manifest-path "$tmp/check/Cargo.toml" -- \
-  "$tmp/agent" "$tmp/claude-code" "$watane/host/tests/fixtures/mods/echo" "$watane/target/debug/fake-claude"
+  "$tmp/agent" "$tmp/claude-code" "$watane/host/tests/fixtures/mods/echo" "$watane/target/debug/fake-claude" "${tmp}/claude-code-never"

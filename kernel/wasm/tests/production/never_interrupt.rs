@@ -1,0 +1,59 @@
+//! F1.2: a provider that reports failure but never acknowledges interrupt.
+wit_bindgen::generate!({ path: "wit", world: "claude-code", generate_all });
+
+use exports::mods::claude_code::sessions::{Guest, Started};
+use std::sync::atomic::{AtomicBool, Ordering};
+use watane::host::claude_types::{Decision, SessionError, StartError};
+use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
+
+struct Mod;
+static INTERRUPT_STARTED: AtomicBool = AtomicBool::new(false);
+static INTERRUPT_DROPPED: AtomicBool = AtomicBool::new(false);
+
+struct InterruptGuard;
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        INTERRUPT_DROPPED.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Guest for Mod {
+    async fn start(_launch: String, _input: String) -> Result<Started, StartError> {
+        Ok(Started {
+            session: "stalled".into(),
+            direct: true,
+        })
+    }
+
+    async fn events(_session: String) -> StreamReader<Vec<u8>> {
+        let (mut writer, reader) = wit_stream::new();
+        drop(spawn_local(async move {
+            let _ = writer
+                .write_one(br#"{"type":"error","code":"forced"}"#.to_vec())
+                .await;
+        }));
+        reader
+    }
+
+    async fn say(_session: String, _content: String) -> Result<(), SessionError> {
+        Ok(())
+    }
+    async fn answer(_session: String, _ask: String, _d: Decision) -> Result<(), SessionError> {
+        Ok(())
+    }
+    async fn interrupt(_session: String) -> Result<(), SessionError> {
+        INTERRUPT_STARTED.store(true, Ordering::SeqCst);
+        let _guard = InterruptGuard;
+        std::future::pending().await
+    }
+    // Test probe: success means the pending interrupt was started and survives.
+    async fn compact(_session: String) -> Result<(), SessionError> {
+        if INTERRUPT_STARTED.load(Ordering::SeqCst) && !INTERRUPT_DROPPED.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(SessionError::NotYours)
+        }
+    }
+}
+
+export!(Mod);
