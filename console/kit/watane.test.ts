@@ -51,7 +51,7 @@ describe("S425-17 direct async attachment", () => {
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
-    f.push(direct("st", 1, JSON.stringify({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
+    f.push(direct("st", 1, kernelError({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
     expect(await opened).toEqual({ behind: 300 });
     expect(got).toEqual([]);
   });
@@ -62,7 +62,7 @@ describe("S425-17 direct async attachment", () => {
     await Promise.resolve();
     f.push(direct("st", 1, synced(0)));
     await opened;
-    f.push(direct("st", 2, JSON.stringify({ type: "error", code: "consent-refused", message: "workspace consent withdrawn" })));
+    f.push(direct("st", 2, kernelError({ type: "error", code: "consent-refused", message: "workspace consent withdrawn" })));
     expect(ends).toEqual(["consent-refused: workspace consent withdrawn"]);
   });
   it("ac1_reattaches_after_a_replaced_page_connection", async () => {
@@ -74,6 +74,28 @@ describe("S425-17 direct async attachment", () => {
     await opened;
     f.push({ type: "connection", id: "new", previous: "old" });
     expect(ends).toEqual(["gone"]);
+  });
+  it("reads direct values without page sequence fields in arrival order", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const got: string[] = [];
+    const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
+    const value = (body: string) => ({ type: "stream", stream: "st", value: [...new TextEncoder().encode(body)] });
+    f.push(value(entry(1, "early")));
+    await Promise.resolve();
+    f.push(value(entry(2, "later")));
+    expect(await opened).toEqual({ ok: true });
+    expect(got).toEqual([entry(1, "early"), entry(2, "later")]);
+  });
+  it("ends a direct attach with no first item", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+      const opened = wataneKernel(f.w).attach("s", 0, noop, noop);
+      await Promise.resolve();
+      const failed = expect(opened).rejects.toMatchObject({ kind: "unreadable", message: "sessions.attach: no first item" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failed;
+    } finally { vi.useRealTimers(); }
   });
   it("ac2_the_direct_turn_cause_reaches_the_console_view", async () => {
     const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });

@@ -372,7 +372,7 @@ turn recoverable under 9.3's restart rules, never falsely running.
 `attach` returns a direct `stream<list<u8>>` (each item is one UTF-8 JSON
 object), with no WIT result wrapper: Watane 0.2.0 accepts only direct linked
 or page pipes with this payload. Its first item on a refusal is
-`{"type":"error","code":"<fixed code>","message":"<cause>"}` and the
+`{"_meta":{"watane":{"type":"error","code":"<fixed code>","message":"<cause>"}}}` and the
 stream then closes. Otherwise a writer spawned in the kernel instance sends
 stored entries after `after`, one `synced` marker, then live events. The writer
 belongs to the async `attach` export's computation after it returns the
@@ -387,6 +387,9 @@ only this attachment. A second attach closes its predecessor. Backpressure
 suspends the writer. In M2 the attachment writer checks for committed
 updates every 50 ms; reader-drop detection and bounded backpressure have
 the 9.4 known limit until Watane#626 lands.
+Known limit (S425 R1.3): a racing duplicate `role-turn` can store a successful
+answer before the original records a later drive failure; the first stored
+result wins for that owner and key.
 
 `role-turn` is one awaited C5-async call. It checks pinned access and rejects
 any profile with tools, shell, web, delegates or other interactive asks. The
@@ -3613,6 +3616,9 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
   `disabled`, and the status line keeps its last word. Switching to another
   session and back clears it (`console/kit/kernel.ts`,
   `console/src/replaced_S36_3.test.tsx`).
+  Known limit (S425 R1.2, #294): on Watane rc.5 `close_stream` does not notify
+  a prior reader, so two live tabs can reattach against each other without
+  reaching this notice. Watane#626 supplies reader presence and drop notice.
 - **Plan.** It folds to one line while an ask waits or inputs are queued,
   unless the participant opened it.
 - **Keys.** Enter sends, Shift+Enter is a new line, Esc in the composer

@@ -388,6 +388,10 @@ describe("StatusLine", () => {
     expect(shape()).toBe("triangle");
     noKernel(s, "Try again");
   });
+  it("names a provider-ended failure without a cause", () => {
+    status({ state: "idle", stop: { kind: "failed", error: "provider-ended" } });
+    expect(word()).toBe("Failed: Connection to Claude Code ended");
+  });
 
   it("ac9_unknown_dashed_ring_continue", () => {
     const s = status({ state: "unknown" });
