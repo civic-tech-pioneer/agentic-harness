@@ -53,6 +53,30 @@ describe("S425-17 direct async attachment", () => {
   });
 });
 
+describe("S425-18 async turns", () => {
+  it("ac1_drives_the_first_turn_after_start", async () => {
+    const f = fakeWatane({ "sessions.start": () => ({ ok: "s1" }), "sessions.drive": () => ({ ok: null }) });
+    const id = await wataneKernel(f.w).start("k", "p", "{}", "hello");
+    expect(id).toBe("s1");
+    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start", "sessions.drive"]);
+  });
+  it("ac1_a_queued_say_drives_after_the_current_turn", async () => {
+    let finish!: (value: unknown) => void;
+    const f = fakeWatane({
+      "sessions.start": () => ({ ok: "s1" }),
+      "sessions.say": () => ({ ok: 2 }),
+      "sessions.drive": () => new Promise((resolve) => { finish = resolve; }),
+    });
+    const k = wataneKernel(f.w);
+    await k.start("k", "p", "{}", "first");
+    await k.say("s1", "k2", "second");
+    expect(f.calls.filter((c) => c.fn === "sessions.drive")).toHaveLength(1);
+    finish({ ok: null });
+    await vi.waitFor(() => expect(f.calls.filter((c) => c.fn === "sessions.drive")).toHaveLength(2));
+    finish({ ok: null });
+  });
+});
+
 describe("S32-3 AC1", () => {
   it("ac1_attach_sends_the_call_and_maps_ok_and_behind", async () => {
     const f = fakeWatane({ "sessions.attach": (a) => (a.after === 0 ? { ok: "st1" } : { err: { behind: 300 } }) });
@@ -78,6 +102,7 @@ describe("S32-3 AC1", () => {
     const f = fakeWatane({
       "sessions.read": () => ({ ok: { entries: [entry(1, "a")], last: 1 } }),
       "sessions.say": () => ({ ok: 7 }), "sessions.answer": () => ({ ok: null }),
+      "sessions.drive": () => ({ ok: null }),
       "sessions.interrupt": () => ({ ok: null }), "sessions.take-back": () => ({ ok: null }),
     });
     const k = wataneKernel(f.w);
@@ -87,10 +112,10 @@ describe("S32-3 AC1", () => {
     await k.answer("s", "k", "a1", '{"allow":true}');
     await k.interrupt("s");
     await k.takeBack("s", "al1");
-    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.read", "sessions.say", "sessions.answer", "sessions.interrupt", "sessions.take-back"]);
-    expect(f.calls[2].args).toEqual({ session: "s", key: "k", ask: "a1", decision: '{"allow":true}' });
-    expect(f.calls[3].args).toEqual({ session: "s", replacement: null });
-    expect(f.calls[4].args).toEqual({ session: "s", allow: "al1" });
+    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.read", "sessions.say", "sessions.drive", "sessions.answer", "sessions.interrupt", "sessions.take-back"]);
+    expect(f.calls[3].args).toEqual({ session: "s", key: "k", ask: "a1", decision: '{"allow":true}' });
+    expect(f.calls[4].args).toEqual({ session: "s", replacement: null });
+    expect(f.calls[5].args).toEqual({ session: "s", allow: "al1" });
   });
   it("ac1_refused_carries_refusals_for_isAskRefusal", async () => {
     const f = fakeWatane({ "sessions.answer": () => ({ err: { refused: [{ field: "ask", backend: "", model: "", reason: "decided" }] } }) });
