@@ -12,7 +12,7 @@ const HOLD_MAX = 1000;
 const FIRST_MS = 30_000;
 
 type Item = { seq: number; body: string };
-interface Live { last: number; onMessage: (json: string) => void; onEnd: (reason: string) => void; direct?: boolean; first?: (result: { ok: true } | { behind: number }) => void; firstTimer?: ReturnType<typeof setTimeout> }
+interface Live { last: number; onMessage: (json: string) => void; onEnd: (reason: string, refusal?: boolean) => void; direct?: boolean; first?: (result: { ok: true } | { behind: number }) => void; firstTimer?: ReturnType<typeof setTimeout> }
 interface Held { since: number; items: Item[]; end?: string }
 
 function fail(kind: string, message: string, extra?: object): Error {
@@ -62,11 +62,11 @@ export function wataneKernel(w: Watane): Kernel {
       s.onMessage(it.body);
     }
   };
-  const finish = (id: string, s: Live, reason: string) => {
+  const finish = (id: string, s: Live, reason: string, refusal = false) => {
     if (live.get(id) !== s) return;
     clearTimeout(s.firstTimer);
     live.delete(id); ended.add(id);
-    s.onEnd(reason);
+    s.onEnd(reason, refusal);
   };
   const settleFirst = (s: Live, result: { ok: true } | { behind: number }) => {
     clearTimeout(s.firstTimer);
@@ -115,7 +115,9 @@ export function wataneKernel(w: Watane): Kernel {
         first({ behind: error.through });
       } else {
         settleFirst(s, { ok: true });
-        finish(id, s, `${error.code ?? "error"}${error.message ? `: ${error.message}` : ""}`);
+        const code = typeof error.code === "string" ? error.code : "error";
+        const message = typeof error.message === "string" ? error.message : undefined;
+        finish(id, s, message?.startsWith(`${code}:`) ? message : `${code}${message ? `: ${message}` : ""}`, true);
       }
       return;
     }

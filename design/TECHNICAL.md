@@ -1346,11 +1346,11 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   In M2 the kernel reads a bounded snapshot of entries with `i > after`,
   sends the snapshot and `synced`, then polls committed entries for live
   delivery. An owner error is the first in-band
-  `{ "type":"error", "code":..., "message":... }` item followed by closure.
+  `{"_meta":{"watane":{"type":"error","code":...,"message":...}}}` item followed by closure.
   An attachment does not own or cancel the session or its drive.
 - **Replay bound.** `attach` sends at most 128 entries or 2 MiB. If more are
-  behind, its first item is `{"type":"error","code":"behind",
-  "message":"Read pages before attaching","through":<last>}` and it closes.
+  behind, its first item is `{"_meta":{"watane":{"type":"error","code":"behind",
+  "message":"Read pages before attaching","through":<last>}}}` and it closes.
   The client pages through `read` and attaches after the newest shown index.
 - **`read`** returns a `page {entries, last}`. Without `before`: the oldest
   entries with `i > after`. With `before = b`: the newest entries with
@@ -1376,6 +1376,9 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   tracks the reader-drop notice and bounded stream-write ABI. Once it lands,
   add the attachment watcher, bounded per-reader queue and served
   drop/backpressure tests; the public async client WIT need not change.
+  A page that times out waiting for the first item marks its local handle
+  ended but cannot close the host reader; the writer can keep polling until
+  cancellation or backpressure. This is the same reader-drop limit (S425 R2.1).
   The unchecked provider has the same reader-drop gap: while its event host
   is quiet, it cannot notice that the kernel dropped the reader, and retains
   the provider session and its in-memory `SESSIONS` entry. Explicit Stop
@@ -3334,7 +3337,8 @@ say (layout, spacing, words).
   console calls its own mod through `watane.call` and reads the direct `stream<list<u8>>` returned by `attach`
   through Watane 0.2.0 page pipe support (`console/kit/watane.ts`). It keeps
   the last committed entry index shown, drops duplicates by index, and
-  consumes an in-band attach error as a refusal. From stage B (S35) it opens the owner's newest
+  consumes an in-band attach error before `synced` as a terminal refusal,
+  showing its code and cause without reconnecting. From stage B (S35) it opens the owner's newest
   session (`list`); with none, or on New session, it shows the new-session
   view (frame `NewSession-2`). From stage D (S40) the view calls `profiles()`
   once when it opens and lists each profile as a radio row (its name, and

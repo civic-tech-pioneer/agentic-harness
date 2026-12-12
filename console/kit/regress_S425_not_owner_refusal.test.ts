@@ -28,4 +28,19 @@ describe("regress_S425", () => {
       expect(shown).toMatch(/not-owner/);
     } finally { vi.useRealTimers(); }
   });
+  it("unknown-session before sync is a terminal visible refusal", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+      let view = emptyView;
+      const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      f.push(direct("st", 1, JSON.stringify({ _meta: { watane: { type: "error", code: "unknown-session", message: "unknown-session: no session s" } } })));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter((c) => c.fn === "sessions.attach")).toHaveLength(1);
+      expect(view.attachRefusal).toBe("unknown-session: no session s");
+      expect(view.loading).toBe(false);
+      opened.close();
+    } finally { vi.useRealTimers(); }
+  });
 });

@@ -10,7 +10,7 @@ export interface ProfileInfo { name: string; backend: string; model?: string | n
 export interface Refusal { field: string; backend: string; model: string; reason: string }
 
 export interface Kernel {
-  attach(session: string, after: number, onMessage: (json: string) => void, onEnd: (reason: string) => void):
+  attach(session: string, after: number, onMessage: (json: string) => void, onEnd: (reason: string, refusal?: boolean) => void):
     Promise<{ ok: true } | { behind: number }>;
   read(session: string, after: number, max: number): Promise<string[]>;
   /** 2.3 `start`: the new session's id; an error rejects as `say`'s does. */
@@ -241,9 +241,13 @@ export function openSession(rawKernel: Kernel, session: string, onView: (v: Sess
               stable = setTimeout(() => { if (!closed && g === gen) healthy(); }, STABLE_MS);
             }
           },
-          (reason) => {
+          (reason, refusal) => {
             if (g !== gen || closed) return; // an old connection's end leaves the new one's timer alone
             if (stable) clearTimeout(stable);
+            if (refusal && !reached) {
+              show({ ...view, loading: false, attachRefusal: reason }, true);
+              return;
+            }
             if (reason === "replaced") { replaced = true; if (!closed) onReplaced(true); return; } // 18.6 "Another tab": no reattach by itself; the page offers "Use here"
             if (reached && !quick) { quick = true; void connect(); }
             else fail(g, `the stream ended (${reason}) ${reached ? "again right after it synced" : "before it synced"}`);

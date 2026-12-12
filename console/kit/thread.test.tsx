@@ -260,8 +260,8 @@ describe("StatusLine", () => {
   const T = 1_700_000_000_000;
   const askE = (i: number, id: string, title: string, kind: string, path?: string, expires = 9) =>
     entry(i, "ask", { id: `a-${id}`, kind: "ask", toolCallId: id, input: {}, "expires-at": expires, toolCall: { toolCallId: id, title, kind, status: "pending", ...(path ? { locations: [{ path }] } : {}) } });
-  const status = (turn: object | null, o: { stopping?: boolean; rows?: string[]; asks?: string[] } = {}) => {
-    const view = { ...feed(...(o.rows ?? [])), turn: turn as SessionView["turn"], openAsks: o.asks ?? [] };
+  const status = (turn: object | null, o: { stopping?: boolean; rows?: string[]; asks?: string[]; attachRefusal?: string } = {}) => {
+    const view = { ...feed(...(o.rows ?? [])), turn: turn as SessionView["turn"], openAsks: o.asks ?? [], attachRefusal: o.attachRefusal };
     const actions = mk(); const onNeedsYou = vi.fn();
     const r = render(<StatusLine view={view} now={T + 12_000} stopping={!!o.stopping} actions={actions} onNeedsYou={onNeedsYou} />);
     return { actions, onNeedsYou, ...r };
@@ -391,6 +391,11 @@ describe("StatusLine", () => {
   it("names a provider-ended failure without a cause", () => {
     status({ state: "idle", stop: { kind: "failed", error: "provider-ended" } });
     expect(word()).toBe("Failed: Connection to Claude Code ended");
+  });
+  it("shows an attach refusal as words without inventing a failed turn", () => {
+    status(null, { attachRefusal: "not-owner: the caller does not own this session" });
+    expect(word()).toBe("Cannot open session: not-owner: the caller does not own this session");
+    expect(shape()).toBe("triangle");
   });
 
   it("ac9_unknown_dashed_ring_continue", () => {
