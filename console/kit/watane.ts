@@ -11,7 +11,7 @@ const HOLD_MS = 10_000;
 const HOLD_MAX = 1000;
 
 type Item = { seq: number; body: string };
-interface Live { last: number; onMessage: (json: string) => void; onEnd: (reason: string) => void }
+interface Live { last: number; onMessage: (json: string) => void; onEnd: (reason: string) => void; direct?: boolean; first?: (result: { ok: true } | { behind: number }) => void }
 interface Held { since: number; items: Item[]; end?: string }
 
 function fail(kind: string, message: string, extra?: object): Error {
@@ -23,6 +23,10 @@ const caseOf = (o: unknown): [string, unknown] => {
   return k === undefined ? ["unknown", undefined] : [k, (o as Record<string, unknown>)[k]];
 };
 const outcomeOf = (o: unknown): string => caseOf(o)[0];
+const decoder = new TextDecoder();
+const directValue = (value: unknown): string | undefined =>
+  Array.isArray(value) && value.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
+    ? decoder.decode(new Uint8Array(value)) : undefined;
 
 export function wataneKernel(w: Watane): Kernel {
   const live = new Map<string, Live>();
@@ -51,21 +55,48 @@ export function wataneKernel(w: Watane): Kernel {
     f(h);
   };
 
-  // A page cannot tell a reconnected /events connection from a commit's `{"type":"changed"}` (the host sends one after every committing call and on bus lag)
-  // until watane.js passes its `connection` message to handlers (a watane need, TECHNICAL 15). Until then, a dropped /events connection leaves the view
-  // frozen until a reload; `changed` is ignored here. The first attach can go out before watane.js has its connection id; it then fails
-  // backend("not-yours..."), and `openSession` retries after 1 s.
+  // The page adapter returns a direct stream handle. Its first item can precede the call reply,
+  // so retain early items until the handle is known. A new page connection ends old handles.
   w.on((m: any) => {
+    if (m?.type === "connection" && typeof m.previous === "string") {
+      for (const [id, s] of live) if (s.direct) { s.first?.({ ok: true }); s.first = undefined; finish(id, s, "gone"); }
+      return;
+    }
     if (!m || (m.type !== "stream" && m.type !== "stream-end") || typeof m.stream !== "string") return;
     const id: string = m.stream;
     const s = live.get(id);
     if (m.type === "stream") {
-      if (!Array.isArray(m.items)) return;
-      if (s) deliver(id, s, m.items);
-      else hold(id, (h) => { if (h.end === undefined) for (const it of m.items) if (h.items.length < HOLD_MAX) h.items.push(it); });
-    } else if (s) finish(id, s, outcomeOf(m.outcome));
+      const body = directValue(m.value);
+      if (body !== undefined) {
+        const item = { seq: typeof m.seq === "number" ? m.seq : 0, body };
+        if (s) deliverDirect(id, s, item);
+        else hold(id, (h) => { if (h.end === undefined && h.items.length < HOLD_MAX) h.items.push(item); });
+      } else if (Array.isArray(m.items)) {
+        if (s) deliver(id, s, m.items);
+        else hold(id, (h) => { if (h.end === undefined) for (const it of m.items) if (h.items.length < HOLD_MAX) h.items.push(it); });
+      }
+    } else if (s) { s.first?.({ ok: true }); s.first = undefined; finish(id, s, outcomeOf(m.outcome ?? "closed")); }
     else hold(id, (h) => { h.end ??= outcomeOf(m.outcome); });
   });
+
+  function deliverDirect(id: string, s: Live, item: Item) {
+    if (!Number.isInteger(item.seq) || item.seq <= s.last) return;
+    s.last = item.seq;
+    let error: any;
+    try { error = JSON.parse(item.body); } catch { /* the reducer reports unreadable wire */ }
+    if (error?.type === "error") {
+      if (error.code === "behind" && Number.isSafeInteger(error.through) && s.first) {
+        const first = s.first; s.first = undefined; live.delete(id); ended.add(id);
+        first({ behind: error.through });
+      } else {
+        s.first?.({ ok: true }); s.first = undefined;
+        finish(id, s, `${error.code ?? "error"}${error.message ? `: ${error.message}` : ""}`);
+      }
+      return;
+    }
+    s.first?.({ ok: true }); s.first = undefined;
+    s.onMessage(item.body);
+  }
 
   /** The `{ok}` payload of a call, or an `Error` whose `kind` is the case name. */
   async function call(fn: string, args: object): Promise<unknown> {
@@ -73,6 +104,7 @@ export function wataneKernel(w: Watane): Kernel {
     try { r = await w.call(fn, args); }
     catch (e) { throw fail("host", `${fn} failed: ${(e as Error)?.message ?? String(e)}`); }
     if (r && typeof r === "object" && "ok" in r) return r.ok;
+    if (fn === "sessions.attach" && r && typeof r === "object" && typeof r.stream === "string") return r;
     if (r && typeof r === "object" && "err" in r) {
       const [kind, payload] = caseOf(r.err);
       const msg = typeof payload === "string" ? payload : payload === undefined ? "" : JSON.stringify(payload);
@@ -100,16 +132,21 @@ export function wataneKernel(w: Watane): Kernel {
           if (typeof n === "number") return { behind: n };
           throw e;
         }
-        if (typeof id !== "string") throw fail("unreadable", "sessions.attach: the stream id is not a string");
-        const s: Live = { last: 0, onMessage, onEnd };
-        live.set(id, s); ended.delete(id);
-        const h = held.get(id);
-        held.delete(id);
-        if (h && Date.now() - h.since <= HOLD_MS) {
-          deliver(id, s, h.items);
-          if (h.end !== undefined) finish(id, s, h.end);
-        }
-        return { ok: true };
+        const direct = typeof id === "object" && id !== null && typeof (id as { stream?: unknown }).stream === "string";
+        const stream = direct ? (id as { stream: string }).stream : id;
+        if (typeof stream !== "string") throw fail("unreadable", "sessions.attach: the stream id is not a string");
+        return await new Promise<{ ok: true } | { behind: number }>((resolve) => {
+          const s: Live = { last: 0, onMessage, onEnd, direct, ...(direct ? { first: resolve } : {}) };
+          live.set(stream, s); ended.delete(stream);
+          const h = held.get(stream);
+          held.delete(stream);
+          if (h && Date.now() - h.since <= HOLD_MS) {
+            if (direct) for (const item of h.items) deliverDirect(stream, s, item);
+            else deliver(stream, s, h.items);
+            if (h.end !== undefined && live.get(stream) === s) { s.first?.({ ok: true }); s.first = undefined; finish(stream, s, h.end); }
+          }
+          if (!direct) resolve({ ok: true });
+        });
       } finally {
         if (--pending === 0) held.clear();
       }
