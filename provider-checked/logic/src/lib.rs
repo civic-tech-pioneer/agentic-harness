@@ -26,7 +26,28 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 thread_local! { static SESSIONS: RefCell<BTreeMap<String, Rc<RefCell<Running>>>> = const { RefCell::new(BTreeMap::new()) }; }
 thread_local! { static START_WATCHES: RefCell<BTreeMap<String, Rc<RefCell<StartDisarm>>>> = const { RefCell::new(BTreeMap::new()) }; }
-thread_local! { static CONSENTS: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) }; }
+thread_local! { static CONSENTS: RefCell<BTreeMap<String, Option<String>>> = const { RefCell::new(BTreeMap::new()) }; }
+
+struct ConsentGuard(String);
+impl Drop for ConsentGuard {
+    fn drop(&mut self) {
+        CONSENTS.with(|s| s.borrow_mut().remove(&self.0));
+    }
+}
+
+fn note_consent(request: &str, what: String) {
+    CONSENTS.with(|s| {
+        if let Some(slot) = s.borrow_mut().get_mut(request) {
+            *slot = Some(what);
+        }
+    });
+}
+
+fn consent_for(who: &str, request: &str) -> Option<String> {
+    is_kernel(who)
+        .then(|| CONSENTS.with(|s| s.borrow().get(request).cloned().flatten()))
+        .flatten()
+}
 
 #[derive(Default)]
 struct StartDisarm {
@@ -691,10 +712,12 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
         let starting = watane::host::claude_code::start(&checked_launch(&launch)?)?;
         let mut host_progress = starting.progress;
         let host_session = starting.session;
+        CONSENTS.with(|s| s.borrow_mut().insert(request.clone(), None));
+        let _consent_guard = ConsentGuard(request.clone());
         let progress_request = request.clone();
         drop(spawn_local(async move {
             while let Some(Progress::ConsentPending(what)) = host_progress.next().await {
-                CONSENTS.with(|s| s.borrow_mut().insert(progress_request.clone(), what));
+                note_consent(&progress_request, what);
             }
         }));
         let result = async {
@@ -759,13 +782,12 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
             })
         }
         .await;
-        CONSENTS.with(|s| s.borrow_mut().remove(&request));
         result
     }
     async fn consent(request: String) -> Option<String> {
-        owner()
-            .then(|| CONSENTS.with(|s| s.borrow().get(&request).cloned()))
-            .flatten()
+        watane::host::caller::identity()
+            .ok()
+            .and_then(|who| consent_for(&who, &request))
     }
     async fn events(session: String) -> wit_bindgen::rt::async_support::StreamReader<Vec<u8>> {
         if owner()

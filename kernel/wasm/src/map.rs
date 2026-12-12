@@ -12,11 +12,14 @@ use serde_json::Value;
 pub async fn start_tick<R, E>(
     ready: impl std::future::Future<Output = R> + Unpin,
     tick: impl std::future::Future<Output = ()> + Unpin,
-    _on_tick: impl FnOnce() -> Result<(), E>,
+    on_tick: impl FnOnce() -> Result<(), E>,
 ) -> Result<Option<R>, E> {
     match futures::future::select(ready, tick).await {
         futures::future::Either::Left((result, _)) => Ok(Some(result)),
-        futures::future::Either::Right(_) => Ok(None),
+        futures::future::Either::Right(_) => {
+            on_tick()?;
+            Ok(None)
+        }
     }
 }
 

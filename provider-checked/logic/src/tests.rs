@@ -6,6 +6,19 @@ use exports::mods::claude_code::settings::SettingsError;
 
 const K: &str = KERNEL;
 
+#[test]
+fn ac1_consent_is_kernel_only_and_cancel_clears_the_entry() {
+    let request = "ac1-consent-cancel";
+    CONSENTS.with(|s| s.borrow_mut().insert(request.into(), None));
+    let guard = ConsentGuard(request.into());
+    note_consent(request, "workspace".into());
+    assert_eq!(consent_for(KERNEL, request).as_deref(), Some("workspace"));
+    assert_eq!(consent_for("local/other", request), None);
+    drop(guard);
+    note_consent(request, "late workspace".into());
+    assert_eq!(consent_for(KERNEL, request), None);
+}
+
 // --- AC1 ------------------------------------------------------------------------------------
 
 #[test]

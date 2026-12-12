@@ -34,7 +34,7 @@ Sketched 2026-12-12 by Deputy Paper. Trace lane (*core*): the first trace lists 
 2. After 3 denials in a row, or 10 of the last 50, the turn stops and says why; the client sees each verdict with the questions scored and their scores (AGT-F-33, AGT-F-34, F-AGENT-6).
 3. The participant decides, sees and withdraws per client mod the folders, plan and toolsets its agents use; an agent reaches only the approved toolsets, each tool call its own call with its own budget (F-AGENT-5, F-AGENT-7, F-AGENT-8, AGT-F-26, AGT-F-36).
 4. Each id above is named by a test that checks it; an id found with no behaviour behind it is built here if it is inside agentic-harness, else reported on its issue with what is missing.
-- Touches: `provider-checked/`, `kernel/tests/`, `console/test/host/`, `design/TECHNICAL.md` (known limits only). Interfaces: none.
+- Touches: `provider/`, `provider-checked/`, `kernel/src/`, `kernel/wasm/`, `kernel/tests/`, `console/test/host/`, `design/TECHNICAL.md`. Interface: private `mods:claude-code/sessions@0.2.0` adds `start(request, launch, input)` and `consent(request)` for the kernel's pending-consent display. The version stays 0.2.0 because the provider and kernel are staged and released together; no external mod imports this link.
 - Constraints: no owner-present ask path (waits watane S460, #294). Fixes #300, #301, #311 for the ids fully built; Refs with the open ids commented otherwise.
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)

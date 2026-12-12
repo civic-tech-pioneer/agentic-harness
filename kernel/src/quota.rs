@@ -248,6 +248,14 @@ pub enum Scope {
 }
 
 pub fn scope(key: &str) -> Scope {
+    if let Some(session) = key
+        .strip_prefix("live/")
+        .and_then(|k| k.strip_suffix("/check"))
+    {
+        if !session.is_empty() && !session.contains('/') {
+            return Scope::Owner;
+        }
+    }
     let Some((head, _)) = key.split_once('/') else {
         return Scope::Kernel;
     };
