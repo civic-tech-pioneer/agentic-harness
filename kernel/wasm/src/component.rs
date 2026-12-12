@@ -680,13 +680,20 @@ async fn drive_claude(
         loop {
             let tick = monotonic_clock::wait_for(50_000_000);
             pin_mut!(tick);
-            match await_step(select(ready.as_mut(), tick), owner, session, turn).await? {
-                Either::Left((result, _)) => {
+            match await_step(
+                map::start_tick(ready.as_mut(), tick, || Ok(())),
+                owner,
+                session,
+                turn,
+            )
+            .await??
+            {
+                Some(result) => {
                     return Ok(result
                         .map(|started| (started.session, started.direct))
                         .map_err(map::start_error));
                 }
-                Either::Right(_) => {}
+                None => {}
             }
             if let Some(what) =
                 await_step(provider::consent(session.to_string()), owner, session, turn).await?

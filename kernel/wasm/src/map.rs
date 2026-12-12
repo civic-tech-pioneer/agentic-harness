@@ -8,6 +8,18 @@ use agent_kernel::offers::OfferInfo;
 use agent_kernel::{Host, Kernel, KernelError, Outcome, Refusal, SinkOutcome, State, StreamError};
 use serde_json::Value;
 
+/// One pending provider-start poll and its heartbeat/Stop checkpoint hook.
+pub async fn start_tick<R, E>(
+    ready: impl std::future::Future<Output = R> + Unpin,
+    tick: impl std::future::Future<Output = ()> + Unpin,
+    _on_tick: impl FnOnce() -> Result<(), E>,
+) -> Result<Option<R>, E> {
+    match futures::future::select(ready, tick).await {
+        futures::future::Either::Left((result, _)) => Ok(Some(result)),
+        futures::future::Either::Right(_) => Ok(None),
+    }
+}
+
 pub fn role_answer(answer: agent_kernel::RoleAnswer) -> wit::RoleAnswer {
     wit::RoleAnswer {
         session: answer.session,
@@ -640,6 +652,23 @@ mod s170_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regress_s471_start_wait_ticks_checkpoint_for_stop() {
+        let mut stalled = Box::pin(std::future::pending::<()>());
+        let mut tick = Box::pin(std::future::ready(()));
+        let mut beat = false;
+        let result =
+            futures::executor::block_on(start_tick(stalled.as_mut(), tick.as_mut(), || {
+                beat = true;
+                Err("turn stopped: Interrupted")
+            }));
+        assert!(
+            beat,
+            "a pending provider start must reach the heartbeat and Stop checkpoint"
+        );
+        assert_eq!(result, Err("turn stopped: Interrupted"));
+    }
 
     #[test]
     fn review_r2_aborted_role_step_keeps_the_role_error_case() {
