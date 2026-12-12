@@ -100,16 +100,16 @@ deputy: review brief r ──> reviewer posts review r ──┬─ VERDICT: app
 ```
 
 - **Dispatch.** Claude side: a one-off claude.ai routine (`RemoteTrigger`), later rounds of a team
-  into its earlier session where the API allows. Codex side: the plugin's `codex-web` agent
-  (Haiku), which drives the deputy's built-in browser pane, signed in to chatgpt.com, in the Codex
-  Cloud environment named by `codex_env`, so the deputy's own context is not re-read on each step; Codex pushes
-  and opens or updates the PR itself, as the human's account. The Codex CLI cannot reach that
-  environment (openai/codex#50182), and nobody uses computer use for it. The deputy skill holds the
-  briefs, the steps and their failure modes.
+  into its earlier session where the API allows. Codex side: `codex exec --cloud` (codex-cli
+  0.175.0 or later) through the plugin's `scripts/codex-cloud.sh`, run in the background on the Mac,
+  in the Codex Cloud environment that `codex_env` names (its id: `codex-envs.toml`); the job wakes the
+  deputy when the task ends. Codex pushes and opens or updates the PR itself with `git` and `gh`, as
+  the human's account. Nobody uses computer use for it. The deputy skill holds the briefs, the steps
+  and their failure modes.
 - **Waking.** No GitHub triggers: the deputy runs `scripts/watch-pr.sh` per slice, which
   returns on a push, a comment or a closed PR; `scripts/watch-all.sh` is one watcher for every
-  slice in both repos, waking only on news (`watch-all.test.sh` checks it). A Codex review shows only on its task page; the
-  deputy copies it to the PR verbatim, so the PR thread stays the whole record.
+  slice in both repos, waking only on news (`watch-all.test.sh` checks it). A Codex review ends as the task's final message;
+  the deputy copies it to the PR verbatim, so the PR thread stays the whole record.
 - **Memory.** Each round may be a fresh session: reviews list each finding in full, answers name
   each finding, and the PR thread carries the rest.
 - **Merge.** Every PR is authored by the human's account, so nobody can give a GitHub approval and
