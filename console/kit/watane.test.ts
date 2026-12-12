@@ -51,6 +51,16 @@ describe("S425-17 direct async attachment", () => {
     f.push({ type: "connection", id: "new", previous: "old" });
     expect(ends).toEqual(["gone"]);
   });
+  it("ac2_the_direct_turn_cause_reaches_the_console_view", async () => {
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    let view = emptyView;
+    const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
+    await vi.waitFor(() => expect(f.calls.some((c) => c.fn === "sessions.attach")).toBe(true));
+    f.push(direct("st", 1, synced(0)));
+    f.push(direct("st", 2, JSON.stringify({ _meta: { watane: { type: "turn", state: { state: "idle", stop: { kind: "failed", error: "provider-ended", cause: "consent-refused" } } } } })));
+    await vi.waitFor(() => expect(view.turn).toMatchObject({ state: "idle", stop: { cause: "consent-refused" } })); // AGT-F-29
+    opened.close();
+  });
 });
 
 describe("S425-18 async turns", () => {
