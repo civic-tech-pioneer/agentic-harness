@@ -5975,11 +5975,11 @@ fn short_decision(d: Option<&Value>) -> Option<Value> {
     Some(out)
 }
 
-/// The activity's `on` of a provider's `checking` item: `input` for the launch and an input (10).
 fn checking_key(session: &str) -> String {
-    format!("live-check/{session}")
+    format!("live/{session}/check")
 }
 
+/// The activity's `on` of a provider's `checking` item: `input` for the launch and an input (10).
 fn judged_on(on: &str) -> String {
     if on == "launch" || on.starts_with("input/") {
         "input".into()
