@@ -210,7 +210,8 @@ package mods:claude-code@0.2.0;
 interface sessions {
   use watane:host/claude-types@0.2.0.{start-error, session-error, decision};
   record started { session: string, direct: bool }
-  start: async func(launch: string, input: string) -> result<started, start-error>;
+  start: async func(request: string, launch: string, input: string) -> result<started, start-error>;
+  consent: async func(request: string) -> option<string>;
   events: async func(session: string) -> stream<list<u8>>;
   say: async func(session: string, content: string) -> result<_, session-error>;
   answer: async func(session: string, ask: string, d: decision) -> result<_, session-error>;
@@ -222,7 +223,12 @@ interface sessions {
 `start-error`, `session-error` and `decision` have the exact cases of
 `watane:host/claude-types@0.2.0`. The provider keeps the host-owned
 `claude-session.session` resource in its long-lived instance and exposes an
-opaque session id to the kernel. `events` is a direct byte stream: a writer
+opaque session id to the kernel. Both providers keep the host start's
+`consent-pending {what}` progress in memory under the kernel session request
+while `start` waits. The kernel polls `consent(request)` every 50 ms during that
+wait and shows `consent {what}` in the live attachment. The entry is cleared
+when start resolves. The typed `start-error` is retained; a refused start sends
+no first input or judge request. `events` is a direct byte stream: a writer
 in the provider instance copies host event items in order. Each item is one
 UTF-8 JSON object. A non-kernel caller receives exactly one
 `{"type":"error","code":"not-owner","message":"caller is not the kernel"}`
