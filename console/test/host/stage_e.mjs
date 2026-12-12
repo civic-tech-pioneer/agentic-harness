@@ -69,7 +69,8 @@ try {
   run("npm", ["run", "build"], consoleDir);
   cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
   dev("add", provider);
-  writeFileSync(script, JSON.stringify({ plays: [score(0.1), score(0.1, 700), score(0.9, 700), score(0.5, 700), score(0.8, 700)] }));
+  // Give the direct attachment poll time to show each live checking state.
+  writeFileSync(script, JSON.stringify({ plays: [score(0.1), score(0.1, 3000), score(0.9, 3000), score(0.5, 3000), score(0.8, 3000)] }));
   preview = dev("serve", "--script", script);
   started = true;
   assert.equal(preview.judge_origin, judge);
