@@ -62,8 +62,8 @@ impl Drop for Dropped {
 }
 struct Fake(Arc<App>);
 impl Confirm for Fake {
-    fn install(&self, _: InstallRequest) -> Pin<Box<dyn Future<Output = Answer> + Send>> {
-        Box::pin(async { Answer::Approve { withhold: vec![] } })
+    fn install(&self, request: InstallRequest) -> Pin<Box<dyn Future<Output = Answer> + Send>> {
+        Box::pin(async move { Answer::Approve { digest: request.digest, withhold: vec![] } })
     }
     fn accounts(&self) -> Option<Arc<dyn AccountSource>> {
         Some(Arc::new(Accounts(self.0.claude.clone())))
@@ -154,7 +154,13 @@ fn command(host: &Host, app: &App, line: &str) -> (String, Result<serde_json::Va
         })(),
         "consents" => (|| {
             let local = local()?;
-            let text = std::fs::read_to_string(host_home(host).join("installed.json")).map_err(|e| e.to_string())?;
+            let home = host_home(host);
+            let catalog = match std::fs::read_to_string(home.join("catalog.current")) {
+                Ok(generation) => home.join("generations").join(generation.trim()).join("installed.json"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => home.join("installed.json"),
+                Err(e) => return Err(e.to_string()),
+            };
+            let text = std::fs::read_to_string(catalog).map_err(|e| e.to_string())?;
             let all: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let m = all["mods"].as_array().into_iter().flatten().find(|m| m["local"] == local.to_string());
             Ok(m.and_then(|m| m.get("consents").cloned()).unwrap_or(serde_json::json!([])))

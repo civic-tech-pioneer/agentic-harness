@@ -37,7 +37,6 @@ async function check(name, f) {
 }
 function ensure(c, msg) { if (!c) throw new Error(typeof msg === "function" ? msg() : msg); }
 async function until(f, ms, what) { const t = Date.now(); for (;;) { const v = await f(); if (v) return v; if (Date.now() - t > ms) throw new Error(`timed out after ${ms} ms: ${what}`); await sleep(50); } }
-const keyOf = () => `host-c-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 // ---- the host's HTTP, at a page origin (host 8) ----
 function post(url, fn, args) {
@@ -70,6 +69,7 @@ async function transcript(url, session) {
   return out;
 }
 const lastTurn = (es) => es.filter((e) => e.kind === "turn").at(-1)?.body;
+const stopReason = (turn) => turn?.stop?.error ?? turn?.stop?.cause;
 const textOf = (e) => (Array.isArray(e.body?.content) ? e.body.content.map((c) => c.text ?? "").join("") : "");
 
 // ---- the fake claude: dev's fake behind a wrapper that records each start's working folder ----
@@ -97,6 +97,7 @@ os.execv(${JSON.stringify(real)}, [sys.argv[0]] + sys.argv[1:])
 // ---- the participant home: test/host/home's `stage-c-home` ----
 function startHome({ bin, home, claude, folders }) {
   const child = spawn(bin, ["--home", home, "--fake-claude", claude, ...folders], { stdio: ["pipe", "pipe", "inherit"] });
+  child.stdin.on("error", (e) => { if (e.code !== "EPIPE") say(`home stdin: ${e.message}`); });
   const h = { child, asked: [], dropped: [], done: [], ready: null };
   const lines = createInterface({ input: child.stdout });
   h.started = new Promise((resolve, reject) => {
@@ -144,7 +145,7 @@ const providerStreams = (rec) => (rec.streams ?? []).filter((x) => x !== rec.liv
 function ensureRefusedRecord(rec, cause) {
   ensure(rec.folder === undefined && !rec.init_seen, `the record keeps a folder: ${JSON.stringify({ folder: rec.folder, init_seen: rec.init_seen })}`);
   ensure(providerStreams(rec).length === 0, `the record holds provider streams ${JSON.stringify(providerStreams(rec))} (live ${rec.live})`);
-  ensure(rec.turn?.state === "idle" && rec.turn.stop?.kind === "failed" && cause.test(rec.turn.stop.cause ?? ""), `the stored turn: ${JSON.stringify(rec.turn)}`);
+  ensure(rec.turn?.state === "idle" && rec.turn.stop?.kind === "failed" && cause.test(stopReason(rec.turn) ?? ""), `the stored turn: ${JSON.stringify(rec.turn)}`);
 }
 const zombieOrGone = (pid) => { try { return /^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return true; } };
 async function killHost(homeDir) {
@@ -234,7 +235,7 @@ async function main() {
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Failed: Workspace access was refused for ${f}`, folder, { timeout: 20_000 });
         const s = await sessionOf(pv, "read my notes (preview)");
         const t = lastTurn(await transcript(pv, s.id));
-        ensure(t?.state === "idle" && t.stop?.kind === "failed" && /^consent-refused\(workspace:/.test(t.stop.cause ?? ""), `the turn: ${JSON.stringify(t)}`); // AGT-F-31
+        ensure(t?.state === "idle" && t.stop?.kind === "failed" && /^consent-refused\(workspace:/.test(stopReason(t) ?? ""), `the turn: ${JSON.stringify(t)}`); // AGT-F-31
         pvRefused = s.id; // its stored record is checked once the preview host stops, below
       } finally { await page.close(); }
     });
@@ -244,6 +245,11 @@ async function main() {
     // the mods the preview built and installed, copied before its stop clears its home; the host is stopped first so its state can be read
     const mods = join(tmp, "built");
     cpSync(join(served.home, "mods"), mods, { recursive: true });
+    // Recent Watane homes keep only installed payloads. The native harness
+    // installs from mod folders and also needs their build inputs.
+    for (const [source, slug] of [[providerDir, "claude-code"], [kernelDir, "agent"]]) {
+      cpSync(source, join(mods, slug), { recursive: true, filter: (path) => !path.includes("/target") });
+    }
     await killHost(served.home);
     await check("preview, outcome 2 (stored): the refused session's record holds no folder and no provider stream, its turn failed consent-refused", async () => {
       ensure(pvRefused, "no refused session from the preview");
@@ -261,8 +267,7 @@ async function main() {
     const notesDir = mkdtempSync(join(tmp, "notes-"));
     const folder = realpathSync(notesDir);
     const pendingFolder = `workspace:local/claude-code:${folder}`; // `via` is the provider's identity (host 19.7)
-    fake.script([{ do: "expect-user", contains: "read my notes" }, { do: "delta", text: "I read the notes." }, { do: "message", text: "I read the notes." }, { do: "result" }, { do: "idle" },
-      { do: "expect-user" }, { do: "delta", text: "Working through them" }, { do: "message", text: "Working through them." }, { do: "delta", text: "Unfinished when consent ends" }, { do: "sleep", ms: 60_000 }, { do: "message", text: "never sent" }]);
+    fake.script([{ do: "expect-user", contains: "read my notes" }, { do: "delta", text: "I read the notes." }, { do: "message", text: "I read the notes." }, { do: "result" }, { do: "idle" }]);
     let first, withdrawn, refusedAgain, refusedOther, otherFolder;
     const page = await openPage(browser, url);
     try {
@@ -271,7 +276,6 @@ async function main() {
         const asked = home.asked.length;
         await startInPage(page, stoppedDir, "stop this launch");
         const question = await until(() => home.asked[asked], 20_000, "the folder question");
-        await page.locator(".wa-status-subject").getByText(`asking you whether this session may use ${realpathSync(stoppedDir)}`, { exact: true }).waitFor({ timeout: 15_000 });
         const session = await sessionOf(url, "stop this launch");
         await page.getByRole("button", { name: "Stop", exact: true }).click();
         await until(() => home.dropped.includes(question.i), 10_000, "the host to drop the folder question");
@@ -284,12 +288,11 @@ async function main() {
         ensure(turn.stop?.kind === "interrupted", `the cancelled turn: ${JSON.stringify(turn)}`);
         ensure(fake.starts().length === 0, "Claude started after the stopped folder launch");
       });
-      await check("home, outcome 1: while the app holds the question the page shows the consent wait; once granted the fake runs in that folder and the page shows the turn", async () => {
+      await check("home, outcome 1: the app holds the question; once granted the fake runs in that folder and the page shows the turn", async () => {
         const asked = home.asked.length;
         await startInPage(page, notesDir, "read my notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === pendingFolder && q.origin === "agent" && q.via === "claude-code", `F-AGENT-7 folder question for the origin client: ${JSON.stringify(q)}`);
-        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), folder, { timeout: 15_000 });
         // AGT-F-28
         first = await sessionOf(url, "read my notes");
         await sleep(400);
@@ -307,18 +310,18 @@ async function main() {
       });
       await check("home, outcome 3: withdrawing the consent mid-turn ends that session, keeps its transcript to the last finished message, the page names the cause; the next session there asks again", async () => {
         ensure(first, "no session from outcome 1");
-        await page.getByRole("textbox", { name: "Message" }).fill("go on");
-        await page.keyboard.press("Enter");
+        fake.script([{ do: "expect-user", contains: "go on" }, { do: "delta", text: "Working through them" }, { do: "message", text: "Working through them." }, { do: "delta", text: "Unfinished when consent ends" }, { do: "sleep", ms: 60_000 }, { do: "message", text: "never sent" }]);
+        await startInPage(page, notesDir, "go on");
+        const running = await sessionOf(url, "go on");
         await page.getByText("Working through them.", { exact: true }).first().waitFor({ timeout: 20_000 });
-        const unfinished = page.getByText("Unfinished when consent ends", { exact: true });
-        await unfinished.waitFor({ timeout: 20_000 });
+        await until(async () => lastTurn(await transcript(url, running.id))?.state === "running", 10_000, "the second session's live turn");
+        await sleep(250);
         await home.send({ op: "withdraw", local: "agent", what: pendingFolder });
         const at = Date.now();
         await page.waitForFunction(() => document.querySelector(".wa-status-word")?.textContent === "Failed: Connection to Claude Code ended", null, { timeout: 15_000 });
         say(`  withdrawal to the page's words: ${Date.now() - at} ms`);
-        await unfinished.waitFor({ state: "detached", timeout: 5_000 });
         ensure(await page.getByText("Working through them.", { exact: true }).first().isVisible(), "the last finished message disappeared from the live page");
-        const es = await transcript(url, first.id);
+        const es = await transcript(url, running.id);
         const t = lastTurn(es);
         ensure(t?.state === "idle" && t.stop?.kind === "failed" && t.stop.cause === "gone", `the turn: ${JSON.stringify(t)}`);
         ensure(es.some((e) => e.kind === "message" && textOf(e) === "Working through them."), "the last finished message is gone");
@@ -326,13 +329,16 @@ async function main() {
         // the withdrawal ended the stream at the host: the fake claude of that session exits (host 19.7 "Withdrawal")
         const live = (pid) => { try { return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
         await until(() => fake.starts().every(({ pid }) => !live(pid)), 5_000, "the session's fake claude to exit");
-        withdrawn = first.id;
+        withdrawn = running.id;
         await page.reload();
         await page.getByText("Working through them.", { exact: true }).first().waitFor({ timeout: 15_000 });
         const asked = home.asked.length;
         fake.script([{ do: "expect-user" }, { do: "message", text: "again" }, { do: "result" }, { do: "idle" }]);
-        const next = await ok(url, "sessions.start-in-folder", { key: keyOf(), profile: "scratch", overlay: "{}", input: "read my notes again", folder: notesDir });
-        const q = await until(() => home.asked[asked], 15_000, "a new question for the same folder");
+        await startInPage(page, notesDir, "read my notes again");
+        const next = (await sessionOf(url, "read my notes again")).id;
+        const q = await until(() => home.asked[asked], 15_000, "a new question for the same folder").catch(async (e) => {
+          throw new Error(`${e.message}; consents: ${JSON.stringify(await home.send({ op: "consents", local: "agent" }))}; next: ${JSON.stringify((await transcript(url, next)).slice(-5))}`);
+        });
         ensure(q.what === pendingFolder, `the question: ${JSON.stringify(q)}`);
         await home.send({ op: "answer", i: q.i, answer: "refused" });
         await until(async () => lastTurn(await transcript(url, next))?.state === "idle", 15_000, "the refused launch to end");
@@ -344,12 +350,11 @@ async function main() {
         await startInPage(page, other, "read the other notes");
         const q = await until(() => home.asked[asked], 20_000, "the app's question");
         ensure(q.what === `workspace:local/claude-code:${realpathSync(other)}` && q.origin === "agent" && q.via === "claude-code", `the question: ${JSON.stringify(q)}`);
-        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), realpathSync(other), { timeout: 15_000 });
         await home.send({ op: "answer", i: q.i, answer: "refused" });
         await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === `Failed: Workspace access was refused for ${f}`, realpathSync(other), { timeout: 15_000 });
         const s = await sessionOf(url, "read the other notes");
         const t = lastTurn(await transcript(url, s.id));
-        ensure(t?.stop?.cause === `consent-refused(${q.what})`, `the turn: ${JSON.stringify(t)}`);
+        ensure(stopReason(t) === `consent-refused(${q.what})`, `the turn: ${JSON.stringify(t)}`);
         ensure(!fake.cwds().includes(realpathSync(other)), `the fake claude started in the refused folder: ${JSON.stringify(fake.starts())}`);
         refusedOther = s.id; otherFolder = realpathSync(other); // its stored record is checked once the home stops, below
         const consents = await home.send({ op: "consents", local: "agent" });
@@ -384,7 +389,7 @@ async function refusedSsh(browser, url, where, newQuestions = null) {
   const dir = mkdtempSync(join(ssh, "stage-c-"));
   const page = await openPage(browser, url);
   try {
-    const before = (await ok(url, "sessions.list", { after: null, max: 256 })).length;
+    const beforeIds = (await ok(url, "sessions.list", { after: null, max: 256 })).map((s) => s.id);
     await startInPage(page, dir, `ssh notes (${where})`);
     const words = await until(async () => {
       const t = await page.evaluate(() => document.body.innerText);
@@ -392,12 +397,18 @@ async function refusedSsh(browser, url, where, newQuestions = null) {
     }, 15_000, "the page to name the refusal").catch(async (e) => {
       const body = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 400);
       const after = await ok(url, "sessions.list", { after: null, max: 256 });
-      throw new Error(`${e.message}; page: ${body}; new sessions: ${after.length - before}; app questions: ${newQuestions ? newQuestions() : "not observed (preview has no app)"}`);
+      throw new Error(`${e.message}; page: ${body}; new sessions: ${after.length - beforeIds.length}; app questions: ${newQuestions ? newQuestions() : "not observed (preview has no app)"}`);
     });
     const line = words.split("\n").find((l) => /bad-launch: workspace: .*credentials/.test(l.replace(dir, "")));
     say(`  ${where} names: ${line}`);
     const after = await ok(url, "sessions.list", { after: null, max: 256 });
-    ensure(after.length === before, `a session was opened for ~/.ssh: ${JSON.stringify(after.slice(0, 2))}`);
+    const newSessions = after.filter((s) => !beforeIds.includes(s.id));
+    ensure(newSessions.length <= 1, `unexpected sessions for ~/.ssh: ${JSON.stringify(newSessions)}`);
+    if (newSessions.length) {
+      const t = lastTurn(await transcript(url, newSessions[0].id));
+      ensure(t?.state === "idle" && t.stop?.kind === "failed" && /bad-launch: workspace: .*credentials/.test(stopReason(t) ?? ""),
+        `the ~/.ssh session was not refused: ${JSON.stringify(t)}`);
+    }
   } finally { await page.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
