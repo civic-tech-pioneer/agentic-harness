@@ -112,8 +112,10 @@ try {
     } else {
       const fake = join(dirname(preview.home), "claude", "fake-claude.json");
       if (!existsSync(fake)) throw new NotRun("preview did not supply fake Claude");
+      // Force several kernel heartbeat ticks while a served event read is pending (#290).
       writeFileSync(fake, JSON.stringify({ steps: [
-        { do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
+        { do: "expect-user", contains: "item-1" }, { do: "sleep", ms: 250 },
+        { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
       ] }));
       await api(clientPage, "profiles"); // registers the client with the kernel
       const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href, "agent profile manager");
@@ -130,7 +132,8 @@ try {
         if (existsSync(parked)) renameSync(parked, binary);
         if (subject === "item-outage") { renameSync(binary, parked); return; }
         const steps = subject === "item-failed"
-          ? [{ do: "expect-user", contains: subject }, { do: "result", subtype: "error_max_turns" }, { do: "idle" }]
+          ? [{ do: "expect-user", contains: subject }, { do: "sleep", ms: 250 },
+            { do: "result", subtype: "error_max_turns" }, { do: "idle" }]
           : subject === "item-unreadable"
             ? [{ do: "expect-user", contains: subject }, { do: "result" }, { do: "idle" }]
             : subject === "item-2"

@@ -712,34 +712,39 @@ async fn drive_claude(
                     other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
                 };
             }
+            // A WIT stream read is an async host operation. Keep the same read
+            // pending across heartbeat ticks: dropping it on every tick can
+            // cancel a result that arrives after the tick on a loaded host.
             let next = events.next();
-            let wake = async {
-                let cancelled = caller::on_cancel();
-                let tick = monotonic_clock::wait_for(50_000_000);
-                pin_mut!(cancelled, tick);
-                matches!(select(cancelled, tick).await, Either::Left(_))
-            };
-            pin_mut!(next, wake);
-            let bytes = match select(next, wake).await {
-                Either::Left((bytes, _)) => bytes,
-                Either::Right((false, _)) => {
-                    role_live_beat(session)?;
-                    deliver_claude_answers(
-                        owner,
-                        session,
-                        turn,
-                        &provider_session,
-                        vec![],
-                        &mut delivered,
-                    )
-                    .await?;
-                    continue;
-                }
-                Either::Right((true, _)) => {
-                    finish_drive(owner, session, turn, DriveOutcome::Interrupted);
-                    return Err(sessions::Error::Backend(
-                        "cancelled: caller dropped drive".into(),
-                    ));
+            pin_mut!(next);
+            let bytes = loop {
+                let wake = async {
+                    let cancelled = caller::on_cancel();
+                    let tick = monotonic_clock::wait_for(50_000_000);
+                    pin_mut!(cancelled, tick);
+                    matches!(select(cancelled, tick).await, Either::Left(_))
+                };
+                pin_mut!(wake);
+                match select(next.as_mut(), wake).await {
+                    Either::Left((bytes, _)) => break bytes,
+                    Either::Right((false, _)) => {
+                        role_live_beat(session)?;
+                        deliver_claude_answers(
+                            owner,
+                            session,
+                            turn,
+                            &provider_session,
+                            vec![],
+                            &mut delivered,
+                        )
+                        .await?;
+                    }
+                    Either::Right((true, _)) => {
+                        finish_drive(owner, session, turn, DriveOutcome::Interrupted);
+                        return Err(sessions::Error::Backend(
+                            "cancelled: caller dropped drive".into(),
+                        ));
+                    }
                 }
             };
             let Some(bytes) = bytes else { break };

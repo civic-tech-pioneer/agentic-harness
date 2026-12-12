@@ -57,7 +57,14 @@ jobs:
           npm ci
           npm install --no-save playwright@1.62.1
           npx playwright install chromium
+          echo "C5 kernel served run 1/20 (with mock and 20 failed keys)"
           npm run test:host:c5
+          # #290: repeat the whole kernel leg, including a successful role turn,
+          # across 20 served previews. The first run above is run 1/20.
+          for run in $(seq 2 20); do
+            echo "C5 kernel served run $run/20"
+            C5_LEGS=kernel C5_FAILED_RUNS=1 npm run test:host:c5
+          done
       - name: Check long-session stream budget 20 times
         run: |
           cd console
