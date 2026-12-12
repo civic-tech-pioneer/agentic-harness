@@ -28,15 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S467 agentic-harness: flakes and guards (upkeep lane, guards only)
-Sketched 2026-12-12 by Deputy Scissors. Upkeep lane, guards only (the human, 2026-12-05: no upkeep busywork while main-line work is open; guards still go in): each item keeps `main`'s CI or the spec honest. Nothing on the main line is ready here: M2's answered ask waits on watane S460 (then #294). Builder Codex, reviewer Claude.
-1. The C5 served-call contract leg `api.role-turn key=c5-item-failed` passes 20 runs in a row on macOS under CI load, or is fixed at its cause (no retry; no longer timeout without the reason in the issue) (#290, *guard*).
-2. The console slow suite's long-session stream p95 holds its 100 ms bound in 20 runs under CI load, or the bound is fixed at its cause with the measurement in the issue (#295, *guard*).
-3. CI runs `regress_S421_installed_agent_host_wit.sh` on every PR, red when the installed agent's host WIT drifts (#277, *guard*).
-4. TECHNICAL 2.3 records S424's known limits A3.1 and A3.2 (#289, *guard*: the spec says what is not done).
-- Touches: the C5 conformance and served-call tests, the console slow suite, `.github/workflows/`, `design/TECHNICAL.md` 2.3. Interfaces: none.
-- Constraints: no behaviour change for users; `Fixes` each issue it closes, `Refs` with what is left otherwise. Polish (#291, #296) stays out. Size: a guard slice, exempt.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,

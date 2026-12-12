@@ -1273,3 +1273,14 @@ Sketched 2026-12-11 by Deputy Scissors, split from S424 (Deputy decision below).
 - Constraints: S424's tasks 17 to 24 as its foreman cut them (in slice/S424's briefs); `watane:host@0.2.0` as merged; no host streams, `https-stream`, defer or resume; fake `claude` and scripted OpenAI server only.
 
 Done 2026-12-12 (PR #293, 2549200d rebase): the console runs on watane 0.2.0 and the installed demo; a session the page may not open is refused fail-closed with its cause in words (the owner-present answered ask waits on watane#626 and #294). Builder Codex, reviewer Claude, 3 rounds (1/4, 0/4, 0/4), user-sim ACCEPTED in r3. PR open 3.8 h (01:13Z to 05:00Z). Polish: #296; flakes #295, #290.
+
+### S467 agentic-harness: flakes and guards (upkeep lane, guards only)
+Sketched 2026-12-12 by Deputy Scissors. Upkeep lane, guards only (the human, 2026-12-05: no upkeep busywork while main-line work is open; guards still go in): each item keeps `main`'s CI or the spec honest. Nothing on the main line is ready here: M2's answered ask waits on watane S460 (then #294). Builder Codex, reviewer Claude.
+1. The C5 served-call contract leg `api.role-turn key=c5-item-failed` passes 20 runs in a row on macOS under CI load, or is fixed at its cause (no retry; no longer timeout without the reason in the issue) (#290, *guard*).
+2. The console slow suite's long-session stream p95 holds its 100 ms bound in 20 runs under CI load, or the bound is fixed at its cause with the measurement in the issue (#295, *guard*).
+3. CI runs `regress_S421_installed_agent_host_wit.sh` on every PR, red when the installed agent's host WIT drifts (#277, *guard*).
+4. TECHNICAL 2.3 records S424's known limits A3.1 and A3.2 (#289, *guard*: the spec says what is not done).
+- Touches: the C5 conformance and served-call tests, the console slow suite, `.github/workflows/`, `design/TECHNICAL.md` 2.3. Interfaces: none.
+- Constraints: no behaviour change for users; `Fixes` each issue it closes, `Refs` with what is left otherwise. Polish (#291, #296) stays out. Size: a guard slice, exempt.
+
+Done 2026-12-12 (PR #299, 95626cc5 rebase): CI now keeps the C5 served-call leg, the console stream bound and the installed-agent host WIT honest on every PR (19 served repeats in `c5_repeats`), and TECHNICAL records S424's and S467's known limits. Builder Codex, reviewer Claude, 3 rounds (3/7, 1/3, 0/0); R2.2, R2.3 accepted (TECHNICAL 14). About 7 hours in flight. Upkeep (guards).
