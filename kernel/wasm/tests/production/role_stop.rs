@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -107,12 +108,14 @@ fn main() {
     let host = Arc::new(Host::open(home.path(), Mode::Preview, Limits::default()).unwrap());
     host.set_fake_claude(&wrapper).unwrap();
     let driven_host = host.clone();
-    let role = thread::spawn(move || {
-        call(
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let result = call(
             &driven_host,
             "sessions.role-turn",
             json!({"key":"stop","profile":"fixture","text":"hello"}),
-        )
+        );
+        let _ = send.send(result);
     });
     let pid: u32 = until("fake Claude started", || {
         fs::read_to_string(fixture.join("pid"))
@@ -124,6 +127,7 @@ fn main() {
             .ok()
             .filter(|s| s.contains("\"stdin\""))
     });
+    assert!(!exited(pid), "fake Claude pid {pid} was not alive before Stop");
     let session = until("role session", || {
         let list = call(&host, "sessions.list", json!({"after":null,"max":10}));
         list["ok"][0]["id"].as_str().map(str::to_owned)
@@ -132,6 +136,10 @@ fn main() {
         call(&host, "sessions.cancel", json!({"session":session})),
         Value::Null
     );
+    let stopped = receive
+        .recv_timeout(Duration::from_secs(3))
+        .expect("a silent provider must not hold the stopped role call");
+    assert!(stopped.get("err").is_some(), "{stopped}");
     let deadline = Instant::now() + Duration::from_secs(3);
     while !exited(pid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
@@ -140,7 +148,6 @@ fn main() {
         exited(pid),
         "Stop left fake Claude pid {pid} running beyond 3 s"
     );
-    let _ = role.join().unwrap();
     println!("F1.1 Stop ended fake Claude pid {pid} promptly");
 
     // F1.7: an errored provider process sends a terminal cause before EOF.
@@ -182,4 +189,34 @@ fn main() {
     assert_eq!(stop["body"]["stop"]["error"], "provider-ended", "{stop}");
     assert_eq!(stop["body"]["stop"]["cause"], "failed", "{stop}");
     println!("F1.7 provider failure cause survived the wrapper");
+
+    // F1.2: an interrupt that never acknowledges must not hold the failed
+    // role caller. The fake emits a failed turn, then stops reading stdin.
+    fs::write(
+        fixture.join("fake-claude.json"),
+        json!({"steps":[
+            {"do":"expect-user","contains":"never-ack"},
+            {"do":"result","subtype":"error_max_turns"}, {"do":"idle"},
+            {"do":"hang"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let stalled_host = host.clone();
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let result = call(
+            &stalled_host,
+            "sessions.role-turn",
+            json!({"key":"never-ack","profile":"fixture","text":"never-ack"}),
+        );
+        let _ = send.send(result);
+    });
+    let started = Instant::now();
+    let failed = receive
+        .recv_timeout(Duration::from_secs(2))
+        .expect("an unacknowledged interrupt must not hold the failed caller");
+    assert!(failed["err"]["failed"].is_string(), "{failed}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    println!("F1.2 failed role settled without interrupt acknowledgement");
 }
