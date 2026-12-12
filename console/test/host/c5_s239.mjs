@@ -120,7 +120,9 @@ try {
       await api(clientPage, "profiles"); // registers the client with the kernel
       const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href, "agent profile manager");
       await manager.getByRole("button", { name: "Open" }).click();
-      await manager.locator(".wm-code").waitFor({ timeout: 15_000 });
+      // The pairing code is shown while the manager still returns not-owner.
+      // Its Close button appears only after the lease and first profiles read.
+      await manager.getByRole("button", { name: "Close", exact: true }).waitFor({ timeout: 15_000 });
       ok(await call(manager, "manage.put-profile", { name: "rater", profile: '{"backend":"claude","tools":[]}' }), "store profile");
       await until("stored rater", async () => ok(await call(manager, "manage.profiles", { after: null, max: 64 }), "stored profiles").some((p) => p.name === "rater"));
       ok(await call(manager, "manage.allow", { client: clientIdentity, profile: "rater" }), "allow profile");
