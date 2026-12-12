@@ -79,7 +79,7 @@ impl Guest for Client {
     }
 
     async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
-        sessions::attach(session, after, caps).await.body
+        sessions::attach(session, after, caps).await
     }
 
     async fn say(session: String, key: String, input: String) -> Result<u64, String> {
