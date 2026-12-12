@@ -98,7 +98,7 @@ fn main() {
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nprintf '%s' \"$$\" > '{pid}'\nexec '{real}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"${{1:-}}\" != '--version' ]; then printf '%s' \"$$\" > '{pid}'; fi\nexec '{real}' \"$@\"\n",
             pid = fixture.join("pid").display(),
             real = fixture.join("fake-claude-real").display()
         ),
@@ -125,7 +125,7 @@ fn main() {
     until("fake Claude received input", || {
         fs::read_to_string(fixture.join("fake-claude.log"))
             .ok()
-            .filter(|s| s.contains("\"stdin\""))
+            .filter(|s| s.contains("hello"))
     });
     assert!(!exited(pid), "fake Claude pid {pid} was not alive before Stop");
     let session = until("role session", || {
