@@ -15,6 +15,8 @@ cd "$root"
 
 echo "gate: A2 release stand-in"
 factory/regress_A2_release.sh
+echo "gate: C5 selector without ripgrep"
+factory/regress_S467_c5_selector_without_rg.sh
 
 # The prebuilt logic (watane dev 7.1): the kernel's component, built before check-mod.sh needs it.
 if [ -f kernel/wasm/Cargo.toml ]; then

@@ -4,8 +4,16 @@
 # "rg: command not found" and skipped the 19 served repeats).
 root=${1:-$(cd "$(dirname "$0")/.." && pwd)}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-python3 -I -c 'import sys,yaml; w=yaml.safe_load(open(sys.argv[1])); print(w["jobs"]["c5_changes"]["steps"][0]["run"])' \
-  "$root/.github/workflows/mock-ci.yml" > "$tmp/select.sh" || exit 2
+python3 -I - "$root/.github/workflows/mock-ci.yml" > "$tmp/select.sh" <<'PY' || exit 2
+import sys
+lines = open(sys.argv[1]).readlines()
+job = next(i for i, line in enumerate(lines) if line == "  c5_changes:\n")
+step = next(i for i in range(job + 1, len(lines)) if lines[i] == "        run: |\n")
+for line in lines[step + 1:]:
+    if not line.startswith("          "):
+        break
+    print(line[10:], end="")
+PY
 mkdir "$tmp/bin"
 for t in bash cat echo grep sed; do ln -s "$(command -v $t)" "$tmp/bin/$t"; done   # a PATH with no rg
 printf '#!/bin/sh\nprintf "%%s\\n" "$C5_TEST_CHANGED"\n' > "$tmp/bin/gh"; chmod +x "$tmp/bin/gh"
