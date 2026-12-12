@@ -720,7 +720,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
                 note_consent(&progress_request, what);
             }
         }));
-        let result = async {
+        async {
             let claude = match await_started(
                 host_session.into_future(),
                 watane::host::caller::on_cancel(),
@@ -781,8 +781,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
                 direct: false,
             })
         }
-        .await;
-        result
+        .await
     }
     async fn consent(request: String) -> Option<String> {
         watane::host::caller::identity()

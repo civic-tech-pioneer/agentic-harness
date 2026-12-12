@@ -226,7 +226,7 @@ impl Guest for Mod {
                 note_consent(&progress_request, what);
             }
         }));
-        let result = async {
+        async {
             let session = until_cancel(
                 async { host_session.await },
                 watane::host::caller::on_cancel(),
@@ -269,8 +269,7 @@ impl Guest for Mod {
                 direct: true,
             })
         }
-        .await;
-        result
+        .await
     }
 
     async fn consent(request: String) -> Option<String> {
