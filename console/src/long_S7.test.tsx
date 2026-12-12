@@ -56,7 +56,6 @@ let watcher: MutationObserver;
 const total = () => Number(document.querySelector<HTMLElement>(".wa-transcript")!.dataset.total);
 const scrollTo = (y: number) => { top = Math.max(0, Math.min(y, total() + PAD - VIEW)); fireEvent.scroll(scroller); };
 const results: Record<string, number> = {};
-const startStream = () => setInterval(() => { if (next < IDLE) { const t = now(); sent.set(`word${next}`, t); fake.play(next++); playCost.push(now() - t); } }, 20);
 
 beforeAll(async () => {
   globalThis.requestAnimationFrame = (callback) => {
@@ -108,7 +107,7 @@ beforeAll(async () => {
   });
   watch.observe(document.body, { subtree: true, childList: true, characterData: true });
   watcher = watch;
-  stream = startStream();
+  stream = setInterval(() => { if (next < IDLE) { const t = now(); sent.set(`word${next}`, t); fake.play(next++); playCost.push(now() - t); } }, 20);
   // the 5 000 rows reach the runtime after the paint: wait until the main thread is free again (one task takes under 30 ms)
   for (let k = 0; k < 40; k++) { const t = now(); await new Promise((r) => setTimeout(r, 5)); if (k > 2 && now() - t < 30) break; }
 }, TIMED ? 30_000 : 240_000);
@@ -162,16 +161,15 @@ describe("a session of 5 000 entries with the stream running", () => {
   });
 
   it("ac7_stream_delta_reaches_its_text", async () => {
-    clearInterval(stream);
     await settled();
-    await settled();
-    // Let earlier interactions finish rendering before sampling. A delta
-    // swallowed during attach may stay in `sent`, so discard those timestamps
-    // after the pause rather than waiting for every one to appear (#295).
+    // Measure a steady 50/s stream. The setup and preceding interactions can
+    // leave a few deltas queued for React; ten rendered deltas warm the view
+    // and consume that work before the 20-sample window starts (#295).
+    delays.length = 0;
+    await until(() => delays.length >= 10, TIMED ? 5000 : 60_000);
     results.pendingAtSample = sent.size;
     sent.clear();
     delays.length = 0;
-    stream = startStream();
     await until(() => delays.length >= 20, TIMED ? 5000 : 60_000); // the next 20 deltas of the stream that is playing
     const ms = delays.slice(0, 20);
     results.stream = p95(ms);
