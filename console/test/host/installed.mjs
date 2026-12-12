@@ -271,14 +271,14 @@ try {
   assert.deepEqual(sections.map(({ name }) => name).sort(), ["Agentic harness", "Claude Code, unchecked"]);
   const section = (name) => sections.find((x) => x.name === name);
   const by = (slug) => section(slug === "agent" ? "Agentic harness" : "Claude Code, unchecked").release
-    ?.match(new RegExp(`^${slug} 0\\.1\\.0 by (.+) · signature verified — `))?.[1];
+    ?.match(new RegExp(`^${slug} 0\\.2\\.0 by (.+) · signature verified — `))?.[1];
   const providerPublisher = by("claude-code");
   assert(providerPublisher, JSON.stringify(sections));
   assert.equal(by("agent"), providerPublisher, JSON.stringify(sections));
   assert.deepEqual(section("Agentic harness").grants, [
     "Keep its own data on this device",
     "Send data to api.openai.com and receive from it; requests can carry your data there",
-    `Call mods:claude-code/sessions@0.1.0 of claude-code by ${providerPublisher} · Call sessions of claude-code by ${providerPublisher}`,
+    `Call mods:claude-code/sessions@0.2.0 of claude-code by ${providerPublisher} · Call sessions of claude-code by ${providerPublisher}`,
   ], JSON.stringify(sections));
   assert.deepEqual(section("Claude Code, unchecked").grants, [
     "Can start Claude Code with your Claude account, to read and change files in folders you choose. Not checked by watane.",
