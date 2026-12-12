@@ -6,7 +6,10 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const r = spawnSync(process.execPath, [root + "node_modules/vitest/vitest.mjs", "run", "src/long_S7.test.tsx"], {
+const onlyStream = process.env.WA_LONG_TEST === "stream";
+const args = [root + "node_modules/vitest/vitest.mjs", "run", "src/long_S7.test.tsx"];
+if (onlyStream) args.push("-t", "ac7_stream_delta_reaches_its_text");
+const r = spawnSync(process.execPath, args, {
   cwd: root, encoding: "utf8", env: { ...process.env, WA_LONG_TIMING: "1" },
 });
 process.stdout.write((r.stdout ?? "") + (r.stderr ?? ""));

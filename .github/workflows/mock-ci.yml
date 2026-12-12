@@ -58,6 +58,13 @@ jobs:
           npm install --no-save playwright@1.62.1
           npx playwright install chromium
           npm run test:host:c5
+      - name: Check long-session stream budget 20 times
+        run: |
+          cd console
+          for run in $(seq 1 20); do
+            echo "S467 #295 long-session timing run $run/20"
+            WA_LONG_TEST=stream node test/long_timing.slow.mjs
+          done
       - name: Clean checkout after the C5 suite
         run: |
           # #236: the suite builds the console and both components; none of it may change tracked files.

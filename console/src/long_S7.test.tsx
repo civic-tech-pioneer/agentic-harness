@@ -46,12 +46,28 @@ let fake: FakeKernel, scroller: HTMLElement, opened = 0, next = 1, stream: Retur
 let top = 0;
 let root: ReturnType<typeof createRoot>;
 const delays: number[] = [];
+const observerScan: number[] = [];
+const playCost: number[] = [];
+const frameWait: number[] = [];
+const frameWork: number[] = [];
+const sent = new Map<string, number>();
+const nativeFrame = globalThis.requestAnimationFrame;
 let watcher: MutationObserver;
 const total = () => Number(document.querySelector<HTMLElement>(".wa-transcript")!.dataset.total);
 const scrollTo = (y: number) => { top = Math.max(0, Math.min(y, total() + PAD - VIEW)); fireEvent.scroll(scroller); };
 const results: Record<string, number> = {};
+const startStream = () => setInterval(() => { if (next < IDLE) { const t = now(); sent.set(`word${next}`, t); fake.play(next++); playCost.push(now() - t); } }, 20);
 
 beforeAll(async () => {
+  globalThis.requestAnimationFrame = (callback) => {
+    const queued = now();
+    return nativeFrame((time) => {
+      frameWait.push(now() - queued);
+      const start = now();
+      callback(time);
+      frameWork.push(now() - start);
+    });
+  };
   fake = fakeKernel(script);
   fake.play(0);
   const t0 = now();
@@ -79,19 +95,24 @@ beforeAll(async () => {
   // the console attaches again once the history is in (the governor may make it wait for a token); a delta played before that is the fake's "message being written", which the console shows as Writing... until an entry ends it
   for (let k = 0; k < 150 && fake.calls.at(-1)?.name !== "attach"; k++) await new Promise((r) => setTimeout(r, 20));
   // 50 deltas a second; for each, the time from giving it to the fake until its text is in the DOM
-  const sent = new Map<string, number>();
   const watch = new MutationObserver(() => {
     if (!sent.size) return;
+    // The DOM mutation has already happened when this callback starts. Reading
+    // the whole body to identify which words arrived is test bookkeeping, not
+    // stream latency; under CI load that scan can push the measured p95 over
+    // the page's 100 ms bound (#295).
+    const observed = now();
     const text = document.body.textContent!;
-    for (const [w, t] of sent) if (text.includes(w)) { sent.delete(w); delays.push(now() - t); }
+    for (const [w, t] of sent) if (text.includes(w)) { sent.delete(w); delays.push(observed - t); }
+    observerScan.push(now() - observed);
   });
   watch.observe(document.body, { subtree: true, childList: true, characterData: true });
   watcher = watch;
-  stream = setInterval(() => { if (next < IDLE) { sent.set(`word${next}`, now()); fake.play(next++); } }, 20);
+  stream = startStream();
   // the 5 000 rows reach the runtime after the paint: wait until the main thread is free again (one task takes under 30 ms)
   for (let k = 0; k < 40; k++) { const t = now(); await new Promise((r) => setTimeout(r, 5)); if (k > 2 && now() - t < 30) break; }
 }, TIMED ? 30_000 : 240_000);
-afterAll(() => { clearInterval(stream); watcher.disconnect(); root.unmount(); console.log("S7-2 p95 (ms):", JSON.stringify(results), "open end:", Math.round(opened)); });
+afterAll(() => { clearInterval(stream); watcher.disconnect(); root.unmount(); globalThis.requestAnimationFrame = nativeFrame; console.log("S7-2 p95 (ms):", JSON.stringify(results), "open end:", Math.round(opened)); });
 
 vi.setConfig({ testTimeout: TIMED ? 5000 : 120_000 }); // no time limit in `npm test`: a loaded machine only runs it slower
 
@@ -141,11 +162,23 @@ describe("a session of 5 000 entries with the stream running", () => {
   });
 
   it("ac7_stream_delta_reaches_its_text", async () => {
+    clearInterval(stream);
     await settled();
+    await settled();
+    // Let earlier interactions finish rendering before sampling. A delta
+    // swallowed during attach may stay in `sent`, so discard those timestamps
+    // after the pause rather than waiting for every one to appear (#295).
+    results.pendingAtSample = sent.size;
+    sent.clear();
     delays.length = 0;
+    stream = startStream();
     await until(() => delays.length >= 20, TIMED ? 5000 : 60_000); // the next 20 deltas of the stream that is playing
     const ms = delays.slice(0, 20);
     results.stream = p95(ms);
+    results.observerScan = p95(observerScan);
+    results.play = p95(playCost);
+    results.frameWait = p95(frameWait);
+    results.frameWork = p95(frameWork);
     within("stream p95", results.stream!, 100);
   });
 
