@@ -23,8 +23,27 @@ static SESSIONS: LazyLock<Mutex<BTreeMap<String, Arc<Session>>>> =
 // The watcher stays in that start task until events or an explicit interrupt takes over.
 static START_WATCHES: LazyLock<Mutex<BTreeMap<String, oneshot::Sender<()>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
-static CONSENTS: LazyLock<Mutex<BTreeMap<String, String>>> =
+static CONSENTS: LazyLock<Mutex<BTreeMap<String, Option<String>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+struct ConsentGuard(String);
+impl Drop for ConsentGuard {
+    fn drop(&mut self) {
+        CONSENTS.lock().unwrap().remove(&self.0);
+    }
+}
+
+fn note_consent(request: &str, what: String) {
+    if let Some(slot) = CONSENTS.lock().unwrap().get_mut(request) {
+        *slot = Some(what);
+    }
+}
+
+fn consent_for(who: &str, request: &str) -> Option<String> {
+    is_kernel(who)
+        .then(|| CONSENTS.lock().unwrap().get(request).cloned().flatten())
+        .flatten()
+}
 
 async fn until_cancel<T>(
     work: impl Future<Output = T>,
@@ -199,13 +218,12 @@ impl Guest for Mod {
             let starting = watane::host::claude_code::start(&launch)?;
             (starting.progress, starting.session)
         };
+        CONSENTS.lock().unwrap().insert(request.clone(), None);
+        let _consent_guard = ConsentGuard(request.clone());
         let progress_request = request.clone();
         drop(spawn_local(async move {
             while let Some(Progress::ConsentPending(what)) = host_progress.next().await {
-                CONSENTS
-                    .lock()
-                    .unwrap()
-                    .insert(progress_request.clone(), what);
+                note_consent(&progress_request, what);
             }
         }));
         let result = async {
@@ -252,14 +270,13 @@ impl Guest for Mod {
             })
         }
         .await;
-        CONSENTS.lock().unwrap().remove(&request);
         result
     }
 
     async fn consent(request: String) -> Option<String> {
-        owner()
-            .then(|| CONSENTS.lock().unwrap().get(&request).cloned())
-            .flatten()
+        watane::host::caller::identity()
+            .ok()
+            .and_then(|who| consent_for(&who, &request))
     }
 
     async fn events(id: String) -> StreamReader<Vec<u8>> {
@@ -381,6 +398,19 @@ mod tests {
                 assert!(!is_kernel(identity));
             }
         }
+    }
+
+    #[test]
+    fn ac1_consent_is_kernel_only_and_cancel_clears_the_entry() {
+        let request = "ac1-consent-cancel";
+        CONSENTS.lock().unwrap().insert(request.into(), None);
+        let guard = ConsentGuard(request.into());
+        note_consent(request, "workspace".into());
+        assert_eq!(consent_for(KERNEL, request).as_deref(), Some("workspace"));
+        assert_eq!(consent_for("local/other", request), None);
+        drop(guard);
+        note_consent(request, "late workspace".into());
+        assert_eq!(consent_for(KERNEL, request), None);
     }
 
     #[test]

@@ -227,7 +227,8 @@ opaque session id to the kernel. Both providers keep the host start's
 `consent-pending {what}` progress in memory under the kernel session request
 while `start` waits. The kernel polls `consent(request)` every 50 ms during that
 wait and shows `consent {what}` in the live attachment. The entry is cleared
-when start resolves. The typed `start-error` is retained; a refused start sends
+when start resolves or its caller drops; `consent` returns `none` to a non-kernel
+caller. The typed `start-error` is retained; a refused start sends
 no first input or judge request. `events` is a direct byte stream: a writer
 in the provider instance copies host event items in order. Each item is one
 UTF-8 JSON object. A non-kernel caller receives exactly one
@@ -249,7 +250,8 @@ The unchecked provider passes items through. The checked provider waits for
 its judge before first input, each input, tool call and ask (10) and commits
 its verdict before sending the approved action to Claude. The provider
 compares `caller.identity()` with the kernel's pinned identity on every
-method; methods other than `events` return the shared `not-owner` error.
+method; methods other than `events` and `consent` return the shared `not-owner`
+error. `consent` returns `none` to a non-kernel caller.
 It does not expose a WIT
 resource across a mod link: Watane 0.2.0 does not pipe mod-defined resources.
 
@@ -888,7 +890,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and live session count, the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
 | `adapter/<session>` | the Claude adapter's durable parse state for the session (9.8), including the boot-scoped provider cursor; reset when its provider routing token is invalidated; counted in the session's `bytes` |
-| `live/<id>/check` | a checked provider's current display-only `{"boot", "turn", "on"}` for a pending judge check, with `on` at most 256 bytes; the direct-attach snapshot reads it only for the current boot and active drive turn. It is not a transcript entry, is charged to that session and owner (9.3), and is deleted on verdict, provider end or session deletion. Parallel checks share this key: the first verdict clears the display activity even if another check remains pending, as the live push does (R1.2) |
+| `live/<id>/check` | a checked provider's current display-only `{"boot", "turn", "on"}` for a pending judge check, with `on` at most 256 bytes; the direct-attach snapshot reads it only for the current boot and active drive turn. It is not a transcript entry, is charged to the owner and account but not the session record's `bytes` (9.3), and is deleted on verdict, provider end, restart or session deletion. Parallel checks share this key: the first verdict clears the display activity even if another check remains pending, as the live push does (R1.2) |
 | `active/<n>`, n 0..3 | A1: page n of the sessions whose turn is `running`, `waiting` or `paused`, each entry the pair `[id, boot]` (not an object, so that 256 entries with 64-byte ids fit the 24 KiB page; `boot`: the generation of the session's last restart step, or of the call that added it). At most 256 entries per page, so at most 1 024 listed sessions; a page is at most 24 KiB (a session id is at most 64 bytes, 9.3). The record's `active-page` names the page that holds the session while it is listed. Kept by every turn change that enters or leaves the index (9.3, A2); it is what the restart pass reads in place of a prefix scan |
 | `slots` | `{provider, request, job: counts; timers; boot; active: four page counts; restart: pass cursor}`: bounded live drive and host-operation reservations, live session timers, host generation and active index. Counts tagged with an older boot read as zero; attachment writers and resources are not stored (9.3, 9.5) |
 | `slots/wait/<n>` | `{session, boot}`: a session waiting for a slot, with the generation of the call that queued it; an entry of an older boot is skipped (9.5) |
@@ -1088,14 +1090,16 @@ wire") are this JSON; the entry has no `activity`.
   taking the reserve. As built (S25):
   - *Bytes.* A key costs its name's bytes plus its value's. Charged to the
     owner of the session a call acts on (the caller for `start`): `session/`,
-    `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/`, `adapter/` and `live/<id>/check` of its sessions,
+    `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/` and `adapter/` of its sessions,
     its `key/<owner>/` results and its `owner/<owner>/` pages. Not charged
     (the kernel's own): `slots`, `slots/wait/`, `active/`, `quota`,
     `quota/<owner>`, `profile/`, `access/`, `adopted/`. A call adds the change
     in bytes of each charged key it writes or deletes to `quota/<owner>` and
     `quota`, and that of a session key other than the record to the record's
-    `bytes`; a call that changes no charged byte writes neither account. A
-    `delete` frees the record and its `bytes` without reading the chunks.
+    `bytes`; `live/<id>/check` is charged to the owner and account only, and
+    clearing that display key returns its charge. A call that changes no
+    charged byte writes neither account. A `delete` frees the record and its
+    `bytes` without reading the chunks.
   - *Past.* An owner is past its quota when its sessions are at the cap (for a
     new session) or its bytes are at or over its cap; the account is past when
     its bytes are at or over 224 MiB. Each is read before the call writes (as built (S28):

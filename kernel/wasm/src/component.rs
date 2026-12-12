@@ -681,7 +681,13 @@ async fn drive_claude(
             let tick = monotonic_clock::wait_for(50_000_000);
             pin_mut!(tick);
             match await_step(
-                map::start_tick(ready.as_mut(), tick, || Ok(())),
+                map::start_tick(ready.as_mut(), tick, || {
+                    role_live_beat(session)?;
+                    if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                        return Err(sessions::Error::Backend(format!("turn stopped: {stop:?}")));
+                    }
+                    Ok(())
+                }),
                 owner,
                 session,
                 turn,

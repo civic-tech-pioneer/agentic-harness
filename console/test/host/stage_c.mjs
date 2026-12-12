@@ -277,7 +277,7 @@ async function main() {
         await startInPage(page, stoppedDir, "stop this launch");
         const question = await until(() => home.asked[asked], 20_000, "the folder question");
         // regress_S471_consent_wait_shown (TECHNICAL 8, 18.5; AGT-F-10)
-        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent?.includes(f), realpathSync(stoppedDir), { timeout: 15_000 });
+        await page.waitForFunction((f) => document.querySelector(".wa-status-word")?.textContent === "Waiting for your answer in watane" && document.querySelector(".wa-status-subject")?.textContent === ` asking you whether this session may use ${f}`, realpathSync(stoppedDir), { timeout: 15_000 });
         const session = await sessionOf(url, "stop this launch");
         await page.getByRole("button", { name: "Stop", exact: true }).click();
         await until(() => home.dropped.includes(question.i), 10_000, "the host to drop the folder question");
