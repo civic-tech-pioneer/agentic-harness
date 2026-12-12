@@ -24,9 +24,12 @@ const ATTACHED = 5, DELTA = 6, FINISHED = 7, IDLE = 8;
 
 describe("S35-4 AC1", () => {
   it("ac1_wataneKernel_start_calls_sessions_start_and_resolves_the_id", async () => {
-    const f = fakeWatane({ "sessions.start": () => ({ ok: "sess1" }) });
+    const f = fakeWatane({ "sessions.start": () => ({ ok: "sess1" }), "sessions.drive": () => ({ ok: null }) });
     expect(await wataneKernel(f.w).start("k1", "scratch", "{}", "hi")).toBe("sess1");
-    expect(f.calls).toEqual([{ fn: "sessions.start", args: { key: "k1", profile: "scratch", overlay: "{}", input: "hi" } }]);
+    expect(f.calls).toEqual([
+      { fn: "sessions.start", args: { key: "k1", profile: "scratch", overlay: "{}", input: "hi" } },
+      { fn: "sessions.drive", args: { session: "sess1" } },
+    ]);
   });
   it("ac1_a_refused_start_rejects_with_its_case", async () => {
     const f = fakeWatane({ "sessions.start": () => ({ err: { backend: "boom" } }) });
@@ -115,6 +118,7 @@ describe("S35-4 AC3 (18.3, 18.5 from the fake claude's turn)", () => {
     ["no-app", "app is unavailable"],
     ["no-account", "account is unavailable"],
     ["consent-refused(account:openai)", "Consent was refused for the OpenAI account"],
+    ["consent-refused", "Consent was refused or withdrawn"], // AGT-F-29: 0.2.0 provider terminal code
     ["idle-timeout", "timed out"],
     ["lagging", "fell behind"],
     ["consumer-failed", "reader failed"],

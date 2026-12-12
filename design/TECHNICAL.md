@@ -3467,6 +3467,8 @@ For an idle failed turn, a workspace refusal reads “Workspace access was
 refused for <folder>” when the host names the folder. A `gone` provider
 ending reads “Connection to Claude Code ended”; the transcript remains
 through the last finished message (14, Known limit S38).
+The 0.2.0 provider terminal code `consent-refused` reads “Consent was refused
+or withdrawn”; the code alone does not name a folder.
 An OpenAI account refusal reads “Consent was refused for the OpenAI account”
 when access to your ChatGPT plan is refused.
 
