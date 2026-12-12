@@ -279,6 +279,7 @@ interface sessions {
   record profile-info { name: string, backend: string, model: option<string> }
   profiles: async func() -> list<profile-info>;
   check: async func(profile: string, overlay: string) -> list<refusal>;
+  record attachment { reader: u64, body: stream<list<u8>> }
   attach: async func(session: string, after: u64, caps: string) -> stream<list<u8>>;
   drive: async func(session: string) -> result<_, error>;
   read: async func(session: string, after: u64, before: option<u64>, max: u32) -> result<page, error>;
@@ -292,6 +293,10 @@ interface sessions {
   queued: async func(session: string) -> result<list<queued-input>, error>;
   unqueue: async func(session: string, n: u64) -> result<_, error>;
   take-back: async func(session: string, allow: string) -> result<_, error>;
+}
+interface owner-reader {
+  use sessions.{attachment};
+  attach: async func(session: string, after: u64, caps: string) -> attachment;
 }
 
 interface offers {                                   // a collect (W34): future kernel import after Watane's own-slug outlet
@@ -328,6 +333,7 @@ world agent {
   import watane:host/host-info@0.2.0;
   import watane:host/accounts@0.2.0;
   import watane:host/agent-tools@0.2.0;
+  import watane:host/reader-stream@0.2.0;
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
   export sessions;
@@ -340,11 +346,11 @@ Every `sessions` and `manage` export is `async func`, including
 state-only reads and writes, so one world uses wit-bindgen 0.63's async
 export bindings and no sync export attempts to retain a spawned task.
 The `offers` collect interface declaration remains synchronous as a future
-contract, but the M2 `agent` world does not import it on Watane rc.5 (9.10).
+contract, but the M2 `agent` world does not import it on Watane rc.6 (9.10).
 
 The `agent` world imports `watane:host/state@0.2.0`,
 `caller@0.2.0`, `timers@0.2.0`, `host-info@0.2.0`,
-`agent-tools@0.2.0`, `agent-access@0.2.0`, `accounts@0.2.0`,
+`agent-tools@0.2.0`, `reader-stream@0.2.0`, `agent-access@0.2.0`, `accounts@0.2.0`,
 `mods:claude-code/sessions@0.2.0`. It exports
 `sessions`, `manage` and `watane:host/timer-sink@0.2.0`. It does not import
 `claude-session`: providers own those host resources. The provider world
@@ -377,7 +383,9 @@ same in-instance turn controller. Another call may attach or answer while
 real deadlines and restart recovery. A process restart leaves an uncompleted
 turn recoverable under 9.3's restart rules, never falsely running.
 
-`attach` returns a direct `stream<list<u8>>` (each item is one UTF-8 JSON
+`sessions.attach` returns a direct `stream<list<u8>>` for nested callers; the
+page calls `owner-reader.attach`, which returns the same body in a host-issued
+`{reader, body}` record. Each item is one UTF-8 JSON
 object), with no WIT result wrapper: Watane 0.2.0 accepts only direct linked
 or page pipes with this payload. Its first item on a refusal is
 `{"_meta":{"watane":{"type":"error","code":"<fixed code>","message":"<cause>"}}}` and the
@@ -385,16 +393,16 @@ stream then closes. Otherwise a writer spawned in the kernel instance sends
 stored entries after `after`, one `synced` marker, then live events. The writer
 belongs to the async `attach` export's computation after it returns the
 reader; `spawn_local` cannot carry this writer out of a sync export.
-Watane's `async-page` fixture uses this exact direct stream form. The writer
+Watane's page adapter accepts the tracked record, while nested callers use
+the direct stream form. The writer
 registers its cursor under the same state and in-memory order gate as the
 replay snapshot; commits between snapshot and registration enter its pending
 queue. A live event is enqueued only after the entry's `state.commit` succeeds,
 in commit order. Thus replay, marker and live contain each committed index
 once even when a drive commits during attach. Dropping the stream removes
-only this attachment. A second attach closes its predecessor. Backpressure
-suspends the writer. In M2 the attachment writer checks for committed
-updates every 50 ms; reader-drop detection and bounded backpressure have
-the 9.4 known limit until Watane#626 lands.
+only this attachment. A second attach of the owner closes its predecessor. Backpressure
+bounds the writer and ends a lagging attachment. In M2 the attachment writer checks for committed
+updates every 50 ms; the host reader stream reports drop and replacement, and bounds each write.
 Known limit (S425 R1.3): a racing duplicate `role-turn` can store a successful
 answer before the original records a later drive failure; the first stored
 result wins for that owner and key.
@@ -843,11 +851,12 @@ effect intent. The WASM wrapper commits it with `state.commit()` before
 awaiting the provider/account/tool resource. It passes received bytes into
 the existing adapter logic and commits each resulting entry before the
 in-instance broadcaster sees it. Host `session`, `toolset`, response future,
-body stream and attachment writer live only in reactor memory; no synthetic
-stream id or deferred host effect is persisted. The durable record keeps
+body stream and attachment writer live only in reactor memory; the host-issued
+reader generation and its session id are stored for a fresh presence check,
+but confer no authority without a successful host write. No synthetic stream
+id or deferred host effect is persisted. The durable record keeps
 only session/turn number, keys, pending intent, transcript and deadlines.
-In M2 the attachment side checks committed state every 50 ms and has the
-reader-drop and backpressure limit of 9.4.
+In M2 the attachment side checks committed state every 50 ms and uses the host reader stream to notice drop and bound each write.
 It may also keep the provider's opaque `started.session` string with the
 host boot generation for adapter routing. That string is neither a WIT
 resource handle nor authority: it is invalid after a restart, is cleared by
@@ -954,9 +963,7 @@ Before a drive exists, the visible state and first turn entry are
 `running` before its first effect. A dropped drive consumes that input and
 commits `idle {interrupted}`; a repeated `drive` cannot rerun it. The owner
 may send a new input for a new numbered turn.
-The M2 attachment writer checks for committed updates every 50 ms; its
-reader-drop and bounded-delivery limits are in 9.4 and do not change who
-owns the drive.
+The M2 attachment writer checks for committed updates every 50 ms; its host reader stream bounds delivery and does not change who owns the drive.
 
 
 Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `backend`, `title`,
@@ -1372,7 +1379,7 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   appends only the kinds of the table above other than `part`, made by the
   adapters (9.8) or the kernel itself, under a session id the kernel made;
   never a kind or id a caller names.
-- `attach(session, after, caps)` returns a direct `stream<list<u8>>`.
+- `owner-reader.attach(session, after, caps)` returns `{reader, body: stream<list<u8>>}` to the page. Watane marks the reader present only after the page adapter accepts this record; `reader` is the host-issued generation, never a page-supplied claim. `sessions.attach` returns a bare stream for nested callers, which Watane rc.6 does not permit to import a wrapped stream result.
   In M2 the kernel reads a bounded snapshot of entries with `i > after`,
   sends the snapshot and `synced`, then polls committed entries for live
   delivery. An owner error is the first in-band
@@ -1388,34 +1395,26 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   2.3) entries and 2 MiB. `last` is the session's highest stored index when the call
   ran (the high-water mark), so a client paging backwards knows where the
   live end is.
-- **Live backpressure target (after watane#626).** One pipe item is in flight. Its writer awaits
-  capacity; completed entries remain durable. A slow or dropped reader
-  cannot hold a drive's state commit or model step: the in-instance
-  broadcaster has a bounded per-attachment queue, closes a lagging writer
-  when full, and the owner reattaches from its last index. The queue is
-  populated only after `state.commit` and drains in commit order. The
-  snapshot/registration gate prevents a gap between replay and live.
-  **M2 known limit (AGT-F-8, AGT-F-59).** Watane rc.5 isolates component
-  calls and does not notify the producer when its stream reader drops; its
-  awaited write cannot be cancelled or used as a bounded nonblocking send.
-  A responsive owner still gets bounded replay, `synced` and committed live
-  entries in order, and may page then reattach from the last index. The M2
-  writer can wait on a slow reader, cannot close it `lagging` when full, and
-  cannot promptly end a dropped or replaced reader. The second-attach and
-  bounded-work clauses of AGT-F-8 remain open to that extent. Watane#626
-  tracks the reader-drop notice and bounded stream-write ABI. Once it lands,
-  add the attachment watcher, bounded per-reader queue and served
-  drop/backpressure tests; the public async client WIT need not change.
-  A page that times out waiting for the first item marks its local handle
-  ended but cannot close the host reader; the writer can keep polling until
-  cancellation or backpressure. This is the same reader-drop limit (S425 R2.1).
-  The unchecked provider has the same reader-drop gap: while its event host
-  is quiet, it cannot notice that the kernel dropped the reader, and retains
-  the provider session and its in-memory `SESSIONS` entry. Explicit Stop
-  interrupts that session. Once Watane#626 supplies a reader-drop notice,
-  watch the provider reader and release the session without waiting for its
-  next write (S424 r1 A1.1).
-  This is the deputy's approved M2 deferral, which the human may veto.
+- **Live backpressure and presence (Watane v0.1.5-rc.6).** The page receives
+  the host's `{reader, body}` record. One host channel per owner makes
+  the next attachment replace the previous one, even across sessions. The
+  kernel stores the generation with its session id and writes only through `reader-stream.write` to that
+  generation. A second attach ends the first; `reader-ended` wakes promptly
+  on replacement or drop. The writer polls committed state every 50 ms,
+  after the replay and `synced`, and uses a bounded host write. A slow or
+  dropped reader cannot hold a drive's state commit or model step. The
+  owner reattaches from the last durable index shown. The snapshot cursor
+  and later reads avoid a gap between replay and live updates. At a Claude
+  ask, a zero-byte, nonblocking host write verifies that the reader is still
+  accepted on the page connection; a refused or full write counts as absent.
+  The probe has no authority itself and the page ignores its empty item.
+  A JSON item over 60 KiB is split into at most 16 KiB raw chunks, sent
+  as bounded `wire-part` hex frames, and rejoined by the page adapter before
+  the transcript reducer sees it. An incomplete frame group is never shown
+  as a completed entry; reattachment reads the durable entry again.
+  The unchecked provider's event stream still uses its existing direct pipe;
+  its retained session on a quiet dropped kernel reader remains a separate
+  limit (S424 r1 A1.1).
 - **Chunk reads.** A `read` page (at most 256 entries and 2 MiB) reads at
   most one chunk per entry it returns, plus the partial chunk at each end:
   at most 258 chunks and at most 2 MiB + 320 KiB (a partial 64 KiB chunk at
@@ -1558,18 +1557,14 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   it at once (decision entry `by: owner`), `{allow, for: session}` is refused
   `{field: "decision"}` (no scope function for a toolset's tool), and the ask
   has no `reach`.
-- After the attachment watcher is available, an ask goes to the owner when it has an attached stream; otherwise, and for
+- An ask goes to the owner when it has a verified attached stream; otherwise, and for
   an `agent:` owner, it is denied. Kernel asks expire after `ask-expiry`
   (an `ask` deadline of the session's timer, 9.3; at the timer cap the ask is denied `timers`); Claude asks after 10 minutes (the host). A kernel ask that reaches its `ask-expiry` is denied, reason `expired`, as the host denies a Claude ask at its 10 minutes (4.5); an `ask-expiry` of 0 denies at once. The session is not allowed anything by it.
-- **M2 known limit (Claude owner asks).** Watane rc.5 cannot verify that a
-  reader remains attached when a separate awaited Claude drive receives an
-  ask (watane#626; 9.4). The direct wrapper therefore passes
-  `owner_attached=false` and denies the ask even if a responsive owner has
-  the attach stream open. It does not persist an attached bit that could
-  authorize an ask after the reader left. Stored session allows and explicit
-  owner decisions retain their native rules, but owner-present routing for
-  newly received Claude asks waits for the watcher and served detach tests.
-  This fail-closed M2 deferral is the deputy's decision; the human may veto it.
+- **Claude owner presence.** On Watane v0.1.5-rc.6 the direct wrapper
+  verifies the host's active reader generation at each ask, then passes that
+  fact to `drive_claude_event_with_owner`. A reader that dropped or was
+  replaced cannot authorize the ask. A failed presence probe takes the
+  profile's decision or `no-owner` deny; no durable attached bit is trusted.
 - For Claude, rules went in as flags; the broker sees only asks. The kernel's own answer to a Claude ask (the owner's, a session allow, the "no owner attachment" deny above) is kept as a pending answer; its decision entry is written when the ask closes (9.8 rule 4). A session holds at most 64 open asks and checks with the pending answers counted in (9.3); an ask past that is denied at once, `by: kernel`, reason `busy`.
 - **Session allows: scope keys** (the human, 2026-11-21: "Session allows
   use a scope key per tool: a pure scope function turns a call's input into
@@ -2131,7 +2126,7 @@ section, and its code).
 
 ### 9.10 Profiles, access and offers
 
-**M2 known limit (AGT-F-2).** Watane rc.5 does not expose an error-bearing
+**M2 known limit (AGT-F-2).** Watane rc.6 does not expose an error-bearing
 collect outlet for a mod's own slug. The M2 kernel world therefore omits
 `import offers`; it does not collect dynamic profile offers. Its async
 `manage.offers`, `manage.offer-text` and `manage.adopt` return
@@ -2381,6 +2376,7 @@ stage E).
 | A judge key goes only to its judge | the account binding of `judge` (identity, value, origin parse and lifetime as 5): the provider it was entered for, `POST`, the account's origin in the provider's `[http]`, no redirects (5); the same binding means the session's excerpt (the tool call, its input and the 4 KiB transcript excerpt of 10) leaves the machine only to the participant's own judge | watane `host/src/agent/accounts.rs`, `app/` judge account; `provider-checked/mod.toml`, `provider-checked/logic/src/judge.rs`, `provider-checked/logic/src/lib.rs` |
 | A mod in the middle gains no authority | host consent (8); the providers' `sessions` compare one pinned kernel identity (2.2, 10) | watane `host/` consent, `app/` consent storage; `mod.toml`; the providers' `mod.toml` and `src/lib.rs` (the unchecked one: `provider/mod.toml`, `provider/wit/world.wit`, `provider/logic/src/lib.rs`, `provider/BOUNDARIES.md`); the checked one: `provider-checked/mod.toml`, `provider-checked/wit/world.wit`, `provider-checked/logic/src/lib.rs`, `provider-checked/BOUNDARIES.md`; `factory/release.sh` pins the release identity |
 | A session is private | owner checks on every `sessions` and `manage` call, including `drive` and `role-turn`; provider checks pinned kernel identity; the direct attach pipe belongs only to its caller (2.2, 2.3, 3, 9.3) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/transcript.rs`, `kernel/wasm/wit/world.wit`; `provider/logic/src/lib.rs`, `provider-checked/logic/src/lib.rs`; Watane host 0.2.0 runtime |
+| An ask reaches the owner only while she is attached | Watane rc.6 host `reader-stream` marks only an accepted page attachment present; the kernel checks its current generation and session with a nonblocking host write at each Claude ask, and denies on failure or replacement (9.4, 9.6); the console ignores the empty probe and disables ask actions on replacement | `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `kernel/wasm/wit/deps/watane-host/host.wit`, `kernel/src/sessions.rs`, `console/kit/watane.ts`; watane `host/src/runtime/reader_stream.rs`, `host/src/runtime/call.rs` |
 | A dropped role turn ends its work | `caller.on-cancel` in the same live task, kernel-owned deadline and Stop, durable interrupted state, resource and pipe closure; no answer after cancellation (2.3, 9.3, 9.5) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/openai/run.rs`, `kernel/wasm/wit/world.wit` |
 | A child cannot widen its owner's authority | root access and named profile before load, effective-profile narrowing and depth/live checks at dispatch (9.7); owner, origin and consent checks still apply | `kernel/src/delegation.rs`, `kernel/src/openai/task.rs` (dispatch, the child's start and its one resolution), `kernel/src/openai/skill.rs` (reads from the checked skill snapshot), `kernel/src/openai/run.rs`, `kernel/src/openai/tools.rs`, `kernel/src/named.rs`, `kernel/src/access.rs` (pinned root access), `kernel/src/withdraw.rs` (root cutoff for children), `kernel/src/sessions.rs` (`may_work`: a child's calls checked against its root's access) |
 | A runaway agent stops | counters and delegation limits in the kernel (9.7); the OpenAI loop's slots, retries and pauses (9.5) | `kernel/src/delegation.rs`, `kernel/src/openai/` (`run.rs`, `tools.rs`, `task.rs`), `kernel/src/quota.rs` (the slot limits) |
@@ -3025,7 +3021,7 @@ of `spec/VISION.md`.
     live children first in its batch ends with all 21 in that batch.
     `delete-profile(p)` is refused while an entry, a question or a
     `withdrawing` item names it and asks after.
-83. (9.10, AGT-F-2 partial) On Watane rc.5 `manage.offers`,
+83. (9.10, AGT-F-2 partial) On Watane rc.6 `manage.offers`,
     `offer-text` and `adopt` each return the named `offers-unavailable`
     backend error, make no collect call or app question, and change no
     profile, offer, access or stale state. A stored profile made by
@@ -3653,9 +3649,7 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
   `disabled`, and the status line keeps its last word. Switching to another
   session and back clears it (`console/kit/kernel.ts`,
   `console/src/replaced_S36_3.test.tsx`).
-  Known limit (S425 R1.2, #294): on Watane rc.5 `close_stream` does not notify
-  a prior reader, so two live tabs can reattach against each other without
-  reaching this notice. Watane#626 supplies reader presence and drop notice.
+  Watane rc.6 ends the earlier reader on replacement; the page shows this notice on that stream end.
 - **Plan.** It folds to one line while an ask waits or inputs are queued,
   unless the participant opened it.
 - **Keys.** Enter sends, Shift+Enter is a new line, Esc in the composer
