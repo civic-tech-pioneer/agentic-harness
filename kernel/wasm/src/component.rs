@@ -738,6 +738,14 @@ async fn drive_claude(
                             &mut delivered,
                         )
                         .await?;
+                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                            return match stop {
+                                Stop::Completed => Ok(()),
+                                other => Err(sessions::Error::Backend(format!(
+                                    "turn stopped: {other:?}"
+                                ))),
+                            };
+                        }
                     }
                     Either::Right((true, _)) => {
                         finish_drive(owner, session, turn, DriveOutcome::Interrupted);
@@ -847,15 +855,13 @@ async fn drive_claude(
     // On caller cancellation Watane cancels descendant work, including the returned
     // events task and its host-owned Claude session. A new async mod call from this task
     // cannot complete, so awaiting provider::interrupt here would strand the role key.
-    // Other non-completed exits still ask the provider to interrupt, but its
-    // reader may already be closing that session. Bound this cleanup so the
-    // failed role call can settle its key before the reaper mistakes the
-    // waiting caller for a dropped one (#290).
+    // Other non-completed exits still ask the provider to interrupt. Detach
+    // that subtask: an interrupt may wait for Claude's acknowledgement, but
+    // the failed role caller must settle without cancelling the request.
     if result.is_err() && !caller::cancelled() {
-        let interrupt = provider::interrupt(provider_session);
-        let beat = monotonic_clock::wait_for(50_000_000);
-        pin_mut!(interrupt, beat);
-        let _ = select(interrupt, beat).await;
+        drop(spawn_local(async move {
+            let _ = provider::interrupt(provider_session).await;
+        }));
     }
     result
 }
