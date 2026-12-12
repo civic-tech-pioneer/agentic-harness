@@ -42,5 +42,5 @@ export async function launch() {
     console.error(`NOT RUN ${process.env.npm_lifecycle_event ?? "browser check"}: \`playwright\` cannot be required here (install it globally, or set NODE_PATH to it); the check in a real browser did not run.`);
     process.exit(2);
   }
-  return playwright.chromium.launch();
+  return playwright.chromium.launch(process.env.CHROMIUM_BIN ? { executablePath: process.env.CHROMIUM_BIN } : {});
 }
