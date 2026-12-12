@@ -18,11 +18,19 @@ impl Drop for InterruptGuard {
 }
 
 impl Guest for Mod {
-    async fn start(_launch: String, _input: String) -> Result<Started, StartError> {
+    async fn start(
+        _request: String,
+        _launch: String,
+        _input: String,
+    ) -> Result<Started, StartError> {
         Ok(Started {
             session: "stalled".into(),
             direct: true,
         })
+    }
+
+    async fn consent(_request: String) -> Option<String> {
+        None
     }
 
     async fn events(_session: String) -> StreamReader<Vec<u8>> {
