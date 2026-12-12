@@ -28,6 +28,15 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S467 agentic-harness: flakes and guards (upkeep lane, guards only)
+Sketched 2026-12-12 by Deputy Scissors. Upkeep lane, guards only (the human, 2026-12-05: no upkeep busywork while main-line work is open; guards still go in): each item keeps `main`'s CI or the spec honest. Nothing on the main line is ready here: M2's answered ask waits on watane S460 (then #294). Builder Codex, reviewer Claude.
+1. The C5 served-call contract leg `api.role-turn key=c5-item-failed` passes 20 runs in a row on macOS under CI load, or is fixed at its cause (no retry; no longer timeout without the reason in the issue) (#290, *guard*).
+2. The console slow suite's long-session stream p95 holds its 100 ms bound in 20 runs under CI load, or the bound is fixed at its cause with the measurement in the issue (#295, *guard*).
+3. CI runs `regress_S421_installed_agent_host_wit.sh` on every PR, red when the installed agent's host WIT drifts (#277, *guard*).
+4. TECHNICAL 2.3 records S424's known limits A3.1 and A3.2 (#289, *guard*: the spec says what is not done).
+- Touches: the C5 conformance and served-call tests, the console slow suite, `.github/workflows/`, `design/TECHNICAL.md` 2.3. Interfaces: none.
+- Constraints: no behaviour change for users; `Fixes` each issue it closes, `Refs` with what is left otherwise. Polish (#291, #296) stays out. Size: a guard slice, exempt.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
@@ -58,6 +67,7 @@ Story AF2, verbatim: "Alice runs agent roles in her apps: rating's agent raters 
 Story AF3, verbatim: "Bo opens a question in deliberation, closes the page and quits watane mid-round; when he opens watane again the round goes on from its last finished step, and the judge's answer arrives without any polling". Demo: "deliberation's page on a real install, the app quit and reopened between steps (ST6's demo)".
 Contract C-host2 (provider watane), verbatim: "`watane:host@0.2.0`, S434 section 1.3: host streams, `stream-sink`, `stream-producer` and `https-stream` removed; `wasi:http@0.3` to the exact hosts of a mod's grants and account-bound HTTPS for an account the host holds; sessions and toolsets as host resources with today's owner checks; `state.commit`; `timers` kept, `timer-sink.fired` async; collect and subscription functions stay sync. The memory limit only". Contract tests: "watane-dev's Harness fakes and contract tests for async functions (A5); A1's record for the concurrency, cancellation and grant-check facts of D-AF1 and D-AF4".
 Contract C5-async (provider agentic-harness), verbatim: "one role or agent turn on the participant's own plan: a tool-less text prompt the caller composes, in a profile it is allowed; its answer with a session or turn id, or a typed failure that keeps not-allowed, refused, unavailable, failed and unreadable apart, as the result of one awaited call; follow the turn live where a page wants; the kernel's deadline and Stop end a turn; dropping the call cancels it. Open for M2: whether a companion mod still offers a profile through the kernel's `offers` collect. Its form is agentic-harness's to design in M2". Contract tests: "owned by agentic-harness: the C5 conformance suite, run against the kernel and the mock harness".
+Open (ledger 2026-12-12, watane-mods 3435dc4, context-editor's question): until R, does the 0.2.0 kernel still collect `mods:agent/offers@0.1.0` from a 0.1.0 companion mod (context-editor-profile)? Answer on the ledger's line; context-editor S465 checks it in its outcome 5.
 Hold (ledger Decisions): "**the hold** binds every mod part of this initiative. Until its own migration part starts, a project builds no new work on host streams, `https-stream`, host durable requests, or timers used to poll for an answer. Work in flight may finish; timers for other uses stay. Reason: under the clean break the human accepted (C1, watane#528), each such use is rewritten in that project's part; this carries watane's own hold (watane PLAN, 2026-12-08) to the mods. No consult found work in flight that it stops." M2 is this project's migration part and has started with this sketch; the hold still binds every other slice.
 
 ## Deputy decisions
