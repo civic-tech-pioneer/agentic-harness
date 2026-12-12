@@ -279,6 +279,8 @@ try {
     "Keep its own data on this device",
     "Send data to api.openai.com and receive from it; requests can carry your data there",
     `Call mods:claude-code/sessions@0.2.0 of claude-code by ${providerPublisher} · Call sessions of claude-code by ${providerPublisher}`,
+    // The kernel also imports watane:host/claude-code@0.2.0 for direct async drive.
+    "Can start Claude Code with your Claude account, to read and change files in folders you choose. Not checked by watane.",
   ], JSON.stringify(sections));
   assert.deepEqual(section("Claude Code, unchecked").grants, [
     "Can start Claude Code with your Claude account, to read and change files in folders you choose. Not checked by watane.",
