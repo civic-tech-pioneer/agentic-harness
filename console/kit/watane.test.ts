@@ -349,6 +349,17 @@ describe("S480 rc.6 host attachment record", () => {
     expect(await opened).toEqual({ ok: true });
     expect(got).toEqual([body]);
   });
+  it("ac2_closes_only_the_generation_this_page_opened", async () => {
+    const f = fakeWatane({ "sessions.attach": (args) => args.caps.includes("detach") ? { reader: 0, body: { stream: "closed" } } : { reader: 7, body: { stream: "reader-7" } } });
+    const kernel = wataneKernel(f.w);
+    const opened = kernel.attach("s", 0, noop, noop);
+    await Promise.resolve();
+    f.push(direct("reader-7", 1, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    await opened;
+    kernel.detach?.("s");
+    const detach = f.calls.find((call) => JSON.parse(call.args.caps).detach === 7);
+    expect(detach?.args.session).toBe("s");
+  });
   it("ac2_ignores_a_zero_byte_host_presence_probe", async () => {
     const f = fakeWatane({ "sessions.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
     const got: string[] = [];

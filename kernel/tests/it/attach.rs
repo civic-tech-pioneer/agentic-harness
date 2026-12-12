@@ -603,7 +603,7 @@ fn ac5_direct_ask_commits_once_with_owner_or_denies_without_one() {
 }
 
 #[test]
-fn s424_7_owner_presence_controls_driven_ask_without_durable_watcher() {
+fn s480_ac2_only_verified_owner_presence_opens_a_driven_ask() {
     for (attached, open) in [(true, true), (false, false)] {
         let mut k = kernel();
         let id = started(&mut k);
@@ -617,7 +617,7 @@ fn s424_7_owner_presence_controls_driven_ask_without_durable_watcher() {
             attached,
         )
         .unwrap();
-        assert_eq!(!rec(&mut k, &id).open.is_empty(), open);
+        assert_eq!(!rec(&mut k, &id).open.is_empty(), open); // AGT-F-14, AGT-F-59: a dropped or absent reader cannot open an owner ask
         assert_eq!(k.host.calls.len(), calls, "no host answer or stream effect");
         assert!(live(&mut k, &id).is_none(), "watcher presence is volatile");
         if !attached {

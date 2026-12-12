@@ -1563,7 +1563,19 @@ impl sessions::Guest for Export {
         let snapshot_only =
             serde_json::from_str::<Value>(&caps).is_ok_and(|value| value["snapshot"] == true);
         let snapshot = run_client(|k| k.attach_snapshot(&owner, &session, after));
-        let hosted = if snapshot.is_ok() && !snapshot_only {
+        let detach = serde_json::from_str::<Value>(&caps)
+            .ok()
+            .and_then(|value| value["detach"].as_u64());
+        if let (Ok(_), Some(reader)) = (&snapshot, detach) {
+            let current = state::get(&attachment_state_key(&session)).ok().flatten();
+            if current.as_deref() == Some(attachment_claim(&session, reader).as_bytes()) {
+                let _ = reader_stream::close(&attachment_key(&session));
+            }
+            let (writer, body) = crate::wit_stream::new();
+            drop(writer);
+            return sessions::Attachment { reader: 0, body };
+        }
+        let hosted = if snapshot.is_ok() && !snapshot_only && detach.is_none() {
             let key = attachment_key(&session);
             if reader_stream::open(&key).is_ok() {
                 reader_stream::attach(&key).ok().and_then(|attachment| {
