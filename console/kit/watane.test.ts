@@ -13,7 +13,7 @@ const kernelError = (e: object) => JSON.stringify({ _meta: { watane: e } });
 
 describe("in-band errors as the kernel writes them", () => {
   it("kernel_behind_error_is_paged_not_delivered", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
@@ -23,7 +23,7 @@ describe("in-band errors as the kernel writes them", () => {
     expect(got).toEqual([]);
   });
   it("kernel_not_owner_error_ends_the_attach", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const got: string[] = []; const ends: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), (r) => ends.push(r));
     await Promise.resolve();
@@ -36,7 +36,7 @@ describe("in-band errors as the kernel writes them", () => {
 
 describe("S425-17 direct async attachment", () => {
   it("ac1_reads_direct_bytes_in_order_once", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
@@ -47,7 +47,7 @@ describe("S425-17 direct async attachment", () => {
     expect(got).toEqual([entry(1, "one"), synced(1)]);
   });
   it("ac3_returns_the_in_band_behind_index", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
@@ -56,7 +56,7 @@ describe("S425-17 direct async attachment", () => {
     expect(got).toEqual([]);
   });
   it("ac2_names_a_terminal_consent_cause", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const ends: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, noop, (reason) => ends.push(reason));
     await Promise.resolve();
@@ -66,7 +66,7 @@ describe("S425-17 direct async attachment", () => {
     expect(ends).toEqual(["consent-refused: workspace consent withdrawn"]);
   });
   it("ac1_reattaches_after_a_replaced_page_connection", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const ends: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, noop, (reason) => ends.push(reason));
     await Promise.resolve();
@@ -76,7 +76,7 @@ describe("S425-17 direct async attachment", () => {
     expect(ends).toEqual(["gone"]);
   });
   it("reads direct values without page sequence fields in arrival order", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     const value = (body: string) => ({ type: "stream", stream: "st", value: [...new TextEncoder().encode(body)] });
@@ -87,7 +87,7 @@ describe("S425-17 direct async attachment", () => {
     expect(got).toEqual([entry(1, "early"), entry(2, "later")]);
   });
   it("keeps arrival order for unsequenced values after the handle is known", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     const value = (body: string) => ({ type: "stream", stream: "st", value: [...new TextEncoder().encode(body)] });
@@ -101,7 +101,7 @@ describe("S425-17 direct async attachment", () => {
   it("ends a direct attach with no first item", async () => {
     vi.useFakeTimers();
     try {
-      const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+      const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
       const opened = wataneKernel(f.w).attach("s", 0, noop, noop);
       await Promise.resolve();
       const failed = expect(opened).rejects.toMatchObject({ kind: "unreadable", message: "sessions.attach: no first item" });
@@ -110,10 +110,10 @@ describe("S425-17 direct async attachment", () => {
     } finally { vi.useRealTimers(); }
   });
   it("ac2_the_direct_turn_cause_reaches_the_console_view", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ stream: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ stream: "st" }) });
     let view = emptyView;
     const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
-    await vi.waitFor(() => expect(f.calls.some((c) => c.fn === "sessions.attach")).toBe(true));
+    await vi.waitFor(() => expect(f.calls.some((c) => c.fn === "owner-reader.attach")).toBe(true));
     f.push(direct("st", 1, synced(0)));
     f.push(direct("st", 2, JSON.stringify({ _meta: { watane: { type: "turn", state: { state: "idle", stop: { kind: "failed", error: "provider-ended", cause: "consent-refused" } } } } })));
     await vi.waitFor(() => expect(view.turn).toMatchObject({ state: "idle", stop: { cause: "consent-refused" } })); // AGT-F-29
@@ -147,14 +147,14 @@ describe("S425-18 async turns", () => {
 
 describe("S32-3 AC1", () => {
   it("ac1_attach_sends_the_call_and_maps_ok_and_behind", async () => {
-    const f = fakeWatane({ "sessions.attach": (a) => (a.after === 0 ? { ok: "st1" } : { err: { behind: 300 } }) });
+    const f = fakeWatane({ "owner-reader.attach": (a) => (a.after === 0 ? { ok: "st1" } : { err: { behind: 300 } }) });
     const k = wataneKernel(f.w);
     expect(await k.attach("s1", 0, noop, noop)).toEqual({ ok: true });
-    expect(f.calls[0]).toEqual({ fn: "sessions.attach", args: { session: "s1", after: 0, caps: "{}" } });
+    expect(f.calls[0]).toEqual({ fn: "owner-reader.attach", args: { session: "s1", after: 0, caps: "{}" } });
     expect(await k.attach("s1", 5, noop, noop)).toEqual({ behind: 300 });
   });
   it("ac1_other_errors_reject_with_the_case_as_kind", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ err: { backend: "no provider" } }), "sessions.say": () => ({ err: "unknown-session" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ err: { backend: "no provider" } }), "sessions.say": () => ({ err: "unknown-session" }) });
     const k = wataneKernel(f.w);
     const e = await k.attach("s", 0, noop, noop).catch((x) => x);
     expect(e).toBeInstanceOf(Error);
@@ -195,7 +195,7 @@ describe("S32-3 AC1", () => {
 
 describe("S32-3 AC2", () => {
   it("ac2_items_go_in_seq_order_and_a_redelivered_batch_shows_nothing_twice", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ ok: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ ok: "st" }) });
     const got: string[] = [];
     await wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     f.push({ ...items([2, "b"], [1, "a"]), stream: "st" });
@@ -204,7 +204,7 @@ describe("S32-3 AC2", () => {
   });
   it("ac2_items_before_the_attach_answers_are_held_then_delivered_in_order", async () => {
     let answer!: (v: unknown) => void;
-    const f = fakeWatane({ "sessions.attach": () => new Promise((r) => { answer = r; }) });
+    const f = fakeWatane({ "owner-reader.attach": () => new Promise((r) => { answer = r; }) });
     const got: string[] = [];
     const p = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     f.push({ ...items([2, "b"]), stream: "st" });
@@ -219,7 +219,7 @@ describe("S32-3 AC2", () => {
     vi.useFakeTimers();
     try {
       let answer!: (v: unknown) => void;
-      const f = fakeWatane({ "sessions.attach": () => new Promise((r) => { answer = r; }) });
+      const f = fakeWatane({ "owner-reader.attach": () => new Promise((r) => { answer = r; }) });
       const got: string[] = [];
       const k = wataneKernel(f.w);
       const p = k.attach("s", 0, (j) => got.push(j), noop);
@@ -240,7 +240,7 @@ describe("S32-3 AC2", () => {
   });
   it("ac2_ac3_a_stream_end_before_the_attach_answers_ends_it_after_its_held_items", async () => {
     let answer!: (v: unknown) => void;
-    const f = fakeWatane({ "sessions.attach": () => new Promise((r) => { answer = r; }) });
+    const f = fakeWatane({ "owner-reader.attach": () => new Promise((r) => { answer = r; }) });
     const got: string[] = [], ends: string[] = [];
     const p = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), (r) => ends.push(r));
     f.push({ ...items([1, "a"]), stream: "st" });
@@ -253,7 +253,7 @@ describe("S32-3 AC2", () => {
     expect(ends).toEqual(["lagging"]);
   });
   it("ac2_items_of_unknown_streams_are_ignored", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ ok: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ ok: "st" }) });
     const got: string[] = [];
     await wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     f.push({ ...items([1, "x"]), stream: "zzz" });
@@ -263,7 +263,7 @@ describe("S32-3 AC2", () => {
 
 describe("S32-3 AC3", () => {
   it("ac3_stream_end_calls_onEnd_once_with_the_case_and_later_items_are_ignored", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ ok: "st" }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ ok: "st" }) });
     const got: string[] = [], ends: string[] = [];
     await wataneKernel(f.w).attach("s", 0, (j) => got.push(j), (r) => ends.push(r));
     f.push({ type: "stream-end", stream: "st", outcome: { failed: "boom" } });
@@ -276,7 +276,7 @@ describe("S32-3 AC3", () => {
     vi.useFakeTimers();
     try {
       let n = 0;
-      const f = fakeWatane({ "sessions.attach": () => ({ ok: `st${++n}` }) });
+      const f = fakeWatane({ "owner-reader.attach": () => ({ ok: `st${++n}` }) });
       let view = emptyView;
       const h = openSession(wataneKernel(f.w), "s", (v) => { view = v; });
       await vi.advanceTimersByTimeAsync(50);
@@ -298,7 +298,7 @@ describe("S32-3 changed", () => {
   it("changed_after_every_item_neither_ends_the_stream_nor_reattaches", async () => {
     vi.useFakeTimers();
     try {
-      const f = fakeWatane({ "sessions.attach": () => ({ ok: "st1" }) });
+      const f = fakeWatane({ "owner-reader.attach": () => ({ ok: "st1" }) });
       let view = emptyView;
       const h = openSession(wataneKernel(f.w), "s", (v) => { view = v; });
       await vi.advanceTimersByTimeAsync(50);
@@ -319,7 +319,7 @@ describe("S32-3 changed", () => {
 
 describe("S480 rc.6 host attachment record", () => {
   it("ac1_reads_the_body_stream_from_the_verified_reader_record", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
@@ -335,7 +335,7 @@ describe("S480 rc.6 host attachment record", () => {
     expect(ended).toEqual(["replaced"]);
   });
   it("ac1_joins_bounded_host_parts_into_one_transcript_item", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ reader: 8, body: { stream: "reader-8" } }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ reader: 8, body: { stream: "reader-8" } }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
@@ -350,7 +350,7 @@ describe("S480 rc.6 host attachment record", () => {
     expect(got).toEqual([body]);
   });
   it("ac2_closes_only_the_generation_this_page_opened", async () => {
-    const f = fakeWatane({ "sessions.attach": (args) => args.caps.includes("detach") ? { reader: 0, body: { stream: "closed" } } : { reader: 7, body: { stream: "reader-7" } } });
+    const f = fakeWatane({ "owner-reader.attach": (args) => args.caps.includes("detach") ? { reader: 0, body: { stream: "closed" } } : { reader: 7, body: { stream: "reader-7" } } });
     const kernel = wataneKernel(f.w);
     const opened = kernel.attach("s", 0, noop, noop);
     await Promise.resolve();
@@ -361,7 +361,7 @@ describe("S480 rc.6 host attachment record", () => {
     expect(detach?.args.session).toBe("s");
   });
   it("ac2_ignores_a_zero_byte_host_presence_probe", async () => {
-    const f = fakeWatane({ "sessions.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ reader: 7, body: { stream: "reader-7" } }) });
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();

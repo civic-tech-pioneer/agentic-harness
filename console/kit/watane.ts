@@ -150,7 +150,7 @@ export function wataneKernel(w: Watane): Kernel {
     try { r = await w.call(fn, args); }
     catch (e) { throw fail("host", `${fn} failed: ${(e as Error)?.message ?? String(e)}`); }
     if (r && typeof r === "object" && "ok" in r) return r.ok;
-    if (fn === "sessions.attach" && r && typeof r === "object" && (typeof r.stream === "string" || (r.body && typeof r.body.stream === "string"))) return r;
+    if ((fn === "sessions.attach" || fn === "owner-reader.attach") && r && typeof r === "object" && (typeof r.stream === "string" || (r.body && typeof r.body.stream === "string"))) return r;
     if (r && typeof r === "object" && "err" in r) {
       const [kind, payload] = caseOf(r.err);
       const msg = typeof payload === "string" ? payload : payload === undefined ? "" : JSON.stringify(payload);
@@ -172,7 +172,13 @@ export function wataneKernel(w: Watane): Kernel {
       pending++;
       try {
         let id: unknown;
-        try { id = await call("sessions.attach", { session, after, caps: "{}" }); }
+        try {
+          try { id = await call("owner-reader.attach", { session, after, caps: "{}" }); }
+          catch (e) {
+            if ((e as any)?.kind !== "host") throw e;
+            id = await call("sessions.attach", { session, after, caps: "{}" });
+          }
+        }
         catch (e) {
           const n = (e as any)?.kind === "behind" ? (e as any).payload : undefined;
           if (typeof n === "number") return { behind: n };
@@ -208,7 +214,7 @@ export function wataneKernel(w: Watane): Kernel {
     detach(session) {
       const reader = readers.get(session);
       readers.delete(session);
-      if (reader) void w.call("sessions.attach", { session, after: 0, caps: JSON.stringify({ detach: reader }) }).catch(() => {});
+      if (reader) void w.call("owner-reader.attach", { session, after: 0, caps: JSON.stringify({ detach: reader }) }).catch(() => {});
     },
     async read(session, after, max) {
       const o = (await call("sessions.read", { session, after, before: null, max })) as { entries?: unknown };
