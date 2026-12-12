@@ -123,7 +123,7 @@ fn ac1_checking_is_the_live_activity_only() {
 fn agt_f_10_checked_activity_reaches_a_direct_attachment_snapshot() {
     let (mut k, id, stream) = session(false);
     feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
-    assert!(k.state.get(&format!("live-check/{id}")).is_some());
+    assert!(k.state.get(&format!("live/{id}/check")).is_some());
     let snapshot = k.attach_snapshot("alice", &id, 0).unwrap();
     assert_eq!(
         snapshot.turn.to_json()["activity"],
@@ -145,7 +145,7 @@ fn agt_f_10_checked_activity_reaches_a_direct_attachment_snapshot() {
         .to_json()
         .get("activity")
         .is_none());
-    assert!(k.state.get(&format!("live-check/{id}")).is_none());
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn adv_s471_live_check_is_charged_to_the_owner() {
     let (mut k, id, stream) = session(false);
     let before = Usage::load(&mut k.state, "quota/alice").bytes;
     feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
-    let key = format!("live-check/{id}");
+    let key = format!("live/{id}/check");
     let len = k.state.get(&key).expect("key").len() + key.len();
     let after = Usage::load(&mut k.state, "quota/alice").bytes;
     assert_eq!(after - before, len as u64, "9.3 Quota: every key the owner causes is charged");
@@ -211,12 +211,12 @@ fn agt_f_10_checked_activity_is_cleared_on_provider_end_and_delete() {
     let turn = Record::load(&mut k.state, &id).unwrap().drive_turn;
     k.drive_claude_event_with_owner("alice", &id, turn, ProviderEvent::Ended, true)
         .unwrap();
-    assert!(k.state.get(&format!("live-check/{id}")).is_none());
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
 
     let (mut k, id, stream) = session(false);
     feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
     k.delete("alice", &id).unwrap();
-    assert!(k.state.get(&format!("live-check/{id}")).is_none());
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
 }
 
 #[test]
