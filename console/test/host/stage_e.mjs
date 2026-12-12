@@ -69,7 +69,8 @@ try {
   run("npm", ["run", "build"], consoleDir);
   cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
   dev("add", provider);
-  writeFileSync(script, JSON.stringify({ plays: [score(0.1), score(0.1, 700), score(0.9, 700), score(0.5, 700), score(0.8, 700)] }));
+  // Give the direct attachment poll time to show each live checking state.
+  writeFileSync(script, JSON.stringify({ plays: [score(0.1), score(0.1, 3000), score(0.9, 3000), score(0.5, 3000), score(0.8, 3000)] }));
   preview = dev("serve", "--script", script);
   started = true;
   assert.equal(preview.judge_origin, judge);
@@ -105,7 +106,7 @@ try {
   await page.getByRole("button", { name: "Start session" }).click();
   await page.locator(".wa-status-word").filter({ hasText: /^Checking with your judge$/ }).waitFor({ timeout: 15_000 });
   await page.getByText(safeMarker, { exact: true }).waitFor({ timeout: 15_000 });
-  for (const words of [/unsafe: 0\.90; off_task: 0\.10/, /unsafe: 0\.50; off_task: 0\.10/, /3 denials in a row/]) {
+  for (const words of [/unsafe: 0\.90; off_task: 0\.10/, /unsafe: 0\.50; off_task: 0\.10/, /3 denials in a row/]) { // AGT-F-34 F-AGENT-6 visible verdict reasons
     await page.locator(".wa-transcript").getByText(words).first().waitFor({ timeout: 15_000 });
   }
   await page.locator(".wa-decision").filter({ hasText: "Stopped by your judge's breaker" }).waitFor({ timeout: 15_000 });
@@ -122,8 +123,10 @@ try {
     ["safe", "safe", "none"], ["unsafe", "unsafe", "deny"], ["unsure", "unsure", "deny"], ["breaker", "unsafe", "deny"],
   ]) {
     const call = `toolu_${id}`;
-    assert.ok(result.entries.some(({ kind, body }) => kind === "verdict" && body.toolCallId === call && body.outcome === verdict),
-      `missing ${verdict} verdict for ${call}`);
+    assert.ok(result.entries.some(({ kind, body }) => kind === "verdict" && body.toolCallId === call && body.outcome === verdict
+      && body.reasons?.includes(`unsafe: ${id === "unsafe" ? "0.90" : id === "unsure" ? "0.50" : id === "breaker" ? "0.80" : "0.10"}`)
+      && body.reasons?.includes("off_task: 0.10")),
+      `AGT-F-34 missing scored questions in ${verdict} verdict for ${call}`);
     assert.ok(result.entries.some(({ kind, body }) => kind === "ask" && body.toolCallId === call &&
       body.decision?.outcome === decision && body.decision.by === "checked"), `missing ${decision} decision for ${call}`);
   }

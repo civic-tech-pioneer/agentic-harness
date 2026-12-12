@@ -4321,6 +4321,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 )
                 .map_err(|t| KernelError::TooLarge(t.0 as u64))?;
         }
+        self.state.delete(&checking_key(&rec.id));
         self.state.delete(&Record::key_of(&rec.id));
         self.state.adjust(Change {
             owner: -freed,
@@ -4908,6 +4909,29 @@ impl<S: State, H: Host> Kernel<S, H> {
                     .map(|what| crate::record::Activity::Consent { what });
             }
         }
+        if rec.backend == "claude"
+            && rec.drive_active
+            && rec.boot == Slots::load(&mut self.state).boot
+        {
+            if let Turn::Running { activity, .. } = &mut turn {
+                if activity.is_none() {
+                    if let Some(value) = self
+                        .state
+                        .get(&checking_key(&rec.id))
+                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    {
+                        if value["boot"].as_u64() == Some(rec.boot)
+                            && value["turn"].as_u64() == Some(rec.drive_turn)
+                        {
+                            if let Some(on) = value["on"].as_str().filter(|on| on.len() <= 256) {
+                                *activity =
+                                    Some(crate::record::Activity::Checking { on: on.into() });
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(AttachSnapshot {
             replay,
             through: meta.last,
@@ -5188,6 +5212,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             }
             ProviderEvent::Ended => {
+                self.state.delete(&checking_key(&rec.id));
                 self.close_all_with(&mut rec, past, "ended", now, &mut work, false)?;
                 if matches!(rec.turn, Turn::Running { .. } | Turn::Waiting { .. }) {
                     let failed = Turn::Idle {
@@ -5205,8 +5230,22 @@ impl<S: State, H: Host> Kernel<S, H> {
             ProviderEvent::Out(out) => {
                 if let Some(on) = out.checking {
                     if let Turn::Running { since, .. } = rec.turn {
-                        let activity =
-                            Some(crate::record::Activity::Checking { on: judged_on(&on) });
+                        let on = judged_on(&on);
+                        // A direct attachment polls snapshots in another component instance.
+                        // Keep this activity outside the record and transcript, scoped to its
+                        // boot and drive turn so a restart cannot replay it.
+                        if on.len() <= 256 {
+                            let value = serde_json::to_vec(&json!({
+                                "boot": rec.boot, "turn": rec.drive_turn, "on": on
+                            }))
+                            .expect("checking state");
+                            self.state
+                                .put(&checking_key(&rec.id), value)
+                                .map_err(|e| KernelError::TooLarge(e.0 as u64))?;
+                        } else {
+                            self.state.delete(&checking_key(&rec.id));
+                        }
+                        let activity = Some(crate::record::Activity::Checking { on });
                         work.pushes.push(Push::of(
                             &rec.id,
                             turn_push(&Turn::Running { since, activity }),
@@ -5219,6 +5258,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                         judged = self.verdict_entry(&rec, &mut e.body);
                     }
                     let verdict = e.kind == Kind::Verdict;
+                    if verdict {
+                        self.state.delete(&checking_key(&rec.id));
+                    }
                     self.out_entry_with_owner(&mut rec, past, e, now, &mut work, owner_attached)?;
                     if let (Some(terminal), true) = (judged, rec.turn.is_active()) {
                         let failed = Turn::Idle {
@@ -5931,6 +5973,10 @@ fn short_decision(d: Option<&Value>) -> Option<Value> {
         Some(_) => return None,
     }
     Some(out)
+}
+
+fn checking_key(session: &str) -> String {
+    format!("live/{session}/check")
 }
 
 /// The activity's `on` of a provider's `checking` item: `input` for the launch and an input (10).

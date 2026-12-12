@@ -210,7 +210,8 @@ package mods:claude-code@0.2.0;
 interface sessions {
   use watane:host/claude-types@0.2.0.{start-error, session-error, decision};
   record started { session: string, direct: bool }
-  start: async func(launch: string, input: string) -> result<started, start-error>;
+  start: async func(request: string, launch: string, input: string) -> result<started, start-error>;
+  consent: async func(request: string) -> option<string>;
   events: async func(session: string) -> stream<list<u8>>;
   say: async func(session: string, content: string) -> result<_, session-error>;
   answer: async func(session: string, ask: string, d: decision) -> result<_, session-error>;
@@ -222,7 +223,12 @@ interface sessions {
 `start-error`, `session-error` and `decision` have the exact cases of
 `watane:host/claude-types@0.2.0`. The provider keeps the host-owned
 `claude-session.session` resource in its long-lived instance and exposes an
-opaque session id to the kernel. `events` is a direct byte stream: a writer
+opaque session id to the kernel. Both providers keep the host start's
+`consent-pending {what}` progress in memory under the kernel session request
+while `start` waits. The kernel polls `consent(request)` every 50 ms during that
+wait and shows `consent {what}` in the live attachment. The entry is cleared
+when start resolves. The typed `start-error` is retained; a refused start sends
+no first input or judge request. `events` is a direct byte stream: a writer
 in the provider instance copies host event items in order. Each item is one
 UTF-8 JSON object. A non-kernel caller receives exactly one
 `{"type":"error","code":"not-owner","message":"caller is not the kernel"}`
@@ -882,6 +888,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and live session count, the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
 | `adapter/<session>` | the Claude adapter's durable parse state for the session (9.8), including the boot-scoped provider cursor; reset when its provider routing token is invalidated; counted in the session's `bytes` |
+| `live/<id>/check` | a checked provider's current display-only `{"boot", "turn", "on"}` for a pending judge check, with `on` at most 256 bytes; the direct-attach snapshot reads it only for the current boot and active drive turn. It is not a transcript entry, is charged to that session and owner (9.3), and is deleted on verdict, provider end or session deletion. Parallel checks share this key: the first verdict clears the display activity even if another check remains pending, as the live push does (R1.2) |
 | `active/<n>`, n 0..3 | A1: page n of the sessions whose turn is `running`, `waiting` or `paused`, each entry the pair `[id, boot]` (not an object, so that 256 entries with 64-byte ids fit the 24 KiB page; `boot`: the generation of the session's last restart step, or of the call that added it). At most 256 entries per page, so at most 1 024 listed sessions; a page is at most 24 KiB (a session id is at most 64 bytes, 9.3). The record's `active-page` names the page that holds the session while it is listed. Kept by every turn change that enters or leaves the index (9.3, A2); it is what the restart pass reads in place of a prefix scan |
 | `slots` | `{provider, request, job: counts; timers; boot; active: four page counts; restart: pass cursor}`: bounded live drive and host-operation reservations, live session timers, host generation and active index. Counts tagged with an older boot read as zero; attachment writers and resources are not stored (9.3, 9.5) |
 | `slots/wait/<n>` | `{session, boot}`: a session waiting for a slot, with the generation of the call that queued it; an entry of an older boot is skipped (9.5) |
@@ -1001,7 +1008,10 @@ The turn state is this JSON, one line per state:
 ```
 
 `activity` is optional and live only; `checking` has `on` the ask id, or
-`"input"` for a check of the input. `asks` and `expires-at` of `waiting` count asks
+`"input"` for a check of the input. The direct-attach snapshot reads a pending
+`checking` from the owner-charged `live/<id>/check` key only while its boot and
+drive turn match; a consent activity takes precedence. The display key is
+outside the session record and transcript. `asks` and `expires-at` of `waiting` count asks
 (`kind: "ask"`) only, not checks; `expires-at` is the earliest open ask's. `until` of `paused` is absent for a pause with no time. `stop.kind`
 `interrupted` has the footer “Stopped after N s · M tools”; `completed`
 has “Completed in N s · M tools”. `seconds`, `tools` and `tokens` are the turn's
@@ -1078,7 +1088,7 @@ wire") are this JSON; the entry has no `activity`.
   taking the reserve. As built (S25):
   - *Bytes.* A key costs its name's bytes plus its value's. Charged to the
     owner of the session a call acts on (the caller for `start`): `session/`,
-    `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/`, `adapter/` of its sessions,
+    `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/`, `adapter/` and `live/<id>/check` of its sessions,
     its `key/<owner>/` results and its `owner/<owner>/` pages. Not charged
     (the kernel's own): `slots`, `slots/wait/`, `active/`, `quota`,
     `quota/<owner>`, `profile/`, `access/`, `adopted/`. A call adds the change

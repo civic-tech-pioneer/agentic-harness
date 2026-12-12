@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Poll, Waker};
 use watane::host::claude_session::Session as ClaudeSession;
-use watane::host::claude_types::{BadLaunch, Decision, End, SessionError, StartError};
+use watane::host::claude_types::{BadLaunch, Decision, End, Progress, SessionError, StartError};
 use wit_bindgen::rt::async_support::spawn_local;
 
 const KERNEL: &str = match option_env!("AGENT_KERNEL_IDENTITY") {
@@ -26,6 +26,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 thread_local! { static SESSIONS: RefCell<BTreeMap<String, Rc<RefCell<Running>>>> = const { RefCell::new(BTreeMap::new()) }; }
 thread_local! { static START_WATCHES: RefCell<BTreeMap<String, Rc<RefCell<StartDisarm>>>> = const { RefCell::new(BTreeMap::new()) }; }
+thread_local! { static CONSENTS: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) }; }
 
 #[derive(Default)]
 struct StartDisarm {
@@ -684,16 +685,21 @@ async fn process_event(run: &Rc<RefCell<Running>>, bytes: Vec<u8>) {
 
 struct Mod;
 impl exports::mods::claude_code::sessions::Guest for Mod {
-    async fn start(launch: String, input: String) -> Result<Started, StartError> {
+    async fn start(request: String, launch: String, input: String) -> Result<Started, StartError> {
         let who = watane::host::caller::identity().unwrap_or_default();
-        dispatch_command::<StartError, _>(&who, || async move {
-            let starting = watane::host::claude_code::start(&checked_launch(&launch)?)?;
-            drop(spawn_local(async move {
-                let mut progress = starting.progress;
-                while progress.next().await.is_some() {}
-            }));
+        dispatch_command::<StartError, _>(&who, || ())?;
+        let starting = watane::host::claude_code::start(&checked_launch(&launch)?)?;
+        let mut host_progress = starting.progress;
+        let host_session = starting.session;
+        let progress_request = request.clone();
+        drop(spawn_local(async move {
+            while let Some(Progress::ConsentPending(what)) = host_progress.next().await {
+                CONSENTS.with(|s| s.borrow_mut().insert(progress_request.clone(), what));
+            }
+        }));
+        let result = async {
             let claude = match await_started(
-                starting.session.into_future(),
+                host_session.into_future(),
                 watane::host::caller::on_cancel(),
             )
             .await?
@@ -751,8 +757,15 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
                 session: id,
                 direct: false,
             })
-        })?
-        .await
+        }
+        .await;
+        CONSENTS.with(|s| s.borrow_mut().remove(&request));
+        result
+    }
+    async fn consent(request: String) -> Option<String> {
+        owner()
+            .then(|| CONSENTS.with(|s| s.borrow().get(&request).cloned()))
+            .flatten()
     }
     async fn events(session: String) -> wit_bindgen::rt::async_support::StreamReader<Vec<u8>> {
         if owner()

@@ -268,7 +268,7 @@ fn ac1_driven_active_builtin_name_collision_refuses_description() {
 }
 
 #[test]
-fn ac1_driven_toolset_consent_refusal_ends_before_any_request_or_call() {
+fn agt_f_26_toolset_consent_refusal_prevents_any_call() {
     let mut k = kernel();
     let id = k.start("alice", "drive", "o", "{}", IN).unwrap().value;
     let turn = k.drive_begin("alice", &id).unwrap().turn;
@@ -1383,7 +1383,7 @@ fn ac4_a_job_s_item_becomes_the_output_and_the_next_request_goes() {
     let intents = k.tool_calls_ready("alice", &id, claim).unwrap();
     assert_eq!(intents.value.len(), 2);
     assert_eq!(intents.value[0].key, format!("{id}/c1"));
-    assert_eq!(intents.value[1].key, format!("{id}/c2"));
+    assert_eq!(intents.value[1].key, format!("{id}/c2")); // AGT-F-26 distinct per-call effect keys
     assert!(calls_of(&k).is_empty());
     k.tool_call_end("alice", &id, claim, "c1", Ok(r#"{"n":1}"#.into()))
         .unwrap();

@@ -9,7 +9,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use watane::host::claude_session::Session;
-use watane::host::claude_types::{BadLaunch, Decision, End, SessionError, StartError};
+use watane::host::claude_types::{BadLaunch, Decision, End, Progress, SessionError, StartError};
 use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
 
 const KERNEL: &str = match option_env!("AGENT_KERNEL_IDENTITY") {
@@ -22,6 +22,8 @@ static SESSIONS: LazyLock<Mutex<BTreeMap<String, Arc<Session>>>> =
 // A nested caller may drop start after the host session exists but before its id is delivered.
 // The watcher stays in that start task until events or an explicit interrupt takes over.
 static START_WATCHES: LazyLock<Mutex<BTreeMap<String, oneshot::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+static CONSENTS: LazyLock<Mutex<BTreeMap<String, String>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 async fn until_cancel<T>(
@@ -186,62 +188,78 @@ fn one_item(item: Vec<u8>) -> StreamReader<Vec<u8>> {
 struct Mod;
 
 impl Guest for Mod {
-    async fn start(launch: String, input: String) -> Result<Started, StartError> {
+    async fn start(request: String, launch: String, input: String) -> Result<Started, StartError> {
         if !owner() {
             return Err(StartError::NotOwner);
         }
-        let session = if wants_shell(&launch) {
+        let (mut host_progress, host_session) = if wants_shell(&launch) {
             let starting = watane::host::claude_code_shell::start(&launch)?;
-            until_cancel(
-                async { starting.session.await },
-                watane::host::caller::on_cancel(),
-            )
-            .await
-            .ok_or(StartError::Gone)??
+            (starting.progress, starting.session)
         } else {
             let starting = watane::host::claude_code::start(&launch)?;
-            until_cancel(
-                async { starting.session.await },
+            (starting.progress, starting.session)
+        };
+        let progress_request = request.clone();
+        drop(spawn_local(async move {
+            while let Some(Progress::ConsentPending(what)) = host_progress.next().await {
+                CONSENTS
+                    .lock()
+                    .unwrap()
+                    .insert(progress_request.clone(), what);
+            }
+        }));
+        let result = async {
+            let session = until_cancel(
+                async { host_session.await },
                 watane::host::caller::on_cancel(),
             )
             .await
-            .ok_or(StartError::Gone)??
-        };
-        if let Some(text) = input_text(&input) {
-            match until_cancel(session.say(text), watane::host::caller::on_cancel()).await {
-                Some(Ok(())) => {}
-                Some(Err(error)) => {
-                    let _ = session.interrupt().await;
-                    return Err(bad_input(error));
-                }
-                None => {
-                    let _ = session.interrupt().await;
-                    return Err(StartError::Gone);
+            .ok_or(StartError::Gone)??;
+            if let Some(text) = input_text(&input) {
+                match until_cancel(session.say(text), watane::host::caller::on_cancel()).await {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => {
+                        let _ = session.interrupt().await;
+                        return Err(bad_input(error));
+                    }
+                    None => {
+                        let _ = session.interrupt().await;
+                        return Err(StartError::Gone);
+                    }
                 }
             }
-        }
-        if watane::host::caller::cancelled() {
-            let _ = session.interrupt().await;
-            return Err(StartError::Gone);
-        }
-        let id = format!("p{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
-        SESSIONS
-            .lock()
-            .unwrap()
-            .insert(id.clone(), Arc::new(session));
-        watch_start(&id);
-        if watane::host::caller::cancelled() {
-            let session = SESSIONS.lock().unwrap().remove(&id);
-            disarm_start_watch(&id);
-            if let Some(session) = session {
+            if watane::host::caller::cancelled() {
                 let _ = session.interrupt().await;
+                return Err(StartError::Gone);
             }
-            return Err(StartError::Gone);
+            let id = format!("p{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+            SESSIONS
+                .lock()
+                .unwrap()
+                .insert(id.clone(), Arc::new(session));
+            watch_start(&id);
+            if watane::host::caller::cancelled() {
+                let session = SESSIONS.lock().unwrap().remove(&id);
+                disarm_start_watch(&id);
+                if let Some(session) = session {
+                    let _ = session.interrupt().await;
+                }
+                return Err(StartError::Gone);
+            }
+            Ok(Started {
+                session: id,
+                direct: true,
+            })
         }
-        Ok(Started {
-            session: id,
-            direct: true,
-        })
+        .await;
+        CONSENTS.lock().unwrap().remove(&request);
+        result
+    }
+
+    async fn consent(request: String) -> Option<String> {
+        owner()
+            .then(|| CONSENTS.lock().unwrap().get(&request).cloned())
+            .flatten()
     }
 
     async fn events(id: String) -> StreamReader<Vec<u8>> {

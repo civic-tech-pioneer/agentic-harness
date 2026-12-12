@@ -2,6 +2,7 @@
 
 use agent_kernel::active::Slots;
 use agent_kernel::adapters::claude::{facts, ClaudeAdapter, Fact};
+use agent_kernel::quota::Usage;
 use agent_kernel::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -119,6 +120,116 @@ fn ac1_checking_is_the_live_activity_only() {
 }
 
 #[test]
+fn agt_f_10_checked_activity_reaches_a_direct_attachment_snapshot() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    assert!(k.state.get(&format!("live/{id}/check")).is_some());
+    let snapshot = k.attach_snapshot("alice", &id, 0).unwrap();
+    assert_eq!(
+        snapshot.turn.to_json()["activity"],
+        json!({"kind":"checking","on":"input"})
+    );
+    assert_eq!(
+        k.attach_snapshot("bob", &id, 0).unwrap_err(),
+        KernelError::NotOwner
+    ); // F-AGENT-6
+    feed(
+        &mut k,
+        &stream,
+        r#"{"type":"verdict","on":"input/2","outcome":"safe","reasons":[]}"#,
+    );
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
+}
+
+#[test]
+fn agt_f_10_stale_checked_activity_is_not_shown_after_a_boot_change() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    assert_eq!(
+        k.attach_snapshot("alice", &id, 0).unwrap().turn.to_json()["activity"],
+        json!({"kind":"checking","on":"input"})
+    );
+    let mut rec = Record::load(&mut k.state, &id).unwrap();
+    rec.drive_active = false;
+    rec.save(&mut k.state).unwrap();
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+    rec.drive_active = true;
+    rec.claude_consent = Some("w".into());
+    rec.save(&mut k.state).unwrap();
+    assert_eq!(
+        k.attach_snapshot("alice", &id, 0).unwrap().turn.to_json()["activity"],
+        json!({"kind":"consent","what":"w"})
+    );
+    rec.claude_consent = None;
+    rec.save(&mut k.state).unwrap();
+    let mut slots = Slots::load(&mut k.state);
+    slots.boot += 1;
+    slots.save(&mut k.state).unwrap();
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+    slots.boot -= 1;
+    slots.save(&mut k.state).unwrap();
+    let mut rec = Record::load(&mut k.state, &id).unwrap();
+    rec.drive_turn += 1;
+    rec.save(&mut k.state).unwrap();
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+}
+
+#[test]
+fn adv_s471_live_check_is_charged_to_the_owner() {
+    let (mut k, id, stream) = session(false);
+    let before = Usage::load(&mut k.state, "quota/alice").bytes;
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    let key = format!("live/{id}/check");
+    let len = k.state.get(&key).expect("key").len() + key.len();
+    let after = Usage::load(&mut k.state, "quota/alice").bytes;
+    assert_eq!(
+        after - before,
+        len as u64,
+        "9.3 Quota: every key the owner causes is charged"
+    );
+}
+
+#[test]
+fn agt_f_10_checked_activity_is_cleared_on_provider_end_and_delete() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    let turn = Record::load(&mut k.state, &id).unwrap().drive_turn;
+    k.drive_claude_event_with_owner("alice", &id, turn, ProviderEvent::Ended, true)
+        .unwrap();
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
+
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    k.delete("alice", &id).unwrap();
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
+}
+
+#[test]
 fn ac1_checking_when_not_running_pushes_nothing() {
     let (mut k, _id, t) = session(false);
     feed(&mut k, &t, ASK);
@@ -128,14 +239,14 @@ fn ac1_checking_when_not_running_pushes_nothing() {
 }
 
 #[test]
-fn ac2_verdict_entry_with_the_call_of_an_open_ask() {
+fn agt_f_34_checked_verdict_reaches_client_with_question_scores() {
     let (mut k, id, t) = session(false);
     feed(&mut k, &t, ASK);
     feed(&mut k, &t, r#"{"type":"checking","on":"a1"}"#);
     let c = feed(
         &mut k,
         &t,
-        r#"{"type":"verdict","on":"a1","outcome":"unsafe","reasons":["harm: 0.90"],"denials-in-a-row":2}"#,
+        r#"{"type":"verdict","on":"a1","outcome":"unsafe","reasons":["unsafe: 0.90","off_task: 0.10"],"denials-in-a-row":2}"#,
     );
     let v: Vec<Value> = entries(&mut k, &id)
         .into_iter()
@@ -144,8 +255,13 @@ fn ac2_verdict_entry_with_the_call_of_an_open_ask() {
     assert_eq!(v.len(), 1);
     assert_eq!(
         v[0]["body"],
-        json!({"on":"a1","toolCallId":"tu1","outcome":"unsafe","reasons":["harm: 0.90"],"by":"checked","denials-in-a-row":2})
+        json!({"on":"a1","toolCallId":"tu1","outcome":"unsafe","reasons":["unsafe: 0.90","off_task: 0.10"],"by":"checked","denials-in-a-row":2})
     );
+    // F-AGENT-6: the live client sees the same scored questions as a later read.
+    assert!(c.pushes.iter().any(|p| p.session == id
+        && p.value["type"] == "entry"
+        && p.value["entry"]["kind"] == "verdict"
+        && p.value["entry"]["body"]["reasons"] == json!(["unsafe: 0.90", "off_task: 0.10"])));
     // an ask's verdict does not end the turn; a waiting turn gets no running push
     assert!(turn_states(&c).is_empty());
     assert!(matches!(

@@ -671,12 +671,43 @@ async fn drive_claude(
         .ok_or_else(|| sessions::Error::Backend("the Claude drive has no launch".into()))?;
     let input = agent_kernel::input_text(&intent.input);
     let started = async {
-        provider::start(launch.to_string(), input)
-            .await
-            .map(|started| (started.session, started.direct))
-            .map_err(map::start_error)
+        let mut ready = Box::pin(provider::start(
+            session.to_string(),
+            launch.to_string(),
+            input,
+        ));
+        let mut shown = None;
+        loop {
+            let tick = monotonic_clock::wait_for(50_000_000);
+            pin_mut!(tick);
+            match await_step(select(ready.as_mut(), tick), owner, session, turn).await? {
+                Either::Left((result, _)) => {
+                    return Ok(result
+                        .map(|started| (started.session, started.direct))
+                        .map_err(map::start_error));
+                }
+                Either::Right(_) => {}
+            }
+            if let Some(what) =
+                await_step(provider::consent(session.to_string()), owner, session, turn).await?
+            {
+                if shown.as_deref() != Some(what.as_str()) {
+                    run_client(|k| {
+                        k.drive_claude_event_with_owner(
+                            owner,
+                            session,
+                            turn,
+                            ProviderEvent::Consent(Some(what.clone())),
+                            false,
+                        )
+                    })
+                    .map_err(map::error)?;
+                    shown = Some(what);
+                }
+            }
+        }
     };
-    let started = await_step(started, owner, session, turn).await?;
+    let started = started.await?;
     let (provider_session, direct) = match started {
         Ok(provider_session) => provider_session,
         Err(cause) => {
