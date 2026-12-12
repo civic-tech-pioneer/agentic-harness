@@ -128,14 +128,14 @@ fn ac1_checking_when_not_running_pushes_nothing() {
 }
 
 #[test]
-fn ac2_verdict_entry_with_the_call_of_an_open_ask() {
+fn agt_f_34_checked_verdict_reaches_client_with_question_scores() {
     let (mut k, id, t) = session(false);
     feed(&mut k, &t, ASK);
     feed(&mut k, &t, r#"{"type":"checking","on":"a1"}"#);
     let c = feed(
         &mut k,
         &t,
-        r#"{"type":"verdict","on":"a1","outcome":"unsafe","reasons":["harm: 0.90"],"denials-in-a-row":2}"#,
+        r#"{"type":"verdict","on":"a1","outcome":"unsafe","reasons":["unsafe: 0.90","off_task: 0.10"],"denials-in-a-row":2}"#,
     );
     let v: Vec<Value> = entries(&mut k, &id)
         .into_iter()
@@ -144,8 +144,13 @@ fn ac2_verdict_entry_with_the_call_of_an_open_ask() {
     assert_eq!(v.len(), 1);
     assert_eq!(
         v[0]["body"],
-        json!({"on":"a1","toolCallId":"tu1","outcome":"unsafe","reasons":["harm: 0.90"],"by":"checked","denials-in-a-row":2})
+        json!({"on":"a1","toolCallId":"tu1","outcome":"unsafe","reasons":["unsafe: 0.90","off_task: 0.10"],"by":"checked","denials-in-a-row":2})
     );
+    // F-AGENT-6: the live client sees the same scored questions as a later read.
+    assert!(c.pushes.iter().any(|p| p.session == id
+        && p.value["type"] == "entry"
+        && p.value["entry"]["kind"] == "verdict"
+        && p.value["entry"]["body"]["reasons"] == json!(["unsafe: 0.90", "off_task: 0.10"])));
     // an ask's verdict does not end the turn; a waiting turn gets no running push
     assert!(turn_states(&c).is_empty());
     assert!(matches!(
