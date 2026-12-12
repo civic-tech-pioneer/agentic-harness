@@ -117,7 +117,7 @@ jobs:
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
           git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9a079907875ba54ebc81c80e6dc3d985b6c884e1
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
-          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude
+          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
           echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
