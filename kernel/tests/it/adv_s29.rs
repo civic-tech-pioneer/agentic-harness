@@ -64,7 +64,9 @@ fn adv_s29_pending_decided_ask_repeats_past_ceiling() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a2", None)).unwrap();
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_claude_event("alice", &id, turn, ask("a2", None))
+        .unwrap();
     k.answer("alice", &id, "ans1", "a2", r#"{"allow":true}"#)
         .unwrap();
     assert_eq!(
@@ -79,15 +81,16 @@ fn adv_s29_pending_decided_ask_repeats_past_ceiling() {
     let before = entry_bytes(&k);
     // 256 control characters escape to 6 bytes each.
     let reason = "\u{1}".repeat(256);
-    for _ in 0..200 {
-        k.provider_item(
-            "t1",
-            ask(
-                "a2",
-                Some(json!({"outcome": "allow", "by": "host", "reason": reason})),
-            ),
-        )
+    let decided = ask(
+        "a2",
+        Some(json!({"outcome": "allow", "by": "host", "reason": reason})),
+    );
+    k.drive_claude_event("alice", &id, turn, decided.clone())
         .unwrap();
+    for _ in 1..200 {
+        if let Err(error) = k.drive_claude_event("alice", &id, turn, decided.clone()) {
+            assert!(matches!(error, KernelError::Busy(_)));
+        }
     }
     let wrote = entry_bytes(&k) - before;
     let over = Usage::load(&mut k.state, "quota").bytes - k.limits.account_bytes;
@@ -95,4 +98,8 @@ fn adv_s29_pending_decided_ask_repeats_past_ceiling() {
         wrote < 4096,
         "past the ceiling 200 repeats wrote {wrote} entry bytes; account {over} over its ceiling"
     );
+    assert!(Record::load(&mut k.state, &id)
+        .unwrap()
+        .pending_answers
+        .is_empty());
 }

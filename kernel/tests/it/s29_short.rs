@@ -48,6 +48,11 @@ fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
+fn drive_event(k: &mut K, id: &str, event: ProviderEvent) -> Called<Vec<AnswerIntent>> {
+    let turn = rec(k, id).drive_turn;
+    k.drive_claude_event("alice", id, turn, event).unwrap()
+}
+
 fn entries(k: &mut K, id: &str) -> Vec<Value> {
     let mut all = Vec::new();
     let mut from = 0;
@@ -101,8 +106,9 @@ fn past_account(k: &mut K) {
 fn waiting(k: &mut K) -> String {
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask_of("a1", "ask", 0)).unwrap();
-    k.provider_item("t1", ask_of("a2", "ask", 0)).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(k, &id, ask_of("a1", "ask", 0));
+    drive_event(k, &id, ask_of("a2", "ask", 0));
     k.answer("alice", &id, "ans1", "a2", r#"{"allow":true}"#)
         .unwrap();
     let r = rec(k, &id);
@@ -148,7 +154,7 @@ fn ended_with(past: fn(&mut K)) {
     let id = waiting(&mut k);
     let n = entries(&mut k, &id).len();
     past(&mut k);
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    drive_event(&mut k, &id, ProviderEvent::Ended);
     check_short(&mut k, &id, n, "ended");
 }
 
@@ -167,7 +173,8 @@ fn ac1_the_pending_decision_keeps_its_input() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask_of("a1", "ask", 0)).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, &id, ask_of("a1", "ask", 0));
     k.answer(
         "alice",
         &id,
@@ -179,7 +186,7 @@ fn ac1_the_pending_decision_keeps_its_input() {
     let want = rec(&mut k, &id).pending_answers["a1"].decision();
     let n = entries(&mut k, &id).len();
     past_owner(&mut k);
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    drive_event(&mut k, &id, ProviderEvent::Ended);
     let ds = decisions_after(&mut k, &id, n);
     assert_eq!(ds.len(), 1);
     assert_eq!(ds[0]["body"]["decision"], want);
@@ -227,10 +234,8 @@ fn ac3_ask_resolved_past_writes_a_short_decision() {
     let id = waiting(&mut k);
     let n = entries(&mut k, &id).len();
     past_owner(&mut k);
-    k.provider_item("t1", resolved("a1", "expired", None))
-        .unwrap();
-    k.provider_item("t1", resolved("a2", "answered", Some("allow")))
-        .unwrap();
+    drive_event(&mut k, &id, resolved("a1", "expired", None));
+    drive_event(&mut k, &id, resolved("a2", "answered", Some("allow")));
     let ds = decisions_after(&mut k, &id, n);
     assert_eq!(ds.len(), 2);
     for d in &ds {
@@ -247,7 +252,7 @@ fn ac4_below_quota_a_decision_is_the_full_form() {
     let mut k = kernel();
     let id = waiting(&mut k);
     let n = entries(&mut k, &id).len();
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    drive_event(&mut k, &id, ProviderEvent::Ended);
     let ds = decisions_after(&mut k, &id, n);
     assert_eq!(ds.len(), 2);
     assert!(ds.iter().all(|d| d["body"]["toolCall"].is_object()));
@@ -257,9 +262,9 @@ fn ac4_below_quota_a_decision_is_the_full_form() {
 fn many(k: &mut K, n: usize, pad: usize) -> String {
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     for j in 0..n {
-        k.provider_item("t1", ask_of(&format!("a{j}"), "ask", pad))
-            .unwrap();
+        drive_event(k, &id, ask_of(&format!("a{j}"), "ask", pad));
     }
     id
 }
@@ -283,8 +288,8 @@ fn crossing(close: fn(&mut K, &str)) {
 
 #[test]
 fn ac5_ended_crossing_the_cap_writes_the_rest_short() {
-    crossing(|k, _| {
-        k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    crossing(|k, id| {
+        drive_event(k, id, ProviderEvent::Ended);
     });
 }
 
@@ -302,7 +307,7 @@ fn ac6_ended_past_with_64_large_asks_writes_under_a_mebibyte() {
     assert_eq!(rec(&mut k, &id).open.len(), 64);
     past_owner(&mut k);
     let before = entry_bytes(&k);
-    k.provider_item("t1", ProviderEvent::Ended).unwrap();
+    drive_event(&mut k, &id, ProviderEvent::Ended);
     assert!(rec(&mut k, &id).open.is_empty());
     let wrote = entry_bytes(&k).saturating_sub(before);
     assert!(wrote > 0 && wrote < 1 << 20, "wrote {wrote}");
@@ -313,7 +318,8 @@ fn ac7_past_a_decided_ask_entry_is_stored_short_when_open_and_not_otherwise() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask_of("a1", "ask", 0)).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, &id, ask_of("a1", "ask", 0));
     let i1 = rec(&mut k, &id).open[0].i;
     past_owner(&mut k);
     let n = entries(&mut k, &id).len();
@@ -337,12 +343,19 @@ fn ac7_past_a_decided_ask_entry_is_stored_short_when_open_and_not_otherwise() {
             .count()
     };
     let r0 = reqs(&k);
-    k.provider_item("t1", decided("zz")).unwrap();
-    // not stored; the active turn ends `stopped {limit: quota}` as for any item not stored, with
-    // an interrupt and no deny (the entry carries its decision)
+    drive_event(&mut k, &id, decided("zz"));
+    // The unknown decision is not stored. A terminal quota stop closes the still-open
+    // ask with a bounded kernel denial before publishing the stopped turn.
     let after = entries(&mut k, &id);
-    assert!(after[n..].iter().all(|e| e["kind"] == "turn"));
-    assert_eq!(after.len(), n + 1);
+    assert_eq!(after.len(), n + 2);
+    assert_eq!(after[n]["kind"], "ask");
+    assert_eq!(after[n]["body"]["id"], "a1");
+    assert_eq!(after[n]["body"]["ask-i"], i1);
+    assert_eq!(
+        after[n]["body"]["decision"],
+        json!({"outcome": "deny", "by": "kernel", "reason": "quota"})
+    );
+    assert_eq!(after[n + 1]["kind"], "turn");
     assert_eq!(
         rec(&mut k, &id).turn,
         Turn::Idle {
@@ -354,23 +367,19 @@ fn ac7_past_a_decided_ask_entry_is_stored_short_when_open_and_not_otherwise() {
             tokens: None
         }
     );
-    assert_eq!(reqs(&k), r0 + 1);
-    assert!(matches!(
-        k.host
-            .calls
-            .iter()
-            .rev()
-            .find(|c| matches!(c, HostCall::Request(_))),
-        Some(HostCall::Request(Request::Interrupt { .. }))
-    ));
-    k.provider_item("t1", decided("a1")).unwrap();
-    let ds = decisions_after(&mut k, &id, n);
-    assert_eq!(ds.len(), 1);
-    assert_eq!(
-        ds[0]["body"],
-        json!({"id": "a1", "kind": "ask", "ask-i": i1, "decision": {"outcome": "deny", "by": "host"}})
-    );
+    assert_eq!(reqs(&k), r0, "direct drives emit no host-stream request");
+    assert!(!rec(&mut k, &id).drive_active);
     assert!(rec(&mut k, &id).open.is_empty());
+    assert!(rec(&mut k, &id).pending_answers.is_empty());
+    let turn = rec(&mut k, &id).drive_turn;
+    assert_eq!(
+        k.drive_claude_event("alice", &id, turn, decided("a1"))
+            .unwrap_err()
+            .code(),
+        "busy",
+        "a late host decision cannot override the terminal quota denial"
+    );
+    assert_eq!(entries(&mut k, &id), after);
 }
 
 fn decided_with(id: &str, decision: Value) -> ProviderEvent {
@@ -394,7 +403,8 @@ fn ac1_a_decided_ask_past_is_stored_with_a_bounded_decision() {
         let mut k = kernel();
         let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
         k.attach("alice", &id, 0).unwrap();
-        k.provider_item("t1", ask_of("a1", "ask", 0)).unwrap();
+        k.drive_begin("alice", &id).unwrap();
+        drive_event(&mut k, &id, ask_of("a1", "ask", 0));
         if at_ceiling {
             k.limits.account_bytes = usage(&mut k, "quota");
             k.limits.reserve_bytes = 0;
@@ -403,15 +413,15 @@ fn ac1_a_decided_ask_past_is_stored_with_a_bounded_decision() {
         }
         let n = entries(&mut k, &id).len();
         let big = format!("{}é", "x".repeat(255));
-        k.provider_item(
-            "t1",
+        drive_event(
+            &mut k,
+            &id,
             decided_with(
                 "a1",
                 json!({"outcome": "deny", "by": "host", "for": "session",
                     "reason": big + &"y".repeat(200_000), "extra": {"z": "w".repeat(1000)}}),
             ),
-        )
-        .unwrap();
+        );
         assert!(rec(&mut k, &id).open.is_empty());
         let ds = decisions_after(&mut k, &id, n);
         assert_eq!(ds.len(), 1);
@@ -429,17 +439,18 @@ fn ac1_a_null_reason_is_left_out() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask_of("a1", "ask", 0)).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, &id, ask_of("a1", "ask", 0));
     past_owner(&mut k);
     let n = entries(&mut k, &id).len();
-    k.provider_item(
-        "t1",
+    drive_event(
+        &mut k,
+        &id,
         decided_with(
             "a1",
             json!({"outcome": "allow", "by": "owner", "reason": null}),
         ),
-    )
-    .unwrap();
+    );
     let ds = decisions_after(&mut k, &id, n);
     assert_eq!(ds.len(), 1);
     assert_eq!(
@@ -463,12 +474,28 @@ fn ac2_an_unreadable_decision_is_not_stored_and_stops_the_turn() {
         let mut k = kernel();
         let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
         k.attach("alice", &id, 0).unwrap();
-        k.provider_item("t1", ask_of("a1", "ask", 0)).unwrap();
+        k.drive_begin("alice", &id).unwrap();
+        drive_event(&mut k, &id, ask_of("a1", "ask", 0));
         past_owner(&mut k);
         let n = entries(&mut k, &id).len();
-        k.provider_item("t1", decided_with("a1", bad.clone()))
-            .unwrap();
-        assert!(decisions_after(&mut k, &id, n).is_empty(), "{bad}");
+        drive_event(&mut k, &id, decided_with("a1", bad.clone()));
+        let ds = decisions_after(&mut k, &id, n);
+        assert_eq!(ds.len(), 1, "{bad}");
+        assert_eq!(
+            ds[0]["body"]["decision"],
+            json!({"outcome": "deny", "by": "kernel", "reason": "quota"}),
+            "{bad}"
+        );
+        assert!(rec(&mut k, &id).open.is_empty(), "{bad}");
+        assert!(rec(&mut k, &id).pending_answers.is_empty(), "{bad}");
+        assert!(!rec(&mut k, &id).drive_active, "{bad}");
+        assert!(
+            !k.host
+                .calls
+                .iter()
+                .any(|c| matches!(c, HostCall::Request(_))),
+            "{bad}"
+        );
         assert!(
             matches!(
                 rec(&mut k, &id).turn,
@@ -488,8 +515,7 @@ fn ac2_a_decided_ask_for_a_pending_id_is_stored_once_and_closes_it() {
     let id = waiting(&mut k);
     let n = entries(&mut k, &id).len();
     let d = json!({"outcome": "allow", "by": "host"});
-    k.provider_item("t1", decided_with("a2", d.clone()))
-        .unwrap();
+    drive_event(&mut k, &id, decided_with("a2", d.clone()));
     let r = rec(&mut k, &id);
     assert!(r.pending_answers.is_empty());
     assert_eq!(r.open.len(), 1, "the open ask a1 is untouched");
@@ -500,7 +526,7 @@ fn ac2_a_decided_ask_for_a_pending_id_is_stored_once_and_closes_it() {
         "below quota: full form"
     );
     let m = entries(&mut k, &id).len();
-    k.provider_item("t1", decided_with("a2", d)).unwrap();
+    drive_event(&mut k, &id, decided_with("a2", d));
     assert_eq!(entries(&mut k, &id).len(), m);
 }
 
@@ -512,7 +538,7 @@ fn ac2_below_quota_a_decided_ask_for_an_unknown_id_is_not_stored() {
     let n = entries(&mut k, &id).len();
     let turn = rec(&mut k, &id).turn;
     let d = json!({"outcome": "allow", "by": "host"});
-    k.provider_item("t1", decided_with("zz", d)).unwrap();
+    drive_event(&mut k, &id, decided_with("zz", d));
     assert_eq!(entries(&mut k, &id).len(), n);
     let r = rec(&mut k, &id);
     assert_eq!(r.turn, turn);

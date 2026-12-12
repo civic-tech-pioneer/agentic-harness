@@ -32,15 +32,6 @@ fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
-fn idle() -> ProviderEvent {
-    ProviderEvent::Turn(Turn::Idle {
-        stop: Stop::Completed,
-        seconds: None,
-        tools: None,
-        tokens: None,
-    })
-}
-
 fn bytes(k: &mut K, key: &str) -> u64 {
     Usage::load(&mut k.state, key).bytes
 }
@@ -49,12 +40,14 @@ fn bytes(k: &mut K, key: &str) -> u64 {
 fn ac1_a_failed_restart_step_still_sets_the_timer_and_charges_what_it_wrote() {
     let mut k = kernel();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
     // the step's `turn` entry has no room: its write fails
     let mut r = rec(&mut k, &id);
     let chunks = std::mem::take(&mut r.chunks);
     r.chunks = (1..=agent_kernel::transcript::MAX_CHUNKS as u64).collect();
+    r.deadlines.clear();
     r.deadlines.push(Deadline {
-        what: "idle".into(),
+        what: "turn-deadline".into(),
         at: 1000 + TEN,
     });
     r.save(&mut k.state).unwrap();
@@ -64,7 +57,7 @@ fn ac1_a_failed_restart_step_still_sets_the_timer_and_charges_what_it_wrote() {
         bytes(&mut k, "quota"),
     );
     k.host.generation = 2;
-    // five seconds before the idle deadline: the step's retry is armed for exactly that wait
+    // Five seconds before the turn deadline: the failed step re-arms exactly that wait.
     k.host.now = 1000 + TEN - 5000;
     k.host.calls.clear();
     k.state.reset_counts();
@@ -115,26 +108,36 @@ fn ac1_a_failed_restart_step_still_sets_the_timer_and_charges_what_it_wrote() {
 }
 
 #[test]
-fn ac2_a_due_idle_firing_at_the_ceiling_releases_the_stream_and_commits() {
+fn ac2_a_due_turn_firing_at_the_ceiling_releases_the_drive_and_commits() {
     let mut k = kernel();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
-    k.provider(&id, idle()).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     assert_eq!(Slots::load(&mut k.state).provider, 1);
     // the account sits exactly at its cap (`>=` is past, 9.3), the reserve gone
     k.limits.account_bytes = bytes(&mut k, "quota");
     k.limits.reserve_bytes = 0;
-    k.host.now = 1000 + TEN;
+    let due = rec(&mut k, &id)
+        .deadlines
+        .iter()
+        .find(|d| d.what == "turn-deadline")
+        .unwrap()
+        .at;
+    k.host.now = due;
     k.host.calls.clear();
     k.timer(&format!("s/{id}"));
-    assert!(k
-        .host
-        .calls
-        .iter()
-        .any(|c| matches!(c, HostCall::CancelStream { .. })));
+    assert!(
+        !k.host.calls.iter().any(
+            |c| matches!(c, HostCall::TimerAfter { id: timer, .. } if *timer == format!("s/{id}"))
+        ),
+        "a terminal turn does not rearm the session timer"
+    );
     assert_eq!(Slots::load(&mut k.state).provider, 0);
     let r = rec(&mut k, &id);
-    assert!(r.streams.is_empty());
-    assert!(r.deadlines.iter().all(|d| d.what != "idle"));
+    assert!(!r.drive_active);
+    assert!(r.deadlines.iter().all(|d| d.what != "turn-deadline"));
+    assert!(
+        matches!(r.turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "turn-deadline")
+    );
     // the fixture really is at the account's cap: the firing charged its own writes, so pin the cap to
     // exactly the bytes held now (equal is past, `>=`, 9.3). A rename to an empty title writes no more
     // bytes than it frees, so only the cap decision can refuse it (S131 r1 F1.6: a `say` is refused at
@@ -151,7 +154,7 @@ fn ac2_a_due_idle_firing_at_the_ceiling_releases_the_stream_and_commits() {
 fn ac3_a_firing_with_nothing_due_writes_nothing() {
     let mut k = kernel();
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
-    k.provider(&id, idle()).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     k.host.now = 2000;
     k.state.reset_counts();
     k.timer(&format!("s/{id}"));

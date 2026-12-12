@@ -4,6 +4,24 @@ A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newe
 project has not run `spec-adopt` yet, so its config has only the older `spec = [...]` list and no
 `spec-lint`; entries cite sections, not ids.
 
+## 2026-12-11: S424-1, Watane 0.2.0 async-first contract
+
+The human's decision on [#282](https://github.com/civic-tech-pioneer/agentic-harness/issues/282)
+removed two promises: AGT-F-24's "never inside a call" and AGT-F-39's
+"Long work shall be a stream, a job or a timer." The earlier VISION deletion
+was also the human's decision, as recorded below. FUNCTIONAL now requires a
+visible, bounded and cancellable retry, a cancellable C5-async role turn
+(AGT-F-58) and replay/live ordering during an awaited turn (AGT-F-59).
+AGT-F-60 gives the kernel its own deadline, step cap and Stop on both backends.
+
+TECHNICAL 2–18 follows Watane's released `host/wit/v0.2.0` contracts. The
+public `mods:agent@0.2.0` ABI allocates a session with `start`, runs one
+pending turn with `drive`, and exposes a direct attachment byte stream.
+`role-turn` awaits one tool-less turn. Native allocation commits before an
+outside effect; the long-lived instance owns host resources, and committed
+entries reach live readers in order. The 0.1 stream callbacks, HTTPS stream
+and deferred host request rules are retired from the implementation contract.
+
 ## 2026-12-08: "Never waiting inside a call" removed (the human)
 
 The human, in watane's sync session, on [agentic-harness#282](https://github.com/civic-tech-pioneer/agentic-harness/issues/282)

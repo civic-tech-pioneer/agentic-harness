@@ -87,7 +87,7 @@ fn held(k: &K) -> i64 {
         .sum()
 }
 
-/// The fix charges a restart step only on an early firing. A firing with its `idle` deadline due
+/// The fix charges a restart step only on an early firing. A firing with its turn deadline due
 /// runs the same step and ends in `finish`, which fails `quota` at the ceiling after the writes are in the
 /// state and before the accounts are saved: the step's entries stay, uncharged (9.3 "Past": a
 /// firing cannot fail, and charges what it wrote).
@@ -96,13 +96,14 @@ fn adv_s34_due_firing_after_restart_at_ceiling_is_not_charged() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
     // Six open asks: the restart step writes a decision entry for each.
     for n in ["a1", "a2", "a3", "a4", "a5", "a6"] {
-        k.provider_item("t1", ask(n)).unwrap();
+        k.drive_claude_event("alice", &id, turn, ask(n)).unwrap();
     }
     let mut r = Record::load(&mut k.state, &id).unwrap();
     r.deadlines.push(Deadline {
-        what: "idle".into(),
+        what: "turn-deadline".into(),
         at: k.host.now,
     });
     r.save(&mut k.state).unwrap();

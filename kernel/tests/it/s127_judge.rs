@@ -1,8 +1,15 @@
 //! S127-3: a checked provider's `checking` and `verdict` items (TECHNICAL 9.3, 9.4, 9.8, 10).
 
 use agent_kernel::active::Slots;
+use agent_kernel::adapters::claude::{facts, ClaudeAdapter, Fact};
 use agent_kernel::*;
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+thread_local! {
+    static ADAPTERS: RefCell<HashMap<String, ClaudeAdapter>> = RefCell::new(HashMap::new());
+}
 
 type K = Kernel<MemState, FakeHost>;
 
@@ -29,20 +36,46 @@ fn session(direct: bool) -> (K, String, String) {
     };
     let mut k = Kernel::new(st, host);
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    k.attach("alice", &id, 0).unwrap();
-    (k, id, t)
+    k.drive_begin("alice", &id).unwrap();
+    ADAPTERS.with(|adapters| {
+        adapters.borrow_mut().remove(&id);
+    });
+    (k, id.clone(), id)
 }
 
-fn feed(k: &mut K, t: &str, item: &str) -> Called<SinkOutcome> {
-    let last = k
-        .state
-        .get(&format!("stream/{t}"))
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["last"].as_u64())
-        .unwrap_or(0);
-    k.provider_lines(t, vec![(last + 1, item.as_bytes().to_vec())])
-        .unwrap()
+fn feed(k: &mut K, id: &str, item: &str) -> Called<SinkOutcome> {
+    let turn = Record::load(&mut k.state, id).unwrap().drive_turn;
+    let mut adapter = ADAPTERS
+        .with(|adapters| adapters.borrow_mut().remove(id))
+        .unwrap_or_else(|| ClaudeAdapter::from_state(None, !k.host.not_direct));
+    let mut pushes = Vec::new();
+    for fact in facts(item.as_bytes()) {
+        let event = match fact {
+            Fact::Workspace(v) => ProviderEvent::Workspace(v),
+            Fact::ConsentPending(v) => ProviderEvent::Consent(Some(v)),
+            Fact::Session(v) => ProviderEvent::ClaudeSession(v),
+            Fact::Folder(v) => ProviderEvent::Folder(v),
+        };
+        pushes.extend(
+            k.drive_claude_event_with_owner("alice", id, turn, event, true)
+                .unwrap()
+                .pushes,
+        );
+    }
+    for out in adapter.line(item.as_bytes(), k.host.now) {
+        pushes.extend(
+            k.drive_claude_event_with_owner("alice", id, turn, ProviderEvent::Out(out), true)
+                .unwrap()
+                .pushes,
+        );
+    }
+    ADAPTERS.with(|adapters| {
+        adapters.borrow_mut().insert(id.into(), adapter);
+    });
+    Called {
+        value: SinkOutcome::Taken,
+        pushes,
+    }
 }
 
 fn entries(k: &mut K, id: &str) -> Vec<Value> {
@@ -175,7 +208,12 @@ fn ac3_an_unsafe_or_unsure_input_verdict_fails_the_turn_judge() {
         );
         let _ = idle;
         assert!(turn_states(&c).iter().any(|s| s["state"] == "idle"));
-        k.provider_ended(&t).unwrap();
+        assert_eq!(
+            k.drive_claude_event("alice", &id, r.drive_turn, ProviderEvent::Ended)
+                .unwrap_err()
+                .code(),
+            "busy"
+        );
         let r2 = Record::load(&mut k.state, &id).unwrap();
         assert_eq!(r2.turn, r.turn);
     }
@@ -235,18 +273,8 @@ fn ac4_on_a_direct_stream_both_stay_unknown() {
     }
 }
 
-fn follow_up_turns(k: &K) -> usize {
-    k.host
-        .calls
-        .iter()
-        .filter(|c| {
-            matches!(c, HostCall::Request(Request::Turn { input, .. }) if input.contains("follow up"))
-        })
-        .count()
-}
-
 /// Review r1 F1.3 (r2: on a later input): a denied later input with a follow-up already queued:
-/// the turn fails `judge` and the kernel sends the queued input (the queue advance of 9.3).
+/// the turn fails `judge` and the queued input waits for its own owner drive.
 #[test]
 fn f1_3_a_denied_later_input_starts_the_queued_follow_up() {
     let (mut k, id, t) = session(false);
@@ -262,13 +290,23 @@ fn f1_3_a_denied_later_input_starts_the_queued_follow_up() {
         r#"[{"type":"text","text":"follow up"}]"#,
     )
     .unwrap();
-    assert_eq!(follow_up_turns(&k), 0, "queued while the turn runs");
+    assert_eq!(
+        Queue::load(&mut k.state, &id).inputs.len(),
+        1,
+        "queued while the turn runs"
+    );
     feed(
         &mut k,
         &t,
         r#"{"type":"verdict","on":"input/2","outcome":"unsafe","reasons":["r"]}"#,
     );
-    assert_eq!(follow_up_turns(&k), 1, "the queued input goes out");
+    assert_eq!(
+        Queue::load(&mut k.state, &id).inputs.len(),
+        1,
+        "the queued input waits for a new drive"
+    );
+    let follow_up = k.drive_begin("alice", &id).unwrap();
+    assert!(follow_up.input.contains("follow up"));
     assert!(Queue::load(&mut k.state, &id).is_empty());
 }
 
@@ -290,11 +328,11 @@ fn f2_2_a_terminal_launch_denial_keeps_the_queued_follow_up() {
         &t,
         r#"{"type":"verdict","on":"launch","outcome":"unsafe","reasons":["r"]}"#,
     );
-    assert_eq!(
-        follow_up_turns(&k),
-        0,
-        "nothing goes to the closed provider"
-    );
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::Request(Request::Turn { .. }))));
     assert!(
         !Queue::load(&mut k.state, &id).is_empty(),
         "the follow-up is kept"
@@ -323,31 +361,21 @@ fn f3_1_a_say_between_the_launch_verdict_and_ended_sends_nothing_to_that_stream(
         &t,
         r#"{"type":"verdict","on":"launch","outcome":"unsafe","reasons":["r"]}"#,
     );
-    let sent_before = k.host.calls.len();
+    let old_turn = Record::load(&mut k.state, &id).unwrap().drive_turn;
     k.say("alice", &id, "k3", r#"[{"type":"text","text":"later"}]"#)
         .unwrap();
-    let launches: Vec<_> = k.host.calls[sent_before..]
-        .iter()
-        .filter_map(|call| match call {
-            HostCall::StartProvider { input, .. } => Some(input.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(launches.len(), 1);
-    assert_eq!(input_text(launches[0]), "follow up");
-    let to_old = k.host.calls[sent_before..]
-        .iter()
-        .filter(|c| matches!(c, HostCall::Request(Request::Turn { stream, .. }) if *stream == t))
-        .count();
-    assert_eq!(
-        to_old, 0,
-        "nothing goes to the stream the launch verdict ended"
-    );
-    assert!(!Record::load(&mut k.state, &id)
-        .unwrap()
-        .streams
-        .contains(&t));
+    assert_eq!(Queue::load(&mut k.state, &id).inputs.len(), 2);
+    let next = k.drive_begin("alice", &id).unwrap();
+    assert!(next.input.contains("follow up"));
+    assert!(Queue::load(&mut k.state, &id).inputs[0]
+        .input
+        .contains("later"));
     let rec = Record::load(&mut k.state, &id).unwrap();
-    k.provider_ended(&t).unwrap();
+    assert_eq!(
+        k.drive_claude_event("alice", &id, old_turn, ProviderEvent::Ended)
+            .unwrap_err()
+            .code(),
+        "busy"
+    );
     assert_eq!(Record::load(&mut k.state, &id).unwrap().turn, rec.turn);
 }

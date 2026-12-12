@@ -2,49 +2,328 @@
 //! Each call builds a `Kernel` over the imports, runs the one crate call, and maps the result.
 
 use crate::exports::mods::agent::{manage, sessions};
-use crate::exports::watane::host::{stream_producer, stream_sink, timer_sink};
+use crate::exports::watane::host::timer_sink;
 use crate::map;
 use crate::mods::claude_code::sessions as provider;
+use crate::wasi::clocks::monotonic_clock;
+use crate::wasi::http::types::{Fields, Method, Request as HttpRequest, Response, Scheme};
 use crate::watane::host::{
-    agent_tools, caller, claude_session, host_info, https_stream, state, streams, timers,
+    accounts, agent_access, agent_tools, caller, host_info, refusal, state, timers,
 };
+use agent_kernel::adapters::claude::{facts, unread_init, Fact};
 use agent_kernel::call::{self, CallKernel};
+use agent_kernel::openai::{tools::ToolFailure, OpenAiNext};
+use agent_kernel::state::{StateError, TryState};
 use agent_kernel::{
-    Attached, Host, KernelError, Outcome, Request, Started, State, StreamError, TooLarge, Tool,
-    MAX_VALUE,
+    Backend, DriveOutcome, DrivePermit, Host, KernelError, Outcome, ProviderEvent, Request,
+    Started, State, Stop, StreamError, TooLarge, Tool, MAX_VALUE,
 };
+use futures::future::{select, AbortHandle, Abortable, Either};
+use futures::pin_mut;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
 
 struct Export;
+
+thread_local! {
+    static ACCESS_LEASES: RefCell<HashMap<String, AbortHandle>> = RefCell::new(HashMap::new());
+    static ACTIVE_ROLES: RefCell<HashMap<String, (String, u64)>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_ROLE_CLAIM: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct RoleLive {
+    owner: String,
+    key: String,
+    session: String,
+    turn: u64,
+    generation: u64,
+    claim: String,
+    beat_ms: u64,
+}
+
+fn clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn role_live_key(session: &str) -> String {
+    format!("role-live/{session}")
+}
+fn role_timer_id(session: &str, claim: &str) -> String {
+    format!("role-watch/{session}/{claim}")
+}
+
+fn role_live_begin(
+    owner: &str,
+    key: &str,
+    session: &str,
+    turn: u64,
+) -> Result<(), sessions::Error> {
+    let generation = host_info::generation()
+        .map_err(|e| sessions::Error::Backend(format!("generation: {e:?}")))?;
+    let claim = format!(
+        "{generation}-{}",
+        NEXT_ROLE_CLAIM.fetch_add(1, Ordering::Relaxed)
+    );
+    let live = RoleLive {
+        owner: owner.into(),
+        key: key.into(),
+        session: session.into(),
+        turn,
+        generation,
+        claim: claim.clone(),
+        beat_ms: clock_ms(),
+    };
+    let bytes = serde_json::to_vec(&live)
+        .map_err(|e| sessions::Error::Backend(format!("role claim: {e}")))?;
+    state::put(&role_live_key(session), &bytes)
+        .map_err(|e| sessions::Error::Backend(format!("role claim: {e:?}")))?;
+    state::commit().map_err(|e| sessions::Error::Backend(format!("role claim: {e:?}")))?;
+    timers::after(&role_timer_id(session, &claim), 1_000)
+        .map_err(|e| sessions::Error::Backend(format!("role timer: {e:?}")))?;
+    ACTIVE_ROLES.with(|roles| {
+        roles
+            .borrow_mut()
+            .insert(session.into(), (claim, clock_ms()));
+    });
+    Ok(())
+}
+
+fn role_live_beat(session: &str) -> Result<(), sessions::Error> {
+    let active = ACTIVE_ROLES.with(|roles| roles.borrow().get(session).cloned());
+    let Some((claim, last_beat)) = active else {
+        return Ok(());
+    };
+    if clock_ms().saturating_sub(last_beat) < 500 {
+        return Ok(());
+    }
+    // A commit also renews the host's read snapshot after another call changed state.
+    state::commit().map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?;
+    let Some(bytes) = state::get(&role_live_key(session))
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?
+    else {
+        return Ok(());
+    };
+    let mut live: RoleLive = serde_json::from_slice(&bytes)
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e}")))?;
+    if live.claim != claim {
+        return Ok(());
+    }
+    live.beat_ms = clock_ms();
+    let bytes = serde_json::to_vec(&live)
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e}")))?;
+    state::put(&role_live_key(session), &bytes)
+        .map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?;
+    state::commit().map_err(|e| sessions::Error::Backend(format!("role heartbeat: {e:?}")))?;
+    ACTIVE_ROLES.with(|roles| {
+        if let Some((current, last)) = roles.borrow_mut().get_mut(session) {
+            if current == &claim {
+                *last = live.beat_ms;
+            }
+        }
+    });
+    Ok(())
+}
+
+fn role_live_finish(session: &str) {
+    let claim =
+        ACTIVE_ROLES.with(|roles| roles.borrow_mut().remove(session).map(|(claim, _)| claim));
+    let _ = state::delete(&role_live_key(session));
+    let _ = state::commit();
+    if let Some(claim) = claim {
+        let _ = timers::cancel(&role_timer_id(session, &claim));
+    }
+}
+
+fn role_timer_fired(id: &str) {
+    let Some((session, claim)) = id
+        .strip_prefix("role-watch/")
+        .and_then(|part| part.split_once('/'))
+    else {
+        return;
+    };
+    if state::commit().is_err() {
+        return;
+    }
+    let Ok(Some(bytes)) = state::get(&role_live_key(session)) else {
+        return;
+    };
+    let Ok(live) = serde_json::from_slice::<RoleLive>(&bytes) else {
+        return;
+    };
+    if live.session != session
+        || live.claim != claim
+        || host_info::generation().ok() != Some(live.generation)
+    {
+        return;
+    }
+    if clock_ms().saturating_sub(live.beat_ms) < 2_000 {
+        let _ = timers::after(id, 1_000);
+        return;
+    }
+    let failure = agent_kernel::RoleFailure::Failed("cancelled: caller dropped role turn".into());
+    let _ =
+        run(|k| k.role_turn_finish_step(&live.owner, &live.key, session, live.turn, Err(failure)));
+    let _ = state::delete(&role_live_key(session));
+    let _ = state::commit();
+}
 
 crate::export!(Export with_types_in crate);
 
 /// `watane:host/state`.
-struct WitState;
+#[derive(Default)]
+struct WitState {
+    first_error: Option<StateError>,
+    preview: bool,
+    staged: HashMap<String, Option<Vec<u8>>>,
+}
+
+fn refusal_name(code: refusal::Code) -> &'static str {
+    use refusal::Code as C;
+    match code {
+        C::BadRequest => "bad-request",
+        C::NoMod => "no-mod",
+        C::NoFunction => "no-function",
+        C::Disabled => "disabled",
+        C::NotGranted => "not-granted",
+        C::Conflict => "conflict",
+        C::Cancelled => "cancelled",
+        C::Trap => "trap",
+        C::Internal => "internal",
+        C::LimitMemory => "limit-memory",
+        C::LimitHandles => "limit-handles",
+        C::LimitInbound => "limit-inbound",
+        C::LimitDepth => "limit-depth",
+        C::LimitStateSize => "limit-state-size",
+        C::LimitStateQuota => "limit-state-quota",
+        C::LimitCallBuffer => "limit-call-buffer",
+        C::LimitToolCalls => "limit-tool-calls",
+    }
+}
+
+fn state_error(error: state::StateError) -> StateError {
+    match error {
+        state::StateError::Conflict => StateError::Conflict,
+        state::StateError::Refused(code) => StateError::Refused(refusal_name(code).into()),
+    }
+}
+
+impl WitState {
+    fn preview() -> Self {
+        Self {
+            preview: true,
+            ..Self::default()
+        }
+    }
+
+    fn latch(&mut self, error: StateError) -> StateError {
+        if self.first_error.is_none() {
+            self.first_error = Some(error.clone());
+        }
+        error
+    }
+}
 
 impl State for WitState {
     fn get(&mut self, key: &str) -> Option<Vec<u8>> {
-        state::get(key)
+        self.try_get(key).ok().flatten()
     }
     fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), TooLarge> {
         if value.len() > MAX_VALUE {
             return Err(TooLarge(MAX_VALUE));
         }
-        state::put(key, &value);
+        if let Err(StateError::TooLarge(limit)) = self.try_put(key, value) {
+            return Err(TooLarge(limit));
+        }
         Ok(())
     }
     fn delete(&mut self, key: &str) {
-        state::delete(key)
+        let _ = self.try_delete(key);
+    }
+}
+
+impl TryState for WitState {
+    fn check(&self) -> Result<(), StateError> {
+        self.first_error.clone().map_or(Ok(()), Err)
+    }
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, StateError> {
+        self.check()?;
+        if self.preview {
+            if let Some(value) = self.staged.get(key) {
+                return Ok(value.clone());
+            }
+        }
+        state::get(key).map_err(|error| self.latch(state_error(error)))
+    }
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), StateError> {
+        self.check()?;
+        if value.len() > MAX_VALUE {
+            return Err(StateError::TooLarge(MAX_VALUE));
+        }
+        if self.preview {
+            self.staged.insert(key.to_string(), Some(value));
+            return Ok(());
+        }
+        state::put(key, &value).map_err(|error| self.latch(state_error(error)))
+    }
+    fn try_delete(&mut self, key: &str) -> Result<(), StateError> {
+        self.check()?;
+        if self.preview {
+            self.staged.insert(key.to_string(), None);
+            return Ok(());
+        }
+        state::delete(key).map_err(|error| self.latch(state_error(error)))
+    }
+    fn try_commit(&mut self) -> Result<(), StateError> {
+        self.check()?;
+        if self.preview {
+            return Ok(());
+        }
+        state::commit().map_err(|error| self.latch(state_error(error)))
     }
 }
 
 /// The kernel's `Host` over `streams`, `timers`, `host-info`, the provider and `claude-session`.
 /// Its `new_id` is never called: `call::run` keeps the counter in the call's buffer.
-struct WitHost;
+enum AccessMode {
+    Unavailable,
+    Probe(Rc<RefCell<Option<agent_kernel::manage::AccessQuestion>>>),
+    Granted(agent_kernel::manage::AccessQuestion, String),
+}
+
+struct WitHost {
+    access: AccessMode,
+    effect_error: Option<String>,
+}
+
+impl Default for WitHost {
+    fn default() -> Self {
+        Self {
+            access: AccessMode::Unavailable,
+            effect_error: None,
+        }
+    }
+}
+
+impl WitHost {
+    fn is_probe(&self) -> bool {
+        matches!(self.access, AccessMode::Probe(_))
+    }
+}
 
 impl Host for WitHost {
     fn generation(&mut self) -> u64 {
-        host_info::generation()
+        host_info::generation().unwrap_or(0)
     }
     fn now(&mut self) -> u64 {
         std::time::SystemTime::now()
@@ -56,168 +335,208 @@ impl Host for WitHost {
         unreachable!("call::run counts ids")
     }
     fn timer_after(&mut self, id: &str, delay_ms: u64) {
-        let _ = timers::after(id, delay_ms);
+        if self.is_probe() {
+            return;
+        }
+        if let Err(error) = timers::after(id, delay_ms) {
+            self.effect_error
+                .get_or_insert_with(|| format!("timer after: {error:?}"));
+        }
     }
     fn timer_cancel(&mut self, id: &str) {
-        timers::cancel(id);
+        if self.is_probe() {
+            return;
+        }
+        if let Err(error) = timers::cancel(id) {
+            self.effect_error
+                .get_or_insert_with(|| format!("timer cancel: {error:?}"));
+        }
     }
     fn timer_firing_origin(&mut self) -> Option<String> {
-        timers::firing_origin()
+        timers::firing_origin().ok().flatten()
     }
     /// `caller.connection()` (2.1, watane F-P2): the page's connection, else `none`.
     fn connection(&mut self) -> Option<String> {
-        caller::connection()
+        caller::connection().ok().flatten()
     }
-    /// `agent-access.ask` (2.1): a request, applied after the call commits.
     fn access_ask(
         &mut self,
         q: agent_kernel::manage::AccessQuestion,
     ) -> Result<String, agent_kernel::manage::AccessError> {
-        use crate::watane::host::agent_access as a;
-        use agent_kernel::manage::{AccessError as E, AccessQuestion as Q};
-        let q = match q {
-            Q::Manage => a::Question::Manage,
-            Q::Allow {
-                client,
-                profile,
-                reach,
-            } => a::Question::Allow((client, profile, reach)),
-            Q::Store { profile, text } => a::Question::Store((profile, text)),
-            Q::Remove { profile } => a::Question::Remove(profile),
-        };
-        a::ask(&q).map_err(|e| match e {
-            a::AccessError::NotPage => E::NotPage,
-            a::AccessError::NoMod => E::NoMod,
-            a::AccessError::TooLarge => E::TooLarge,
-            a::AccessError::TooMany => E::TooMany,
-        })
+        match &self.access {
+            AccessMode::Unavailable => Err(agent_kernel::manage::AccessError::NoMod),
+            AccessMode::Probe(question) => {
+                *question.borrow_mut() = Some(q);
+                Err(agent_kernel::manage::AccessError::NoMod)
+            }
+            AccessMode::Granted(expected, id) if &q == expected => Ok(id.clone()),
+            AccessMode::Granted(_, _) => Err(agent_kernel::manage::AccessError::NoMod),
+        }
     }
-    /// The `offers` collect (2.3, W34), in the order the host returns the answers.
     fn offers_profiles(&mut self) -> Vec<agent_kernel::manage::OfferedProfile> {
-        crate::mods::agent::offers::profiles()
-            .into_iter()
-            .map(|o| agent_kernel::manage::OfferedProfile {
-                name: o.name,
-                description: o.description,
-                profile: o.profile,
-            })
-            .collect()
+        Vec::new() // The offers collect is deferred pending the host's 0.2 offering contract.
     }
-    /// A direct stream takes the request on `claude-session`, a `direct: false` one on the
-    /// provider; a `session-error` is ignored, the turn's end comes on the stream (2.1).
-    fn request(&mut self, r: Request) {
-        match r {
-            Request::Turn {
-                stream,
-                direct,
-                input,
-                ..
-            } => {
-                let text = agent_kernel::input_text(&input);
-                let _ = if direct {
-                    claude_session::say(&stream, &text)
-                } else {
-                    provider::say(&stream, &text)
-                };
-            }
-            Request::Interrupt { stream, direct, .. } => {
-                let _ = if direct {
-                    claude_session::interrupt(&stream)
-                } else {
-                    provider::interrupt(&stream)
-                };
-            }
-            Request::Answer {
-                stream,
-                direct,
-                ask,
-                decision,
-                ..
-            } => {
-                let d = map::decision(&decision);
-                let _ = if direct {
-                    claude_session::answer(&stream, &ask, &d)
-                } else {
-                    provider::answer(&stream, &ask, &d)
-                };
-            }
-            Request::Cancel { stream, .. } => {
-                if !stream.is_empty() {
-                    streams::cancel(&stream);
-                }
-            }
+    fn request(&mut self, request: Request) {
+        if self.is_probe() {
+            return;
+        }
+        match request {
+            // The committed Stop is observed by the live drive's checkpoint.
+            // It owns and closes its direct provider/account/tool resources.
+            Request::Cancel { .. } | Request::Interrupt { .. } => {}
+            other => panic!("legacy host request reached the 0.2 wrapper: {other:?}"),
         }
     }
     fn open_stream(&mut self) -> Result<String, StreamError> {
-        streams::open().map_err(map::stream_error)
+        Err(StreamError::UnknownStream)
     }
-    fn start_provider(&mut self, launch: &str, input: &str) -> Result<Started, String> {
-        provider::start(launch, input)
-            .map(|s| Started {
-                stream: s.stream,
-                direct: s.direct,
-            })
-            .map_err(map::start_error)
+    fn start_provider(&mut self, _launch: &str, _input: &str) -> Result<Started, String> {
+        Err("legacy provider start reached the 0.2 wrapper".into())
     }
     fn cancel_stream(&mut self, stream: &str) {
-        streams::cancel(stream);
+        if self.is_probe() {
+            return;
+        }
+        ACCESS_LEASES.with(|leases| {
+            if let Some(handle) = leases.borrow_mut().remove(stream) {
+                handle.abort();
+            }
+        });
     }
-    fn push(&mut self, stream: &str, value: Value) -> Result<(), StreamError> {
-        let bytes = serde_json::to_vec(&value).map_err(|_| StreamError::TooLarge)?;
-        streams::push(stream, &bytes).map_err(map::stream_error)
+    fn push(&mut self, _stream: &str, _value: Value) -> Result<(), StreamError> {
+        Err(StreamError::UnknownStream)
     }
-    fn close_stream(&mut self, stream: &str, outcome: Outcome) {
-        streams::close(stream, &map::outcome(outcome));
+    fn close_stream(&mut self, _stream: &str, _outcome: Outcome) {}
+    fn resume_stream(&mut self, _stream: &str) {}
+    fn https_start(&mut self, _request: &str) -> Result<String, String> {
+        Err("legacy HTTP start reached the 0.2 wrapper".into())
     }
-    fn resume_stream(&mut self, stream: &str) {
-        let _ = streams::resume(stream);
+    fn tools_open(&mut self, _toolsets: &[String]) -> Result<String, String> {
+        Err("legacy toolset open reached the 0.2 wrapper".into())
     }
-    /// `https-stream.start`: an `Err` is the `start-error` as `map::start_error` names it.
-    fn https_start(&mut self, request: &str) -> Result<String, String> {
-        https_stream::start(request).map_err(map::start_error)
-    }
-    fn tools_open(&mut self, toolsets: &[String]) -> Result<String, String> {
-        agent_tools::open(toolsets).map_err(map::tools_error)
-    }
-    fn tools_describe(&mut self, handle: &str) -> Result<Vec<Tool>, String> {
-        agent_tools::describe(handle)
-            .map(|v| {
-                v.into_iter()
-                    .map(|t| Tool {
-                        name: t.name,
-                        description: t.description,
-                        input_schema: t.input_schema,
-                        parallel: t.parallel,
-                        idempotent: t.idempotent,
-                    })
-                    .collect()
-            })
-            .map_err(map::tools_error)
+    fn tools_describe(&mut self, _handle: &str) -> Result<Vec<Tool>, String> {
+        Err("legacy toolset describe reached the 0.2 wrapper".into())
     }
     fn tools_call(
         &mut self,
-        handle: &str,
-        key: &str,
-        tool: &str,
-        args: &str,
+        _handle: &str,
+        _key: &str,
+        _tool: &str,
+        _args: &str,
     ) -> Result<String, String> {
-        agent_tools::call(handle, key, tool, args).map_err(map::tools_error)
+        Err("legacy tool call reached the 0.2 wrapper".into())
     }
-    fn tools_close(&mut self, handle: &str) {
-        agent_tools::close(handle)
-    }
+    fn tools_close(&mut self, _handle: &str) {}
 }
 
 /// Runs one crate call (S32 R1, `call::run`): `Ok` commits its writes, `Err` drops them.
 fn run<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
-    call::run(WitState, WitHost, f).0
+    let (result, _, host) = call::run(WitState::default(), WitHost::default(), f);
+    match (result, host.effect_error) {
+        (Err(error @ KernelError::State(_)), _) => Err(error),
+        (_, Some(cause)) => Err(KernelError::Backend(cause)),
+        (result, None) => result,
+    }
+}
+
+static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
+
+fn access_question(q: agent_kernel::manage::AccessQuestion) -> agent_access::Question {
+    use agent_kernel::manage::AccessQuestion as Q;
+    match q {
+        Q::Manage => agent_access::Question::Manage,
+        Q::Allow {
+            client,
+            profile,
+            reach,
+        } => agent_access::Question::Allow((client, profile, reach)),
+        Q::Store { profile, text } => agent_access::Question::Store((profile, text)),
+        Q::Remove { profile } => agent_access::Question::Remove(profile),
+    }
+}
+
+fn access_error(error: agent_access::AccessError) -> KernelError {
+    use agent_access::AccessError as E;
+    let cause = match error {
+        E::NotPage => "not-page".into(),
+        E::NoMod => "no-mod".into(),
+        E::TooLarge => "too-large".into(),
+        E::TooMany => "too-many".into(),
+        E::Cancelled => "cancelled".into(),
+        E::Refused(code) => format!("refused({})", refusal_name(code)),
+    };
+    KernelError::Backend(cause)
+}
+
+/// A preflight call captures the exact question, then aborts its buffered state.
+/// The real call commits only after the awaited grant is available.
+async fn run_access<T>(
+    f: impl Fn(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+) -> Result<T, KernelError> {
+    let captured = Rc::new(RefCell::new(None));
+    let probe = WitHost {
+        access: AccessMode::Probe(captured.clone()),
+        effect_error: None,
+    };
+    let (_, _, _) = call::run(WitState::preview(), probe, &f);
+    let question = captured.borrow_mut().take();
+    let Some(question) = question else {
+        return run(f);
+    };
+    let mut reader = agent_access::ask(access_question(question.clone()))
+        .await
+        .map_err(access_error)?;
+    let id = format!(
+        "access:{}:{}",
+        host_info::generation().unwrap_or(0),
+        NEXT_ACCESS.fetch_add(1, Ordering::Relaxed)
+    );
+    let host = WitHost {
+        access: AccessMode::Granted(question, id.clone()),
+        effect_error: None,
+    };
+    let (result, _, host) = call::run(WitState::default(), host, f);
+    let result = match host.effect_error {
+        Some(cause) => Err(KernelError::Backend(cause)),
+        None => result,
+    };
+    if result.is_ok() {
+        let (abort, registration) = AbortHandle::new_pair();
+        ACCESS_LEASES.with(|leases| {
+            leases.borrow_mut().insert(id.clone(), abort);
+        });
+        drop(spawn_local(async move {
+            let _ = Abortable::new(
+                async {
+                    while let Some(bytes) = reader.next().await {
+                        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                            let _ = run(|k| {
+                                k.manage_on_item(&id, &value);
+                                Ok(())
+                            });
+                        }
+                    }
+                },
+                registration,
+            )
+            .await;
+            ACCESS_LEASES.with(|leases| {
+                leases.borrow_mut().remove(&id);
+            });
+            let _ = run(|k| {
+                k.manage_on_ended(&id);
+                Ok(())
+            });
+        }));
+    }
+    result
 }
 
 /// 2.3: the owner is `caller.identity()`, never `who()`.
 fn me() -> String {
-    caller::identity()
+    caller::identity().unwrap_or_default()
 }
 
 fn run_client<T>(
@@ -242,8 +561,741 @@ fn run_client_with_page_origin<T>(
     })
 }
 
+fn checkpoint(owner: &str, session: &str, turn: u64) -> Result<DrivePermit, sessions::Error> {
+    run_client(|k| k.drive_checkpoint(owner, session, turn)).map_err(map::error)
+}
+
+fn finish_drive(owner: &str, session: &str, turn: u64, outcome: DriveOutcome) {
+    let _ = run_client(|k| k.drive_end(owner, session, turn, outcome));
+}
+
+/// Keep an awaited host operation fenced by cancellation and the native Stop.
+async fn await_step<T>(
+    operation: impl Future<Output = T>,
+    owner: &str,
+    session: &str,
+    turn: u64,
+) -> Result<T, sessions::Error> {
+    pin_mut!(operation);
+    loop {
+        let wake = async {
+            let cancelled = caller::on_cancel();
+            let tick = monotonic_clock::wait_for(50_000_000);
+            pin_mut!(cancelled, tick);
+            matches!(select(cancelled, tick).await, Either::Left(_))
+        };
+        pin_mut!(wake);
+        match select(operation.as_mut(), wake).await {
+            Either::Left((result, _)) => return Ok(result),
+            Either::Right((true, _)) => {
+                finish_drive(owner, session, turn, DriveOutcome::Interrupted);
+                return Err(sessions::Error::Backend(
+                    "cancelled: caller dropped drive".into(),
+                ));
+            }
+            Either::Right((false, _)) => {
+                role_live_beat(session)?;
+                if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                    return Err(sessions::Error::Backend(format!("turn stopped: {stop:?}")));
+                }
+            }
+        }
+    }
+}
+
+async fn deliver_claude_answers(
+    owner: &str,
+    session: &str,
+    turn: u64,
+    provider_session: &str,
+    immediate: Vec<agent_kernel::AnswerIntent>,
+    delivered: &mut HashSet<String>,
+) -> Result<(), sessions::Error> {
+    let pending =
+        run_client(|k| k.pending_answer_intents(owner, session, turn)).unwrap_or_default();
+    for answer in immediate.into_iter().chain(pending.clone()) {
+        if delivered.contains(&answer.ask) {
+            continue;
+        }
+        // The quota cap's denial is intentionally not stored as an ask. Every
+        // other provider answer must still be pending in the current turn.
+        let quota = matches!(&answer.decision, agent_kernel::AnswerDecision::Deny(reason) if reason == "quota");
+        if !quota {
+            let current = run_client(|k| k.pending_answer_intents(owner, session, turn))
+                .map_err(map::error)?;
+            if !current.contains(&answer) {
+                continue;
+            }
+        }
+        let decision = match answer.decision {
+            agent_kernel::AnswerDecision::Allow(input) => {
+                crate::watane::host::claude_types::Decision::Allow(input)
+            }
+            agent_kernel::AnswerDecision::Deny(reason) => {
+                crate::watane::host::claude_types::Decision::Deny(reason)
+            }
+            agent_kernel::AnswerDecision::None => crate::watane::host::claude_types::Decision::None,
+        };
+        if let Err(error) = await_step(
+            provider::answer(provider_session.to_string(), answer.ask.clone(), decision),
+            owner,
+            session,
+            turn,
+        )
+        .await?
+        {
+            let cause = format!("provider answer: {error:?}");
+            finish_drive(owner, session, turn, DriveOutcome::Failed(cause.clone()));
+            return Err(sessions::Error::Backend(cause));
+        }
+        delivered.insert(answer.ask);
+    }
+    Ok(())
+}
+
+async fn drive_claude(
+    owner: &str,
+    intent: &agent_kernel::DriveIntent,
+) -> Result<(), sessions::Error> {
+    let session = &intent.session;
+    let turn = intent.turn;
+    if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+        return match stop {
+            Stop::Completed => Ok(()),
+            other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+        };
+    }
+    let launch = intent
+        .launch
+        .as_deref()
+        .ok_or_else(|| sessions::Error::Backend("the Claude drive has no launch".into()))?;
+    let input = agent_kernel::input_text(&intent.input);
+    let started = async {
+        provider::start(launch.to_string(), input)
+            .await
+            .map(|started| (started.session, started.direct))
+            .map_err(map::start_error)
+    };
+    let started = await_step(started, owner, session, turn).await?;
+    let (provider_session, direct) = match started {
+        Ok(provider_session) => provider_session,
+        Err(cause) => {
+            finish_drive(owner, session, turn, DriveOutcome::Failed(cause.clone()));
+            return Err(sessions::Error::Backend(cause));
+        }
+    };
+    let result: Result<(), sessions::Error> = async {
+        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+            return match stop {
+                Stop::Completed => Ok(()),
+                other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+            };
+        }
+        let mut events = await_step(
+            provider::events(provider_session.clone()),
+            owner,
+            session,
+            turn,
+        )
+        .await?;
+        let mut adapter = if direct {
+            agent_kernel::adapters::claude::ClaudeAdapter::new()
+        } else {
+            agent_kernel::adapters::claude::ClaudeAdapter::checked()
+        };
+        let mut delivered = HashSet::new();
+        let mut saw_event = false;
+        loop {
+            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                return match stop {
+                    Stop::Completed => Ok(()),
+                    other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                };
+            }
+            let next = events.next();
+            let wake = async {
+                let cancelled = caller::on_cancel();
+                let tick = monotonic_clock::wait_for(50_000_000);
+                pin_mut!(cancelled, tick);
+                matches!(select(cancelled, tick).await, Either::Left(_))
+            };
+            pin_mut!(next, wake);
+            let bytes = match select(next, wake).await {
+                Either::Left((bytes, _)) => bytes,
+                Either::Right((false, _)) => {
+                    role_live_beat(session)?;
+                    deliver_claude_answers(
+                        owner,
+                        session,
+                        turn,
+                        &provider_session,
+                        vec![],
+                        &mut delivered,
+                    )
+                    .await?;
+                    continue;
+                }
+                Either::Right((true, _)) => {
+                    finish_drive(owner, session, turn, DriveOutcome::Interrupted);
+                    return Err(sessions::Error::Backend(
+                        "cancelled: caller dropped drive".into(),
+                    ));
+                }
+            };
+            let Some(bytes) = bytes else { break };
+            saw_event = true;
+            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                return match stop {
+                    Stop::Completed => Ok(()),
+                    other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                };
+            }
+            if let Ok(item) = serde_json::from_slice::<Value>(&bytes) {
+                let kind = item.get("type").and_then(Value::as_str);
+                if matches!(kind, Some("provider-ended" | "error")) {
+                    let cause = item
+                        .get(if kind == Some("error") {
+                            "code"
+                        } else {
+                            "cause"
+                        })
+                        .and_then(Value::as_str)
+                        .unwrap_or("unreadable")
+                        .to_owned();
+                    finish_drive(
+                        owner,
+                        session,
+                        turn,
+                        DriveOutcome::ProviderEnded {
+                            cause: Some(cause.clone()),
+                        },
+                    );
+                    return Err(sessions::Error::Backend(cause));
+                }
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let facts = facts(&bytes);
+            let events: Vec<ProviderEvent> = if facts.is_empty() {
+                unread_init(&bytes)
+                    .then_some(ProviderEvent::Folder(None))
+                    .into_iter()
+                    .chain(
+                        adapter
+                            .line(&bytes, now)
+                            .into_iter()
+                            .map(ProviderEvent::Out),
+                    )
+                    .collect()
+            } else {
+                facts
+                    .into_iter()
+                    .map(|fact| match fact {
+                        Fact::Workspace(workspace) => ProviderEvent::Workspace(workspace),
+                        Fact::ConsentPending(what) => ProviderEvent::Consent(Some(what)),
+                        Fact::Session(uuid) => ProviderEvent::ClaudeSession(uuid),
+                        Fact::Folder(folder) => ProviderEvent::Folder(folder),
+                    })
+                    .collect()
+            };
+            for event in events {
+                let called = run_client(|k| {
+                    k.drive_claude_event_with_owner(owner, session, turn, event, false)
+                })
+                .map_err(map::error)?;
+                deliver_claude_answers(
+                    owner,
+                    session,
+                    turn,
+                    &provider_session,
+                    called.value,
+                    &mut delivered,
+                )
+                .await?;
+            }
+            role_live_beat(session)?;
+            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                return match stop {
+                    Stop::Completed => Ok(()),
+                    other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                };
+            }
+        }
+        let cause = if saw_event {
+            "provider-ended"
+        } else {
+            "provider-unavailable"
+        };
+        finish_drive(
+            owner,
+            session,
+            turn,
+            DriveOutcome::ProviderEnded {
+                cause: Some(cause.into()),
+            },
+        );
+        Err(sessions::Error::Backend(cause.into()))
+    }
+    .await;
+    // On caller cancellation Watane cancels descendant work, including the returned
+    // events task and its host-owned Claude session. A new async mod call from this task
+    // cannot complete, so awaiting provider::interrupt here would strand the role key.
+    // Other non-completed exits still explicitly interrupt the provider session.
+    if result.is_err() && !caller::cancelled() {
+        let _ = provider::interrupt(provider_session).await;
+    }
+    result
+}
+
+fn http_request(intent: &str) -> Result<(String, HttpRequest), sessions::Error> {
+    let value: Value = serde_json::from_str(intent)
+        .map_err(|e| sessions::Error::Backend(format!("request: {e}")))?;
+    let url = value["url"]
+        .as_str()
+        .ok_or_else(|| sessions::Error::Backend("request: url".into()))?;
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| sessions::Error::Backend("request: scheme".into()))?;
+    let (authority, path) = rest
+        .split_once('/')
+        .ok_or_else(|| sessions::Error::Backend("request: path".into()))?;
+    let account = value["account"].as_str().unwrap_or("openai").to_string();
+    let body = value["body"]
+        .as_str()
+        .ok_or_else(|| sessions::Error::Backend("request: body".into()))?
+        .as_bytes()
+        .to_vec();
+    let headers = Fields::new();
+    if let Some(fields) = value["headers"].as_object() {
+        for (name, value) in fields {
+            let text = value
+                .as_str()
+                .ok_or_else(|| sessions::Error::Backend("request: header".into()))?;
+            headers
+                .append(name, text.as_bytes())
+                .map_err(|e| sessions::Error::Backend(format!("request header: {e:?}")))?;
+        }
+    }
+    let (trailers_writer, trailers) = crate::wit_future::new(|| Ok(None));
+    drop(trailers_writer);
+    let (mut writer, reader) = crate::wit_stream::new::<u8>();
+    drop(spawn_local(async move {
+        let _ = writer.write_all(body).await;
+    }));
+    let (request, _sent) = HttpRequest::new(headers, Some(reader), trailers, None);
+    request
+        .set_method(&Method::Post)
+        .map_err(|e| sessions::Error::Backend(format!("request method: {e:?}")))?;
+    request
+        .set_scheme(Some(match scheme {
+            "https" => &Scheme::Https,
+            "http" => &Scheme::Http,
+            _ => return Err(sessions::Error::Backend("request: scheme".into())),
+        }))
+        .map_err(|e| sessions::Error::Backend(format!("request scheme: {e:?}")))?;
+    request
+        .set_authority(Some(authority))
+        .map_err(|e| sessions::Error::Backend(format!("request authority: {e:?}")))?;
+    request
+        .set_path_with_query(Some(&format!("/{path}")))
+        .map_err(|e| sessions::Error::Backend(format!("request path: {e:?}")))?;
+    Ok((account, request))
+}
+
+fn sse_data(frame: &[u8]) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    for line in frame.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Some(rest) = line.strip_prefix(b"data:") {
+            if !data.is_empty() {
+                data.push(b'\n');
+            }
+            data.extend_from_slice(rest.strip_prefix(b" ").unwrap_or(rest));
+        }
+    }
+    (!data.is_empty() && data != b"[DONE]").then_some(data)
+}
+
+fn account_error(error: accounts::Error) -> String {
+    use accounts::Error as E;
+    match error {
+        E::Destination => "destination".into(),
+        E::ForbiddenHeader(name) => format!("forbidden-header({name})"),
+        E::TooLarge => "too-large".into(),
+        E::NoApp => "no-app".into(),
+        E::NoAccount => "no-account".into(),
+        E::ConsentRefused(what) => format!("consent-refused({what})"),
+        E::Gone => "gone".into(),
+        E::Failed(cause) => format!("failed({cause})"),
+        E::Http(code) => format!("http({code:?})"),
+        E::Refused(code) => format!("refused({})", refusal_name(code)),
+    }
+}
+
+fn tool_failure(error: agent_tools::ToolsError) -> ToolFailure {
+    use agent_tools::ToolsError as E;
+    match error {
+        E::NotGranted => ToolFailure {
+            code: "not-granted".into(),
+            message: "toolset not granted".into(),
+        },
+        E::UnknownTool => ToolFailure {
+            code: "unknown-tool".into(),
+            message: "unknown tool".into(),
+        },
+        E::NotYours => ToolFailure {
+            code: "not-yours".into(),
+            message: "toolset is not owned by this caller".into(),
+        },
+        E::ConsentRefused(what) => ToolFailure {
+            code: "consent-refused".into(),
+            message: what,
+        },
+        E::Cancelled => ToolFailure {
+            code: "cancelled".into(),
+            message: "tool call cancelled".into(),
+        },
+        E::Refused(code) => ToolFailure {
+            code: "refused".into(),
+            message: refusal_name(code).into(),
+        },
+    }
+}
+
+async fn drive_openai(
+    owner: &str,
+    intent: &agent_kernel::DriveIntent,
+) -> Result<(), sessions::Error> {
+    let session = &intent.session;
+    let turn = intent.turn;
+    let mut next = intent
+        .request
+        .clone()
+        .map(OpenAiNext::Request)
+        .unwrap_or(OpenAiNext::AwaitTools);
+    let mut toolset: Option<agent_tools::Toolset> = None;
+    loop {
+        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+            return match stop {
+                Stop::Completed => Ok(()),
+                other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+            };
+        }
+        let request_json = match next {
+            OpenAiNext::Request(request) => request,
+            OpenAiNext::Done => return Ok(()),
+            OpenAiNext::WaitUntil(until) => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                await_step(
+                    monotonic_clock::wait_for(until.saturating_sub(now).saturating_mul(1_000_000)),
+                    owner,
+                    session,
+                    turn,
+                )
+                .await?;
+                let resumed = run_client(|k| k.drive_openai_end(owner, session, turn, None))
+                    .map_err(map::error)?;
+                next = resumed.value.unwrap_or(OpenAiNext::Done);
+                continue;
+            }
+            OpenAiNext::AwaitTools => {
+                if toolset.is_none() {
+                    let names = run_client(|k| k.toolset_begin(owner, session, turn))
+                        .map_err(map::error)?;
+                    if let Some(names) = names {
+                        let opening = match agent_tools::open(&names) {
+                            Ok(opening) => opening,
+                            Err(error) => {
+                                let cause = map::tools_error(error);
+                                let called =
+                                    run_client(|k| k.toolset_failed(owner, session, turn, &cause))
+                                        .map_err(map::error)?;
+                                next = called.value.unwrap_or(OpenAiNext::Done);
+                                continue;
+                            }
+                        };
+                        let owner_progress = owner.to_string();
+                        let session_progress = session.to_string();
+                        drop(spawn_local(async move {
+                            let mut progress = opening.progress;
+                            while let Some(item) = progress.next().await {
+                                let crate::watane::host::claude_types::Progress::ConsentPending(
+                                    what,
+                                ) = item;
+                                let _ = run_client(|k| {
+                                    k.toolset_progress(
+                                        &owner_progress,
+                                        &session_progress,
+                                        turn,
+                                        &what,
+                                    )
+                                });
+                            }
+                        }));
+                        let opened =
+                            match await_step(async { opening.toolset.await }, owner, session, turn)
+                                .await?
+                            {
+                                Ok(opened) => opened,
+                                Err(error) => {
+                                    let cause = map::tools_error(error);
+                                    let called = run_client(|k| {
+                                        k.toolset_failed(owner, session, turn, &cause)
+                                    })
+                                    .map_err(map::error)?;
+                                    next = called.value.unwrap_or(OpenAiNext::Done);
+                                    continue;
+                                }
+                            };
+                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                            return match stop {
+                                Stop::Completed => Ok(()),
+                                other => Err(sessions::Error::Backend(format!(
+                                    "turn stopped: {other:?}"
+                                ))),
+                            };
+                        }
+                        let tools = match opened.describe() {
+                            Ok(tools) => tools
+                                .into_iter()
+                                .map(|tool| Tool {
+                                    name: tool.name,
+                                    description: tool.description,
+                                    input_schema: tool.input_schema,
+                                    parallel: tool.parallel,
+                                    idempotent: tool.idempotent,
+                                })
+                                .collect(),
+                            Err(error) => {
+                                let cause = map::tools_error(error);
+                                let called =
+                                    run_client(|k| k.toolset_failed(owner, session, turn, &cause))
+                                        .map_err(map::error)?;
+                                next = called.value.unwrap_or(OpenAiNext::Done);
+                                continue;
+                            }
+                        };
+                        let described =
+                            run_client(|k| k.toolset_described(owner, session, turn, tools))
+                                .map_err(map::error)?;
+                        toolset = Some(opened);
+                        next = described.value.unwrap_or(OpenAiNext::Done);
+                        continue;
+                    }
+                }
+                let ready =
+                    run_client(|k| k.tool_calls_ready(owner, session, turn)).map_err(map::error)?;
+                if ready.value.is_empty() {
+                    let resumed = run_client(|k| k.drive_openai_end(owner, session, turn, None))
+                        .map_err(map::error)?;
+                    next = resumed.value.unwrap_or(OpenAiNext::Done);
+                    continue;
+                }
+                let mut continuation = None;
+                for call in ready.value {
+                    if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                        return match stop {
+                            Stop::Completed => Ok(()),
+                            other => {
+                                Err(sessions::Error::Backend(format!("turn stopped: {other:?}")))
+                            }
+                        };
+                    }
+                    let result = if let Some(opened) = &toolset {
+                        await_step(
+                            opened.call(call.key, call.tool, call.args),
+                            owner,
+                            session,
+                            turn,
+                        )
+                        .await?
+                        .map_err(tool_failure)
+                    } else {
+                        Err(ToolFailure {
+                            code: "not-granted".into(),
+                            message: "no toolset is open".into(),
+                        })
+                    };
+                    let ended = run_client(|k| {
+                        k.tool_call_end(owner, session, turn, &call.call_id, result)
+                    })
+                    .map_err(map::error)?;
+                    if ended.value.is_some() {
+                        continuation = ended.value;
+                    }
+                }
+                next = continuation.unwrap_or(OpenAiNext::AwaitTools);
+                continue;
+            }
+        };
+        let (account, request) = http_request(&request_json)?;
+        let sending = match accounts::send(&account, request) {
+            Ok(sending) => sending,
+            Err(error) => {
+                let cause = account_error(error);
+                let called = run_client(|k| k.drive_openai_end(owner, session, turn, Some(&cause)))
+                    .map_err(map::error)?;
+                next = called.value.unwrap_or(OpenAiNext::Done);
+                continue;
+            }
+        };
+        let owner_progress = owner.to_string();
+        let session_progress = session.to_string();
+        drop(spawn_local(async move {
+            let mut progress = sending.progress;
+            while let Some(item) = progress.next().await {
+                let crate::watane::host::claude_types::Progress::ConsentPending(what) = item;
+                let _ = run_client(|k| {
+                    k.drive_openai_progress(&owner_progress, &session_progress, turn, &what)
+                });
+            }
+        }));
+        let response = await_step(async { sending.response.await }, owner, session, turn).await?;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                let cause = account_error(error);
+                let called = run_client(|k| k.drive_openai_end(owner, session, turn, Some(&cause)))
+                    .map_err(map::error)?;
+                next = called.value.unwrap_or(OpenAiNext::Done);
+                continue;
+            }
+        };
+        let status = response.get_status_code();
+        let content_type = response
+            .get_headers()
+            .get("content-type")
+            .first()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
+        let head = run_client(|k| k.drive_openai_head(owner, session, turn, status, &content_type))
+            .map_err(map::error)?;
+        if let Some(continuation) = head.value {
+            next = continuation;
+            continue;
+        }
+        let (done_writer, done) = crate::wit_future::new(|| Ok(()));
+        drop(done_writer);
+        let (mut body, trailers) = Response::consume_body(response, done);
+        let mut frame = Vec::new();
+        let mut continuation = None;
+        loop {
+            let byte = await_step(body.next(), owner, session, turn).await?;
+            let Some(byte) = byte else { break };
+            frame.push(byte);
+            role_live_beat(session)?;
+            if frame.len() > 2_000_000 {
+                continuation = Some(
+                    run_client(|k| {
+                        k.drive_openai_end(owner, session, turn, Some("response-too-large"))
+                    })
+                    .map_err(map::error)?
+                    .value
+                    .unwrap_or(OpenAiNext::Done),
+                );
+                break;
+            }
+            if !(frame.ends_with(b"\n\n") || frame.ends_with(b"\r\n\r\n")) {
+                continue;
+            }
+            let data = if (200..300).contains(&status) {
+                sse_data(&frame)
+            } else {
+                Some(std::mem::take(&mut frame))
+            };
+            frame.clear();
+            if let Some(data) = data {
+                let called = run_client(|k| k.drive_openai_event(owner, session, turn, &data))
+                    .map_err(map::error)?;
+                if called.value.is_some() {
+                    continuation = called.value;
+                    break;
+                }
+            }
+        }
+        drop(body);
+        drop(trailers);
+        if let Some(step) = continuation {
+            next = step;
+            continue;
+        }
+        if !frame.is_empty() {
+            let data = if (200..300).contains(&status) {
+                sse_data(&frame)
+            } else {
+                Some(frame)
+            };
+            if let Some(data) = data {
+                let called = run_client(|k| k.drive_openai_event(owner, session, turn, &data))
+                    .map_err(map::error)?;
+                if let Some(step) = called.value {
+                    next = step;
+                    continue;
+                }
+            }
+        }
+        let called =
+            run_client(|k| k.drive_openai_end(owner, session, turn, None)).map_err(map::error)?;
+        next = called.value.unwrap_or(OpenAiNext::Done);
+    }
+}
+
+async fn drive_session(owner: &str, session: &str) -> Result<(), sessions::Error> {
+    let intent = run_client(|k| k.drive_begin(owner, session)).map_err(map::error)?;
+    drive_intent(owner, &intent).await
+}
+
+async fn drive_intent(
+    owner: &str,
+    intent: &agent_kernel::DriveIntent,
+) -> Result<(), sessions::Error> {
+    let session = &intent.session;
+    let result = match intent.backend {
+        Backend::Claude => drive_claude(owner, intent).await,
+        Backend::Openai => drive_openai(owner, intent).await,
+    };
+    if let Err(error) = &result {
+        finish_drive(
+            owner,
+            session,
+            intent.turn,
+            DriveOutcome::Failed(map::drive_error_cause(error)),
+        );
+    }
+    result
+}
+
+fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
+    match error {
+        sessions::Error::Backend(cause)
+            if matches!(
+                cause.as_str(),
+                "no-binary"
+                    | "gone"
+                    | "no-app"
+                    | "no-account"
+                    | "destination"
+                    | "provider-unavailable"
+            ) =>
+        {
+            agent_kernel::RoleFailure::Unavailable(cause)
+        }
+        sessions::Error::Backend(cause) => agent_kernel::RoleFailure::Failed(cause),
+        sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(
+            map::drive_error_cause(&sessions::Error::Refused(refusals)),
+        ),
+        sessions::Error::Quota => agent_kernel::RoleFailure::Unavailable("quota".into()),
+        other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
+    }
+}
+
 impl sessions::Guest for Export {
-    fn start(
+    async fn start(
         key: String,
         profile: String,
         overlay: String,
@@ -253,7 +1305,7 @@ impl sessions::Guest for Export {
             .map(|c| c.value)
             .map_err(map::error)
     }
-    fn start_in_folder(
+    async fn start_in_folder(
         key: String,
         profile: String,
         overlay: String,
@@ -265,15 +1317,106 @@ impl sessions::Guest for Export {
             .map_err(map::error)
     }
 
+    async fn role_turn(
+        key: String,
+        profile: String,
+        text: String,
+    ) -> Result<sessions::RoleAnswer, sessions::RoleError> {
+        let owner = me();
+        let begin = run_client(|k| k.role_turn_begin_step(&owner, &key, &profile, &text))
+            .map_err(map::role_step_error)?
+            .map_err(map::role_failure)?;
+        match begin {
+            agent_kernel::RoleBegin::Replay(result) => {
+                result.map(map::role_answer).map_err(map::role_failure)
+            }
+            agent_kernel::RoleBegin::Pending { session, turn, .. } => {
+                let claim = run_client(|k| k.role_drive_begin(&owner, &session));
+                let result = match claim {
+                    Ok(intent) => {
+                        if intent.turn != turn {
+                            return Err(sessions::RoleError::Failed(
+                                "role turn claim changed".into(),
+                            ));
+                        }
+                        let driven = match role_live_begin(&owner, &key, &session, turn) {
+                            Ok(()) => drive_intent(&owner, &intent).await,
+                            Err(error) => {
+                                finish_drive(
+                                    &owner,
+                                    &session,
+                                    turn,
+                                    DriveOutcome::Failed(format!("{error:?}")),
+                                );
+                                Err(error)
+                            }
+                        };
+                        let result = match driven {
+                            Ok(()) => {
+                                run_client(|k| Ok(k.role_turn_final_text(&owner, &session, turn)))
+                                    .map_err(map::role_step_error)?
+                            }
+                            Err(error) => Err(role_drive_error(error)),
+                        };
+                        let finished = run_client(|k| {
+                            k.role_turn_finish_step(&owner, &key, &session, turn, result)
+                        });
+                        if finished.is_ok() {
+                            role_live_finish(&session);
+                        }
+                        return finished
+                            .map_err(map::role_step_error)?
+                            .map(map::role_answer)
+                            .map_err(map::role_failure);
+                    }
+                    Err(KernelError::Busy(_)) => {
+                        // Another invocation owns the pending key's drive. Wait for its
+                        // same-step terminal result without claiming another provider call.
+                        loop {
+                            let replay = run_client(|k| {
+                                k.role_turn_begin_step(&owner, &key, &profile, &text)
+                            })
+                            .map_err(map::role_step_error)?
+                            .map_err(map::role_failure)?;
+                            if let agent_kernel::RoleBegin::Replay(result) = replay {
+                                return result.map(map::role_answer).map_err(map::role_failure);
+                            }
+                            let delay = monotonic_clock::wait_for(50_000_000);
+                            let cancelled = caller::on_cancel();
+                            pin_mut!(delay, cancelled);
+                            if matches!(select(delay, cancelled).await, Either::Right(_)) {
+                                return Err(sessions::RoleError::Failed(
+                                    "cancelled: caller dropped role turn".into(),
+                                ));
+                            }
+                        }
+                    }
+                    Err(KernelError::Capacity(reason)) => {
+                        Err(agent_kernel::RoleFailure::Unavailable(reason))
+                    }
+                    Err(error) => Err(role_drive_error(map::error(error))),
+                };
+                run_client(|k| k.role_turn_finish_step(&owner, &key, &session, turn, result))
+                    .map_err(map::role_step_error)?
+                    .map(map::role_answer)
+                    .map_err(map::role_failure)
+            }
+        }
+    }
+
+    async fn drive(session: String) -> Result<(), sessions::Error> {
+        drive_session(&me(), &session).await
+    }
+
     /// 9.1, 9.2: by profile name, as `start` would check it.
-    fn check(profile: String, overlay: String) -> Vec<sessions::Refusal> {
+    async fn check(profile: String, overlay: String) -> Vec<sessions::Refusal> {
         run_client(|k| Ok(k.check_named(&me(), &profile, &overlay)))
             .unwrap_or_default()
             .into_iter()
             .map(map::refusal)
             .collect()
     }
-    fn profiles() -> Vec<sessions::ProfileInfo> {
+    async fn profiles() -> Vec<sessions::ProfileInfo> {
         run_client(|k| Ok(k.profiles(&me())))
             .unwrap_or_default()
             .into_iter()
@@ -284,21 +1427,115 @@ impl sessions::Guest for Export {
             })
             .collect()
     }
-    /// `caps` is not used in stage A: the crate's `attach` takes no capabilities.
-    fn attach(
-        session: String,
-        after: u64,
-        _caps: String,
-    ) -> Result<streams::StreamId, sessions::Error> {
-        match run_client(|k| k.attach(&me(), &session, after)) {
-            Ok(c) => match c.value {
-                Attached::Live { stream } => Ok(stream),
-                Attached::Behind { through } => Err(sessions::Error::Behind(through)),
-            },
-            Err(e) => Err(map::error(e)),
-        }
+    /// Direct attachment replays committed entries and returns an in-band error on refusal.
+    async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
+        let owner = me();
+        let snapshot_only =
+            serde_json::from_str::<Value>(&caps).is_ok_and(|value| value["snapshot"] == true);
+        let snapshot = run_client(|k| k.attach_snapshot(&owner, &session, after));
+        let (mut writer, reader) = crate::wit_stream::new();
+        drop(spawn_local(async move {
+            let mut cursor = after;
+            let mut last_turn = None;
+            let mut last_queue = None;
+            let mut last_usage = None;
+            let items = match snapshot {
+                Ok(snapshot) => {
+                    cursor = snapshot.through;
+                    last_turn = Some(snapshot.turn.to_json());
+                    last_queue = Some(snapshot.queue.clone());
+                    last_usage = snapshot.usage.clone();
+                    let mut items: Vec<Value> = snapshot.replay.iter()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .map(|entry| serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}}))
+                        .collect();
+                    items.push(serde_json::json!({"_meta":{"watane":{"type":"synced","through":snapshot.through}}}));
+                    items.push(serde_json::json!({"_meta":{"watane":{"type":"turn","state":snapshot.turn.to_json()}}}));
+                    items.push(serde_json::json!({"_meta":{"watane":snapshot.queue}}));
+                    if let Some(usage) = snapshot.usage {
+                        items.push(serde_json::json!({"_meta":{"watane":usage}}));
+                    }
+                    items
+                }
+                Err(error) => {
+                    vec![serde_json::json!({"_meta":{"watane":map::attach_error(error)}})]
+                }
+            };
+            for item in items {
+                let Ok(bytes) = serde_json::to_vec(&item) else {
+                    break;
+                };
+                if writer.write_one(bytes).await.is_some() {
+                    return;
+                }
+            }
+            if snapshot_only || last_turn.is_none() {
+                return;
+            }
+            loop {
+                monotonic_clock::wait_for(50_000_000).await;
+                if caller::cancelled() || state::commit().is_err() {
+                    break;
+                }
+                let snapshot = match run_client(|k| k.attach_snapshot(&owner, &session, cursor)) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        let value =
+                            serde_json::json!({"_meta":{"watane":map::attach_error(error)}});
+                        if let Ok(bytes) = serde_json::to_vec(&value) {
+                            let _ = writer.write_one(bytes).await;
+                        }
+                        break;
+                    }
+                };
+                for line in &snapshot.replay {
+                    if let Ok(entry) = serde_json::from_str::<Value>(line) {
+                        let value =
+                            serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}});
+                        if let Ok(bytes) = serde_json::to_vec(&value) {
+                            if writer.write_one(bytes).await.is_some() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                cursor = snapshot.through;
+                let turn = snapshot.turn.to_json();
+                if last_turn.as_ref() != Some(&turn) {
+                    last_turn = Some(turn.clone());
+                    let value =
+                        serde_json::json!({"_meta":{"watane":{"type":"turn","state":turn}}});
+                    if let Ok(bytes) = serde_json::to_vec(&value) {
+                        if writer.write_one(bytes).await.is_some() {
+                            return;
+                        }
+                    }
+                }
+                if last_queue.as_ref() != Some(&snapshot.queue) {
+                    last_queue = Some(snapshot.queue.clone());
+                    let value = serde_json::json!({"_meta":{"watane":snapshot.queue}});
+                    if let Ok(bytes) = serde_json::to_vec(&value) {
+                        if writer.write_one(bytes).await.is_some() {
+                            return;
+                        }
+                    }
+                }
+                if last_usage != snapshot.usage {
+                    last_usage = snapshot.usage.clone();
+                    if let Some(usage) = snapshot.usage {
+                        let value = serde_json::json!({"_meta":{"watane":usage}});
+                        if let Ok(bytes) = serde_json::to_vec(&value) {
+                            if writer.write_one(bytes).await.is_some() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }));
+        reader
     }
-    fn read(
+    async fn read(
         session: String,
         after: u64,
         before: Option<u64>,
@@ -311,12 +1548,12 @@ impl sessions::Guest for Export {
             })
             .map_err(map::error)
     }
-    fn say(session: String, key: String, input: String) -> Result<u64, sessions::Error> {
+    async fn say(session: String, key: String, input: String) -> Result<u64, sessions::Error> {
         run_client(|k| k.say(&me(), &session, &key, &input))
             .map(|c| c.value)
             .map_err(map::error)
     }
-    fn answer(
+    async fn answer(
         session: String,
         key: String,
         ask: String,
@@ -326,15 +1563,18 @@ impl sessions::Guest for Export {
             .map(|_| ())
             .map_err(map::error)
     }
-    fn interrupt(session: String, replacement: Option<String>) -> Result<(), sessions::Error> {
+    async fn interrupt(
+        session: String,
+        replacement: Option<String>,
+    ) -> Result<(), sessions::Error> {
         run_client(|k| k.interrupt(&me(), &session, replacement.as_deref()))
             .map(|_| ())
             .map_err(map::error)
     }
-    fn cancel(session: String) {
+    async fn cancel(session: String) {
         let _ = run_client(|k| k.cancel(&me(), &session));
     }
-    fn list(
+    async fn list(
         after: Option<String>,
         max: u32,
     ) -> Result<Vec<sessions::SessionInfo>, sessions::Error> {
@@ -354,13 +1594,13 @@ impl sessions::Guest for Export {
             })
             .map_err(map::error)
     }
-    fn rename(session: String, title: String) -> Result<(), sessions::Error> {
+    async fn rename(session: String, title: String) -> Result<(), sessions::Error> {
         run_client(|k| k.rename(&me(), &session, &title)).map_err(map::error)
     }
-    fn delete(session: String) -> Result<(), sessions::Error> {
+    async fn delete(session: String) -> Result<(), sessions::Error> {
         run_client(|k| k.delete(&me(), &session)).map_err(map::error)
     }
-    fn queued(session: String) -> Result<Vec<sessions::QueuedInput>, sessions::Error> {
+    async fn queued(session: String) -> Result<Vec<sessions::QueuedInput>, sessions::Error> {
         run_client(|k| k.queued(&me(), &session))
             .map(|v| {
                 v.into_iter()
@@ -372,12 +1612,12 @@ impl sessions::Guest for Export {
             })
             .map_err(map::error)
     }
-    fn unqueue(session: String, n: u64) -> Result<(), sessions::Error> {
+    async fn unqueue(session: String, n: u64) -> Result<(), sessions::Error> {
         run_client(|k| k.unqueue(&me(), &session, n))
             .map(|_| ())
             .map_err(map::error)
     }
-    fn take_back(session: String, allow: String) -> Result<(), sessions::Error> {
+    async fn take_back(session: String, allow: String) -> Result<(), sessions::Error> {
         run_client(|k| k.take_back(&me(), &session, &allow))
             .map(|_| ())
             .map_err(map::error)
@@ -386,13 +1626,15 @@ impl sessions::Guest for Export {
 
 /// 2.3 `manage`: each function is the crate's, with `caller.identity()` as the caller (9.10).
 impl manage::Guest for Export {
-    fn open() -> Result<String, sessions::Error> {
-        run(|k| k.manage_open(&me())).map_err(map::error)
+    async fn open() -> Result<String, sessions::Error> {
+        run_access(|k| k.manage_open(&me()))
+            .await
+            .map_err(map::error)
     }
-    fn close() -> Result<(), sessions::Error> {
+    async fn close() -> Result<(), sessions::Error> {
         run(|k| k.manage_close(&me())).map_err(map::error)
     }
-    fn profiles(
+    async fn profiles(
         after: Option<String>,
         max: u32,
     ) -> Result<Vec<manage::StoredProfile>, sessions::Error> {
@@ -400,16 +1642,20 @@ impl manage::Guest for Export {
             .map(|v| v.into_iter().map(map::stored_profile).collect())
             .map_err(map::error)
     }
-    fn profile(name: String) -> Result<String, sessions::Error> {
+    async fn profile(name: String) -> Result<String, sessions::Error> {
         run(|k| k.manage_profile(&me(), &name)).map_err(map::error)
     }
-    fn put_profile(name: String, profile: String) -> Result<String, sessions::Error> {
-        run(|k| k.manage_put_profile(&me(), &name, &profile)).map_err(map::error)
+    async fn put_profile(name: String, profile: String) -> Result<String, sessions::Error> {
+        run_access(|k| k.manage_put_profile(&me(), &name, &profile))
+            .await
+            .map_err(map::error)
     }
-    fn delete_profile(name: String) -> Result<(), sessions::Error> {
-        run(|k| k.manage_delete_profile(&me(), &name)).map_err(map::error)
+    async fn delete_profile(name: String) -> Result<(), sessions::Error> {
+        run_access(|k| k.manage_delete_profile(&me(), &name))
+            .await
+            .map_err(map::error)
     }
-    fn clients(
+    async fn clients(
         after: Option<String>,
         max: u32,
     ) -> Result<Vec<manage::ClientInfo>, sessions::Error> {
@@ -417,60 +1663,37 @@ impl manage::Guest for Export {
             .map(|v| v.into_iter().map(map::client_info).collect())
             .map_err(map::error)
     }
-    fn forget(client: String) -> Result<(), sessions::Error> {
+    async fn forget(client: String) -> Result<(), sessions::Error> {
         run(|k| k.manage_forget(&me(), &client)).map_err(map::error)
     }
-    fn allow(client: String, profile: String) -> Result<(), sessions::Error> {
-        run(|k| k.manage_allow(&me(), &client, &profile)).map_err(map::error)
-    }
-    fn withdraw(client: String, profile: String) -> Result<u32, sessions::Error> {
-        run(|k| k.manage_withdraw(&me(), &client, &profile)).map_err(map::error)
-    }
-    fn offers(after: u32, max: u32) -> Result<Vec<manage::OfferInfo>, sessions::Error> {
-        run(|k| k.manage_offers(&me(), after, max))
-            .map(|v| v.into_iter().map(map::offer_info).collect())
+    async fn allow(client: String, profile: String) -> Result<(), sessions::Error> {
+        run_access(|k| k.manage_allow(&me(), &client, &profile))
+            .await
             .map_err(map::error)
     }
-    fn offer_text(offer: String, digest: String) -> Result<String, sessions::Error> {
-        run(|k| k.manage_offer_text(&me(), &offer, &digest)).map_err(map::error)
+    async fn withdraw(client: String, profile: String) -> Result<u32, sessions::Error> {
+        run(|k| k.manage_withdraw(&me(), &client, &profile)).map_err(map::error)
     }
-    fn adopt(offer: String, digest: String, as_: String) -> Result<String, sessions::Error> {
-        run(|k| k.manage_adopt(&me(), &offer, &digest, &as_)).map_err(map::error)
+    async fn offers(after: u32, max: u32) -> Result<Vec<manage::OfferInfo>, sessions::Error> {
+        let _ = (after, max);
+        Err(sessions::Error::Backend("offers-unavailable".into()))
     }
-}
-
-/// A kernel error in a sink call fails the call: the host rolls it back (3, "Failed batch").
-fn failed(call: &str, e: KernelError) -> ! {
-    panic!("{call}: {e}")
-}
-
-impl stream_sink::Guest for Export {
-    fn items(s: String, items: Vec<streams::Item>) -> streams::SinkOutcome {
-        let batch = items.into_iter().map(|i| (i.seq, i.body)).collect();
-        match run(|k| map::sink_items(k, &s, batch)) {
-            Ok(o) => map::sink_outcome(o),
-            Err(e) => failed("items", e),
-        }
+    async fn offer_text(offer: String, digest: String) -> Result<String, sessions::Error> {
+        let _ = (offer, digest);
+        Err(sessions::Error::Backend("offers-unavailable".into()))
     }
-    fn ended(s: String, outcome: streams::Outcome) {
-        let cause = map::ended_cause(&outcome);
-        if let Err(e) = run(|k| map::sink_ended(k, &s, cause)) {
-            failed("ended", e);
-        }
-    }
-}
-
-impl stream_producer::Guest for Export {
-    fn ready(s: String) {
-        let _ = run(|k| Ok(k.stream_ready(&s)));
-    }
-    fn ended(s: String, _outcome: streams::Outcome) {
-        let _ = run(|k| Ok(k.stream_ended(&s)));
+    async fn adopt(offer: String, digest: String, as_: String) -> Result<String, sessions::Error> {
+        let _ = (offer, digest, as_);
+        Err(sessions::Error::Backend("offers-unavailable".into()))
     }
 }
 
 impl timer_sink::Guest for Export {
-    fn fired(id: String) {
+    async fn fired(id: String) {
+        if id.starts_with("role-watch/") {
+            role_timer_fired(&id);
+            return;
+        }
         let _ = run(|k| Ok(k.timer(&id)));
     }
 }

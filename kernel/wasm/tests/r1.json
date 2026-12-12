@@ -1,7 +1,8 @@
 {
-  "fakes": {"mods:claude-code/sessions": {"start": {"err": "full"}}},
+  "fakes": {"mods:claude-code/sessions": {"start": {"err": "no-binary"}}},
   "steps": [
-    {"call": "sessions.start", "args": {"key": "k1", "profile": "scratch", "overlay": "{}", "input": "[{\"type\":\"text\",\"text\":\"hi\"}]"}, "returns": {"err": {"backend": "full"}}},
-    {"call": "sessions.list", "args": {"max": 10}, "returns": {"ok": []}}
+    {"call": "sessions.start", "args": {"key": "k1", "profile": "scratch", "overlay": "{}", "input": "[{\"type\":\"text\",\"text\":\"hi\"}]"}, "returns": {"ok": "s1"}},
+    {"call": "sessions.list", "args": {"max": 10}},
+    {"call": "sessions.drive", "args": {"session":"s1"}, "returns": {"err": {"backend": "no-binary"}}}
   ]
 }

@@ -37,6 +37,9 @@ pub struct Out {
     /// `stopped {limit}` with this limit (9.7 "Limits").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<String>,
+    /// A provider `result` with `is_error`: this idle ends failed, not completed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     /// A `result`'s context meter push, `{"type":"usage",...}`: a sample, or the clear (9.7
     /// "Usage"). Live; the kernel also keeps the current sample for `attach`.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -109,36 +109,40 @@ test "$(wc -l < "$case_dir/out")" -eq 2
 ! grep -q -- '--push' "$TEST_LOG"
 grep -q "identity=$key/agent" "$TEST_LOG"
 # An interrupted agent publish resumes from the provider release.
-rm -f "$case_dir"/agent-0.1.0
+rm -f "$case_dir"/agent-0.2.0
 export FAIL_AGENT_ONCE=yes
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"; then exit 1; fi
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
 test "$(wc -l < "$case_dir/out")" -eq 2
-grep -Fqx "claude-code $key/claude-code@0.1.0 $loop#claude-code" "$case_dir/out"
-grep -Fqx "agent $key/agent@0.1.0 $loop#agent" "$case_dir/out"
-test -f "$case_dir/agent-0.1.0"
+grep -Fqx "claude-code $key/claude-code@0.2.0 $loop#claude-code" "$case_dir/out"
+grep -Fqx "agent $key/agent@0.2.0 $loop#agent" "$case_dir/out"
+test -f "$case_dir/agent-0.2.0"
 unset FAIL_AGENT_ONCE
 # A later release needs the package, import, and vendored provider version aligned.
-sed -i 's/@0.1.0/@0.1.1/g' "$case_dir/repo/provider/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/deps/claude-code/world.wit"
+sed -i 's/package mods:claude-code@0.2.0;/package mods:claude-code@0.2.1;/' "$case_dir/repo/provider/wit/world.wit" "$case_dir/repo/kernel/wasm/wit/deps/claude-code/world.wit"
+sed -i 's/package mods:agent@0.2.0;/package mods:agent@0.2.1;/; s/mods:claude-code\/sessions@0.2.0/mods:claude-code\/sessions@0.2.1/' "$case_dir/repo/kernel/wasm/wit/world.wit"
+# Bumping the mod releases must leave the pinned host ABI at 0.2.0.
+grep -q 'import watane:host/state@0.2.0' "$case_dir/repo/kernel/wasm/wit/world.wit"
+! grep -q 'watane:host/.*@0.2.1' "$case_dir/repo/kernel/wasm/wit/world.wit"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
-grep -q 'agent .*@0.1.1 ' "$case_dir/out"
+grep -q 'agent .*@0.2.1 ' "$case_dir/out"
 # A missing import update is refused before signing the new provider.
-sed -i 's/sessions@0.1.1/sessions@0.1.0/' "$case_dir/repo/kernel/wasm/wit/world.wit"
+sed -i 's/sessions@0.2.1/sessions@0.2.0/' "$case_dir/repo/kernel/wasm/wit/world.wit"
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out" 2>/dev/null; then exit 1; fi
 ! grep -q 'dev publish' "$TEST_LOG"
-sed -i 's/sessions@0.1.0/sessions@0.1.1/' "$case_dir/repo/kernel/wasm/wit/world.wit"
+sed -i 's/sessions@0.2.0/sessions@0.2.1/' "$case_dir/repo/kernel/wasm/wit/world.wit"
 # Public mode signs first, checks the own link, then pushes the site.
 export TEST_CHANNEL="$public"
 : > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"
-grep -Fqx "claude-code $key/claude-code@0.1.1 $public#claude-code" "$case_dir/out"
-grep -Fqx "agent $key/agent@0.1.1 $public#agent" "$case_dir/out"
+grep -Fqx "claude-code $key/claude-code@0.2.1 $public#claude-code" "$case_dir/out"
+grep -Fqx "agent $key/agent@0.2.1 $public#agent" "$case_dir/out"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
 ! grep -q -- '--push' "$TEST_LOG"
 node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8"); const p=s.indexOf("dev publish"); const a=s.indexOf("dev add"); const q=s.lastIndexOf("dev publish"); const g=s.indexOf("git "); if (!(p>=0 && a>p && q>a && g>p)) process.exit(1)' "$TEST_LOG"
 # A failed push is recoverable by rerunning the same signed release.
-rm -f "$case_dir"/claude-code-0.1.1
+rm -f "$case_dir"/claude-code-0.2.1
 export FAIL_PUSH=yes
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out" 2>/dev/null; then exit 1; fi
@@ -146,10 +150,10 @@ unset FAIL_PUSH
 : > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"
 test "$(wc -l < "$case_dir/out")" -eq 2
-grep -Fqx "agent $key/agent@0.1.1 $public#agent" "$case_dir/out"
+grep -Fqx "agent $key/agent@0.2.1 $public#agent" "$case_dir/out"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
 # A wrong link never pushes.
-rm -f "$case_dir"/claude-code-0.1.1
+rm -f "$case_dir"/claude-code-0.2.1
 export WRONG_LINK=yes
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"; then exit 1; fi

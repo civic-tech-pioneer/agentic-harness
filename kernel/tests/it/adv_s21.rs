@@ -97,6 +97,7 @@ fn adv_s21_start_uses_a_profile_the_client_has_no_access_to() {
 fn ac2_queue_cap_counts_stored_bytes() {
     let mut k = kernel();
     let id = k.start("alice", "k0", "p", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
     // raw control characters: 256 KiB / 6 of them stored as 6 bytes each
     let raw = format!("[\"{}\"]", "\u{1}".repeat(INPUT_BYTES - 4));
     assert!(raw.len() <= INPUT_BYTES);
@@ -113,14 +114,17 @@ fn ac2_queue_cap_counts_stored_bytes() {
     // plain text still fits 8 inputs
     let mut k = kernel();
     let id = k.start("alice", "k0", "p", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
     let plain = format!("[\"{}\"]", "a".repeat(INPUT_BYTES - 64 - 4));
+    // The claimed initial input is sequence 1; each queued input keeps its next sequence.
     for n in 1..=8u64 {
         assert_eq!(
             k.say("alice", &id, &format!("p{n}"), &plain)
                 .map(|c| c.value),
-            Ok(n)
+            Ok(n + 1)
         );
     }
+    assert_eq!(k.queued("alice", &id).unwrap().len(), 8);
 }
 
 fn is_key(e: KernelError) -> bool {

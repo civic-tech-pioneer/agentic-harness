@@ -2,22 +2,58 @@ wit_bindgen::generate!({ world: "mock", path: "../wit", generate_all });
 
 use exports::mods::agent::script::Guest as ScriptGuest;
 use exports::mods::agent::sessions::{
-    Error, Guest, Page, ProfileInfo, QueuedInput, Refusal, SessionInfo,
+    Error, Guest, Page, ProfileInfo, QueuedInput, Refusal, RoleAnswer, RoleError, SessionInfo,
 };
-use exports::watane::host::stream_producer::Guest as ProducerGuest;
 #[cfg(test)]
-use fake::{caller, state, streams};
+use fake::{caller, state};
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use std::future::Future;
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    future::poll_fn,
+    rc::Rc,
+    task::{Poll, Waker},
+};
 #[cfg(not(test))]
-use watane::host::{caller, state, streams};
+use wasi::clocks::monotonic_clock;
+#[cfg(all(target_arch = "wasm32", not(test)))]
+use watane::host::timers;
+#[cfg(not(test))]
+use watane::host::{caller, state};
+use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
     scripts: Vec<Script>,
+    #[serde(default)]
+    allowed: Vec<Allowed>,
+    #[serde(default)]
+    holds: Vec<Hold>,
+    #[serde(default)]
+    pending: Vec<PendingRole>,
     sessions: Vec<Session>,
     #[serde(default)]
     keys: Vec<Kept>,
     next: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Allowed {
+    client: String,
+    profile: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Hold {
+    profile: String,
+    subject: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct PendingRole {
+    id: String,
+    owner: String,
+    key: String,
+    beat_ms: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Kept {
@@ -27,6 +63,45 @@ struct Kept {
     session: Option<String>,
     value: String,
 }
+#[derive(Serialize, Deserialize)]
+struct RoleAnswerWire {
+    session: String,
+    turn: u64,
+    answer: String,
+}
+#[derive(Serialize, Deserialize)]
+enum RoleKeptWire {
+    Ok(RoleAnswerWire),
+    Err(RoleFailureWire),
+}
+#[derive(Serialize, Deserialize)]
+enum RoleFailureWire {
+    NotAllowed(String),
+    Refused(String),
+    Unavailable(String),
+    Failed(String),
+    Unreadable(String),
+}
+impl RoleFailureWire {
+    fn from_error(error: &RoleError) -> Self {
+        match error {
+            RoleError::NotAllowed(s) => Self::NotAllowed(s.clone()),
+            RoleError::Refused(s) => Self::Refused(s.clone()),
+            RoleError::Unavailable(s) => Self::Unavailable(s.clone()),
+            RoleError::Failed(s) => Self::Failed(s.clone()),
+            RoleError::Unreadable(s) => Self::Unreadable(s.clone()),
+        }
+    }
+    fn into_error(self) -> RoleError {
+        match self {
+            Self::NotAllowed(s) => RoleError::NotAllowed(s),
+            Self::Refused(s) => RoleError::Refused(s),
+            Self::Unavailable(s) => RoleError::Unavailable(s),
+            Self::Failed(s) => RoleError::Failed(s),
+            Self::Unreadable(s) => RoleError::Unreadable(s),
+        }
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Script {
@@ -34,6 +109,8 @@ struct Script {
     subject: String,
     answer: String,
     failed: bool,
+    #[serde(default)]
+    outage: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Session {
@@ -44,17 +121,17 @@ struct Session {
     entries: Vec<String>,
     turn: String,
     updated: u64,
-    #[serde(default)]
-    live: Option<String>,
 }
 
 fn load() -> Data {
     state::get("mock")
+        .ok()
+        .flatten()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
 fn save(d: &Data) {
-    state::put("mock", &serde_json::to_vec(d).unwrap());
+    state::put("mock", &serde_json::to_vec(d).unwrap()).expect("mock state put");
 }
 fn refusal(field: &str, reason: &str) -> Error {
     Error::Refused(vec![Refusal {
@@ -65,7 +142,56 @@ fn refusal(field: &str, reason: &str) -> Error {
     }])
 }
 fn owner() -> String {
-    caller::identity()
+    caller::identity().expect("mock caller identity")
+}
+fn permitted(d: &Data, who: &str, profile: &str) -> bool {
+    !d.allowed.iter().any(|a| a.profile == profile)
+        || d.allowed
+            .iter()
+            .any(|a| a.profile == profile && a.client == who)
+}
+fn held(d: &Data, profile: &str, subject: &str) -> bool {
+    d.holds
+        .iter()
+        .any(|h| h.profile == profile && h.subject == subject)
+}
+
+/// Called from a fresh timer task, never from the cancelled role task.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn settle_stale_role(d: &mut Data, id: &str, now_ms: u64) -> bool {
+    let Some(pos) = d.pending.iter().position(|p| p.id == id) else {
+        return false;
+    };
+    if now_ms.saturating_sub(d.pending[pos].beat_ms) < 2_000 {
+        return false;
+    }
+    let pending = d.pending.remove(pos);
+    if let Some(s) = d
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == id && s.owner == pending.owner)
+    {
+        if serde_json::from_str::<serde_json::Value>(&s.turn)
+            .is_ok_and(|turn| turn["state"] == "running")
+        {
+            let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
+            s.turn = turn.to_string();
+            entry(s, "turn", turn);
+        }
+    }
+    if kept(d, &pending.owner, &pending.key).is_none() {
+        d.keys.push(Kept {
+            owner: pending.owner,
+            key: pending.key,
+            call: "role-turn".into(),
+            session: Some(id.into()),
+            value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                "cancelled: caller dropped role turn".into(),
+            )))
+            .unwrap(),
+        });
+    }
+    true
 }
 fn get_for<'a>(d: &'a Data, id: &str, who: &str) -> Result<&'a Session, Error> {
     let s = d
@@ -101,6 +227,13 @@ fn entry(s: &mut Session, kind: &str, body: serde_json::Value) {
     s.entries
         .push(serde_json::json!({"v":1,"i":i,"kind":kind,"at":at,"body":body}).to_string());
     s.updated = at;
+}
+#[cfg(all(target_arch = "wasm32", not(test)))]
+fn clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 fn answer(d: &Data, profile: &str, subject: &str) -> Result<Script, Error> {
     if !d.scripts.iter().any(|s| s.profile == profile) {
@@ -152,8 +285,113 @@ fn user_turn(s: &mut Session, input: &str) {
     s.turn = running.to_string();
     entry(s, "turn", running);
 }
-fn push(id: &str, value: serde_json::Value) -> Result<(), Error> {
-    streams::push(id, value.to_string().as_bytes()).map_err(|e| Error::Backend(format!("{e:?}")))
+const REPLAY_ENTRIES: usize = 128;
+const REPLAY_BYTES: usize = 2 * 1024 * 1024;
+fn watane_item(item: serde_json::Value) -> Vec<u8> {
+    serde_json::json!({"_meta":{"watane":item}})
+        .to_string()
+        .into_bytes()
+}
+fn wire_entry(e: &str) -> Vec<u8> {
+    let entry: serde_json::Value = serde_json::from_str(e).unwrap();
+    watane_item(serde_json::json!({"type":"entry","entry":entry}))
+}
+fn stream_error(e: &Error) -> (&'static str, String) {
+    match e {
+        Error::NotOwner => ("not-owner", "session belongs to another caller".into()),
+        Error::UnknownSession => ("unknown-session", "session was not found".into()),
+        _ => ("backend", format!("{e:?}")),
+    }
+}
+fn attachment_items(session: &str, after: u64) -> Vec<Vec<u8>> {
+    let d = load();
+    match get(&d, session) {
+        Err(e) => {
+            let (code, message) = stream_error(&e);
+            vec![watane_item(
+                serde_json::json!({"type":"error","code":code,"message":message}),
+            )]
+        }
+        Ok(s) => {
+            let replay = s.entries.iter().skip(after as usize).collect::<Vec<_>>();
+            if replay.len() > REPLAY_ENTRIES
+                || replay.iter().map(|e| e.len()).sum::<usize>() > REPLAY_BYTES
+            {
+                return vec![watane_item(serde_json::json!({
+                    "type":"error", "code":"behind",
+                    "message":"Read pages before attaching", "through":s.entries.len()
+                }))];
+            }
+            let mut out: Vec<Vec<u8>> = s
+                .entries
+                .iter()
+                .skip(after as usize)
+                .map(|e| wire_entry(e))
+                .collect();
+            out.push(watane_item(
+                serde_json::json!({"type":"synced","through":s.entries.len()}),
+            ));
+            out
+        }
+    }
+}
+#[derive(Default)]
+struct LiveQueue {
+    items: VecDeque<Vec<u8>>,
+    waker: Option<Waker>,
+    closed: bool,
+}
+thread_local! { static LIVE: RefCell<Vec<(String, Rc<RefCell<LiveQueue>>)>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static HOLD_WAITERS: RefCell<Vec<(String, Waker)>> = const { RefCell::new(Vec::new()) }; }
+fn wake_holds() {
+    HOLD_WAITERS.with(|waiters| {
+        for (_, waker) in std::mem::take(&mut *waiters.borrow_mut()) {
+            waker.wake();
+        }
+    });
+}
+fn remove_waiter(id: &str) {
+    HOLD_WAITERS.with(|waiters| waiters.borrow_mut().retain(|(session, _)| session != id));
+}
+fn wake(queue: &Rc<RefCell<LiveQueue>>) {
+    if let Some(w) = queue.borrow_mut().waker.take() {
+        w.wake();
+    }
+}
+fn emit_live(session: &str, entries: &[String]) {
+    LIVE.with(|live| {
+        if let Some((_, q)) = live.borrow().iter().find(|(id, _)| id == session) {
+            q.borrow_mut()
+                .items
+                .extend(entries.iter().map(|e| wire_entry(e)));
+            wake(q);
+        }
+    });
+}
+fn close_live(session: &str) {
+    LIVE.with(|live| {
+        let pos = live.borrow().iter().position(|(id, _)| id == session);
+        if let Some(pos) = pos {
+            let (_, q) = live.borrow_mut().remove(pos);
+            q.borrow_mut().closed = true;
+            wake(&q);
+        }
+    });
+}
+#[cfg(test)]
+async fn next_live(queue: &Rc<RefCell<LiveQueue>>) -> Option<Vec<u8>> {
+    poll_fn(|cx| {
+        let mut q = queue.borrow_mut();
+        if let Some(item) = q.items.pop_front() {
+            Poll::Ready(Some(item))
+        } else if q.closed {
+            Poll::Ready(None)
+        } else {
+            q.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await
 }
 fn info(s: &Session) -> SessionInfo {
     SessionInfo {
@@ -183,8 +421,73 @@ fn page(s: &Session, after: u64, before: Option<u64>, max: u32) -> Result<Page, 
 }
 
 struct Mock;
+struct RoleCancel {
+    id: String,
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    who: String,
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    key: String,
+    active: bool,
+}
+impl Drop for RoleCancel {
+    fn drop(&mut self) {
+        remove_waiter(&self.id);
+        if !self.active {
+            return;
+        }
+        // A cancelled Watane call has lost storage authority. Its pre-armed
+        // timer settles the turn from a fresh call frame instead.
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        return;
+        #[cfg(any(test, not(target_arch = "wasm32")))]
+        {
+            let mut d = load();
+            if let Some(s) = d
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == self.id && s.owner == self.who)
+            {
+                let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
+                s.turn = turn.to_string();
+                entry(s, "turn", turn);
+            }
+            if kept(&d, &self.who, &self.key).is_none() {
+                d.keys.push(Kept {
+                    owner: self.who.clone(),
+                    key: self.key.clone(),
+                    call: "role-turn".into(),
+                    session: Some(self.id.clone()),
+                    value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                        "cancelled: caller dropped role turn".into(),
+                    )))
+                    .unwrap(),
+                });
+            }
+            save(&d);
+            let _ = state::commit();
+        }
+    }
+}
 #[cfg(target_arch = "wasm32")]
 export!(Mock);
+#[cfg(all(target_arch = "wasm32", not(test)))]
+impl exports::watane::host::timer_sink::Guest for Mock {
+    async fn fired(id: String) {
+        let mut d = load();
+        if !d.pending.iter().any(|p| p.id == id) {
+            return;
+        }
+        if settle_stale_role(&mut d, &id, clock_ms()) {
+            save(&d);
+        } else {
+            let _ = timers::after(&id, 1_000);
+        }
+    }
+}
+#[cfg(all(target_arch = "wasm32", test))]
+impl exports::watane::host::timer_sink::Guest for Mock {
+    async fn fired(_id: String) {}
+}
 impl ScriptGuest for Mock {
     fn install(
         profile: String,
@@ -215,8 +518,94 @@ impl ScriptGuest for Mock {
             subject,
             answer,
             failed,
+            outage: false,
         });
         save(&d);
+        Ok(())
+    }
+    fn allow(client: String, profile: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page allows clients".into());
+        }
+        if client.is_empty() || client.len() > 256 {
+            return Err("invalid client identity".into());
+        }
+        let mut d = load();
+        if !d.scripts.iter().any(|s| s.profile == profile) {
+            return Err("no installed role".into());
+        }
+        if !d
+            .allowed
+            .iter()
+            .any(|a| a.client == client && a.profile == profile)
+        {
+            d.allowed.push(Allowed { client, profile });
+            save(&d);
+        }
+        Ok(())
+    }
+    fn outage(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page scripts outages".into());
+        }
+        let mut d = load();
+        if !d.scripts.iter().any(|s| s.profile == profile) {
+            return Err("no installed role".into());
+        }
+        if subject.len() > 65536 {
+            return Err("invalid subject size".into());
+        }
+        d.scripts
+            .retain(|s| s.profile != profile || s.subject != subject);
+        d.scripts.push(Script {
+            profile,
+            subject,
+            answer: "[]".into(),
+            failed: false,
+            outage: true,
+        });
+        save(&d);
+        Ok(())
+    }
+    fn hold(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page holds scripts".into());
+        }
+        let mut d = load();
+        if !d.scripts.iter().any(|s| s.profile == profile) {
+            return Err("no installed role".into());
+        }
+        if subject.len() > 65536 {
+            return Err("invalid subject size".into());
+        }
+        if !d
+            .scripts
+            .iter()
+            .any(|s| s.profile == profile && s.subject == subject)
+        {
+            d.scripts.push(Script {
+                profile: profile.clone(),
+                subject: subject.clone(),
+                answer: "[]".into(),
+                failed: false,
+                outage: false,
+            });
+        }
+        if !held(&d, &profile, &subject) {
+            d.holds.push(Hold { profile, subject });
+        }
+        save(&d);
+        Ok(())
+    }
+    fn release(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page releases scripts".into());
+        }
+        let mut d = load();
+        d.holds
+            .retain(|h| h.profile != profile || h.subject != subject);
+        save(&d);
+        wake_holds();
         Ok(())
     }
     fn clear() -> Result<(), String> {
@@ -224,18 +613,232 @@ impl ScriptGuest for Mock {
             return Err("only the mock page clears scripts".into());
         }
         for s in load().sessions {
-            if let Some(id) = s.live {
-                streams::close(&id, &streams::Outcome::Closed);
-            }
+            close_live(&s.id);
         }
         save(&Data::default());
+        wake_holds();
         Ok(())
     }
 }
 impl Guest for Mock {
-    fn profiles() -> Vec<ProfileInfo> {
+    async fn role_turn(
+        key: String,
+        profile: String,
+        text: String,
+    ) -> Result<RoleAnswer, RoleError> {
+        let mut d = load();
+        let who = owner();
+        if key.len() > 256 || text.len() > 262144 {
+            return Err(RoleError::Refused(
+                "too-large: key or input exceeds limit".into(),
+            ));
+        }
+        if let Some(k) = kept(&d, &who, &key) {
+            return if k.call == "role-turn" {
+                match serde_json::from_str::<RoleKeptWire>(&k.value) {
+                    Ok(RoleKeptWire::Ok(v)) => Ok(RoleAnswer {
+                        session: v.session,
+                        turn: v.turn,
+                        answer: v.answer,
+                    }),
+                    Ok(RoleKeptWire::Err(error)) => Err(error.into_error()),
+                    Err(_) => Err(RoleError::Failed(
+                        "stored-result: unreadable key record".into(),
+                    )),
+                }
+            } else {
+                Err(RoleError::Refused(
+                    "key-used: key belongs to another call".into(),
+                ))
+            };
+        }
+        if who == "host" {
+            return Err(RoleError::NotAllowed(
+                "caller: host cannot request a role turn".into(),
+            ));
+        }
+        if !permitted(&d, &who, &profile) {
+            return Err(RoleError::NotAllowed(
+                "profile: caller is not pinned to this role".into(),
+            ));
+        }
+        let script = answer(&d, &profile, &text).map_err(|_| {
+            RoleError::Refused("script-missing: no installed answer for role and subject".into())
+        })?;
+        if script.outage {
+            return Err(RoleError::Unavailable("backend: scripted outage".into()));
+        }
+        d.next += 1;
+        let id = format!("mock-{}", d.next);
+        let mut s = Session {
+            id: id.clone(),
+            owner: who.clone(),
+            profile: profile.clone(),
+            title: String::new(),
+            entries: vec![],
+            turn: String::new(),
+            updated: 0,
+        };
+        user_turn(&mut s, &text);
+        d.sessions.push(s);
+        let is_held = held(&d, &profile, &text);
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            d.pending.push(PendingRole {
+                id: id.clone(),
+                owner: who.clone(),
+                key: key.clone(),
+                beat_ms: clock_ms(),
+            });
+            timers::after(&id, 1_000)
+                .map_err(|e| RoleError::Unavailable(format!("timer: {e:?}")))?;
+        }
+        save(&d);
+        state::commit()
+            .map_err(|_| RoleError::Unavailable("state: could not commit pending turn".into()))?;
+        let mut guard = RoleCancel {
+            id: id.clone(),
+            #[cfg(any(test, not(target_arch = "wasm32")))]
+            who: who.clone(),
+            #[cfg(any(test, not(target_arch = "wasm32")))]
+            key: key.clone(),
+            active: true,
+        };
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if yielded {
+                Poll::Ready(())
+            } else {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+        #[cfg(any(test, not(target_arch = "wasm32")))]
+        if is_held {
+            let mut cancelled = Box::pin(caller::on_cancel());
+            let dropped = poll_fn(|cx| {
+                if !held(&load(), &profile, &text) {
+                    return Poll::Ready(false);
+                }
+                if cancelled.as_mut().poll(cx).is_ready() || caller::cancelled() {
+                    return Poll::Ready(true);
+                }
+                HOLD_WAITERS.with(|waiters| {
+                    let mut waiters = waiters.borrow_mut();
+                    if let Some((_, waker)) = waiters.iter_mut().find(|(session, _)| session == &id)
+                    {
+                        *waker = cx.waker().clone();
+                    } else {
+                        waiters.push((id.clone(), cx.waker().clone()));
+                    }
+                });
+                Poll::Pending
+            })
+            .await;
+            if dropped {
+                return Err(RoleError::Failed(
+                    "cancelled: caller dropped role turn".into(),
+                ));
+            }
+        }
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            loop {
+                monotonic_clock::wait_for(100_000_000).await;
+                if state::commit().is_err() {
+                    return Err(RoleError::Failed(
+                        "cancelled: caller dropped role turn".into(),
+                    ));
+                }
+                let mut d = load();
+                if !held(&d, &profile, &text) {
+                    break;
+                }
+                let Some(p) = d.pending.iter_mut().find(|p| p.id == id) else {
+                    return Err(RoleError::Failed("cancelled: pending role expired".into()));
+                };
+                p.beat_ms = clock_ms();
+                save(&d);
+                // A concurrent script release can conflict on the fixture's
+                // single state key. The next tick rereads the new snapshot.
+                let _ = state::commit();
+            }
+        }
+        if caller::cancelled() {
+            return Err(RoleError::Failed(
+                "cancelled: caller dropped role turn".into(),
+            ));
+        }
+        let mut d = load();
+        let s = get_mut(&mut d, &id)
+            .map_err(|_| RoleError::Failed("session: pending turn missing".into()))?;
+        let before = s.entries.len();
+        run(s, &script);
+        let content: serde_json::Value = serde_json::from_str(&script.answer)
+            .map_err(|_| RoleError::Unreadable("answer-json: invalid content".into()))?;
+        let answer = content
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| {
+                if b["type"] == "text" {
+                    b["text"].as_str()
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = if script.failed {
+            Err(RoleError::Failed("scripted: scripted turn failed".into()))
+        } else if answer.is_empty() {
+            Err(RoleError::Unreadable("answer-text: no final text".into()))
+        } else {
+            Ok(RoleAnswer {
+                session: id.clone(),
+                turn: 1,
+                answer,
+            })
+        };
+        let stored = match &result {
+            Ok(value) => RoleKeptWire::Ok(RoleAnswerWire {
+                session: value.session.clone(),
+                turn: value.turn,
+                answer: value.answer.clone(),
+            }),
+            Err(error) => RoleKeptWire::Err(RoleFailureWire::from_error(error)),
+        };
+        d.keys.push(Kept {
+            owner: who,
+            key,
+            call: "role-turn".into(),
+            session: Some(id.clone()),
+            value: serde_json::to_string(&stored).unwrap(),
+        });
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            d.pending.retain(|p| p.id != id);
+            let _ = timers::cancel(&id);
+        }
+        save(&d);
+        emit_live(
+            &id,
+            &d.sessions.iter().find(|s| s.id == id).unwrap().entries[before..],
+        );
+        guard.active = false;
+        result
+    }
+    async fn profiles() -> Vec<ProfileInfo> {
         let d = load();
-        let mut names: Vec<_> = d.scripts.iter().map(|s| s.profile.clone()).collect();
+        let who = owner();
+        let mut names: Vec<_> = d
+            .scripts
+            .iter()
+            .filter(|s| permitted(&d, &who, &s.profile))
+            .map(|s| s.profile.clone())
+            .collect();
         names.sort();
         names.dedup();
         names
@@ -247,8 +850,9 @@ impl Guest for Mock {
             })
             .collect()
     }
-    fn check(profile: String, _overlay: String) -> Vec<Refusal> {
-        if load().scripts.iter().any(|s| s.profile == profile) {
+    async fn check(profile: String, _overlay: String) -> Vec<Refusal> {
+        let d = load();
+        if d.scripts.iter().any(|s| s.profile == profile) && permitted(&d, &owner(), &profile) {
             vec![]
         } else {
             vec![Refusal {
@@ -259,7 +863,7 @@ impl Guest for Mock {
             }]
         }
     }
-    fn start(
+    async fn start(
         key: String,
         profile: String,
         overlay: String,
@@ -283,7 +887,13 @@ impl Guest for Mock {
         if serde_json::from_str::<serde_json::Value>(&overlay).is_err() {
             return Err(refusal("overlay", "invalid JSON"));
         }
+        if !permitted(&d, &who, &profile) {
+            return Err(refusal("profile", "caller is not pinned to this role"));
+        }
         let script = answer(&d, &profile, &input)?;
+        if script.outage {
+            return Err(Error::Backend("backend: scripted outage".into()));
+        }
         d.next += 1;
         let id = format!("mock-{}", d.next);
         let mut s = Session {
@@ -294,7 +904,6 @@ impl Guest for Mock {
             entries: vec![],
             turn: String::new(),
             updated: 0,
-            live: None,
         };
         user_turn(&mut s, &input);
         run(&mut s, &script);
@@ -309,7 +918,7 @@ impl Guest for Mock {
         save(&d);
         Ok(id)
     }
-    fn start_in_folder(
+    async fn start_in_folder(
         _key: String,
         _profile: String,
         _overlay: String,
@@ -318,39 +927,99 @@ impl Guest for Mock {
     ) -> Result<String, Error> {
         Err(refusal("folder", "mock has no workspace"))
     }
-    fn attach(session: String, after: u64, _caps: String) -> Result<String, Error> {
-        let mut d = load();
-        let s = get_mut(&mut d, &session)?;
-        if s.entries.len() as u64 > after.saturating_add(256) {
-            return Err(Error::Behind(s.entries.len() as u64));
+    async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
+        // The contract runner collects streams to EOF. This explicit test control
+        // leaves the normal attachment live for served C5 clients.
+        let snapshot_only = serde_json::from_str::<serde_json::Value>(&caps)
+            .is_ok_and(|value| value["snapshot"] == true);
+        let items = attachment_items(&session, after);
+        let through = items
+            .last()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+            .and_then(|v| {
+                (v["_meta"]["watane"]["type"] == "synced")
+                    .then(|| v["_meta"]["watane"]["through"].as_u64())
+                    .flatten()
+            });
+        let valid = through.is_some();
+        let queue = Rc::new(RefCell::new(LiveQueue::default()));
+        if valid && !snapshot_only {
+            close_live(&session);
+            LIVE.with(|live| {
+                live.borrow_mut().push((session.clone(), queue.clone()));
+            });
+        } else {
+            queue.borrow_mut().closed = true;
         }
-        let id = streams::open().map_err(|e| Error::Backend(format!("{e:?}")))?;
-        if let Some(old) = s.live.replace(id.clone()) {
-            streams::close(&old, &streams::Outcome::Replaced);
-        }
-        for e in page(s, after, None, 256)?.entries {
-            let entry: serde_json::Value = serde_json::from_str(&e).unwrap();
-            push(
-                &id,
-                serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}}),
-            )?;
-        }
-        push(
-            &id,
-            serde_json::json!({"_meta":{"watane":{"type":"synced","through":s.entries.len()}}}),
-        )?;
-        push(
-            &id,
-            serde_json::json!({"_meta":{"watane":{"type":"turn","state":serde_json::from_str::<serde_json::Value>(&s.turn).unwrap()}}}),
-        )?;
-        save(&d);
-        Ok(id)
+        let (mut writer, reader) = wit_stream::new();
+        drop(spawn_local(async move {
+            for item in items {
+                if writer.write_one(item).await.is_some() {
+                    return;
+                }
+            }
+            if snapshot_only {
+                return;
+            }
+            // A Watane call has its own Wasm instance. A later `say` therefore cannot
+            // wake this instance's local queue. The async export keeps its call frame
+            // after returning the stream; commit renews its state read snapshot.
+            #[cfg(not(test))]
+            if let Some(mut cursor) = through {
+                loop {
+                    monotonic_clock::wait_for(50_000_000).await;
+                    if caller::cancelled() {
+                        break;
+                    }
+                    if state::commit().is_err() {
+                        break;
+                    }
+                    let data = load();
+                    let Some(record) = data.sessions.iter().find(|s| s.id == session) else {
+                        break;
+                    };
+                    let next = record.entries.len() as u64;
+                    for entry in record.entries.iter().skip(cursor as usize) {
+                        if writer.write_one(wire_entry(entry)).await.is_some() {
+                            return;
+                        }
+                    }
+                    cursor = next;
+                }
+            }
+            #[cfg(test)]
+            while let Some(item) = next_live(&queue).await {
+                if writer.write_one(item).await.is_some() {
+                    break;
+                }
+            }
+            LIVE.with(|live| {
+                let mut live = live.borrow_mut();
+                if let Some(pos) = live
+                    .iter()
+                    .position(|(id, active)| id == &session && Rc::ptr_eq(active, &queue))
+                {
+                    live.remove(pos);
+                }
+            });
+        }));
+        reader
     }
-    fn read(session: String, after: u64, before: Option<u64>, max: u32) -> Result<Page, Error> {
+    async fn drive(session: String) -> Result<(), Error> {
+        let d = load();
+        get(&d, &session)?;
+        Ok(())
+    }
+    async fn read(
+        session: String,
+        after: u64,
+        before: Option<u64>,
+        max: u32,
+    ) -> Result<Page, Error> {
         let d = load();
         page(get(&d, &session)?, after, before, max)
     }
-    fn say(session: String, key: String, input: String) -> Result<u64, Error> {
+    async fn say(session: String, key: String, input: String) -> Result<u64, Error> {
         let mut d = load();
         let who = owner();
         if key.len() > 256 {
@@ -375,35 +1044,27 @@ impl Guest for Mock {
         }
         let profile = get(&d, &session)?.profile.clone();
         let script = answer(&d, &profile, &input)?;
+        if script.outage {
+            return Err(Error::Backend("backend: scripted outage".into()));
+        }
         let s = get_mut(&mut d, &session)?;
         let before = s.entries.len();
         user_turn(s, &input);
         let n = before as u64 + 1;
         run(s, &script);
-        if let Some(id) = &s.live {
-            for e in &s.entries[before..] {
-                let entry: serde_json::Value = serde_json::from_str(e).unwrap();
-                push(
-                    id,
-                    serde_json::json!({"_meta":{"watane":{"type":"entry","entry":entry}}}),
-                )?;
-            }
-            push(
-                id,
-                serde_json::json!({"_meta":{"watane":{"type":"turn","state":serde_json::from_str::<serde_json::Value>(&s.turn).unwrap()}}}),
-            )?;
-        }
         d.keys.push(Kept {
             owner: who,
             key,
             call: "say".into(),
-            session: Some(session),
+            session: Some(session.clone()),
             value: n.to_string(),
         });
         save(&d);
+        let s = d.sessions.iter().find(|s| s.id == session).unwrap();
+        emit_live(&session, &s.entries[before..]);
         Ok(n)
     }
-    fn answer(
+    async fn answer(
         _session: String,
         _key: String,
         _ask: String,
@@ -411,16 +1072,16 @@ impl Guest for Mock {
     ) -> Result<(), Error> {
         Err(refusal("ask", "mock has no asks"))
     }
-    fn interrupt(session: String, _replacement: Option<String>) -> Result<(), Error> {
+    async fn interrupt(session: String, _replacement: Option<String>) -> Result<(), Error> {
         let d = load();
         get(&d, &session)?;
         Ok(())
     }
-    fn cancel(session: String) {
+    async fn cancel(session: String) {
         let d = load();
         let _ = get(&d, &session);
     }
-    fn list(after: Option<String>, max: u32) -> Result<Vec<SessionInfo>, Error> {
+    async fn list(after: Option<String>, max: u32) -> Result<Vec<SessionInfo>, Error> {
         if max == 0 {
             return Err(refusal("max", "max must be at least 1"));
         }
@@ -441,59 +1102,60 @@ impl Guest for Mock {
             .map(info)
             .collect())
     }
-    fn rename(session: String, title: String) -> Result<(), Error> {
+    async fn rename(session: String, title: String) -> Result<(), Error> {
         let mut d = load();
         get_mut(&mut d, &session)?.title = title;
         save(&d);
         Ok(())
     }
-    fn delete(session: String) -> Result<(), Error> {
+    async fn delete(session: String) -> Result<(), Error> {
         let mut d = load();
         get(&d, &session)?;
-        if let Some(id) = d
-            .sessions
-            .iter()
-            .find(|s| s.id == session)
-            .and_then(|s| s.live.as_ref())
-        {
-            streams::close(id, &streams::Outcome::Closed);
-        }
         d.sessions.retain(|s| s.id != session);
         save(&d);
+        close_live(&session);
         Ok(())
     }
-    fn queued(session: String) -> Result<Vec<QueuedInput>, Error> {
+    async fn queued(session: String) -> Result<Vec<QueuedInput>, Error> {
         let d = load();
         get(&d, &session)?;
         Ok(vec![])
     }
-    fn unqueue(session: String, _n: u64) -> Result<(), Error> {
+    async fn unqueue(session: String, _n: u64) -> Result<(), Error> {
         let d = load();
         get(&d, &session)?;
         Err(Error::UnknownInput)
     }
-    fn take_back(session: String, _allow: String) -> Result<(), Error> {
+    async fn take_back(session: String, _allow: String) -> Result<(), Error> {
         let d = load();
         get(&d, &session)?;
         Err(Error::UnknownAllow)
-    }
-}
-impl ProducerGuest for Mock {
-    fn ready(_s: String) {}
-    fn ended(stream: String, _outcome: streams::Outcome) {
-        let mut d = load();
-        for s in &mut d.sessions {
-            if s.live.as_deref() == Some(&stream) {
-                s.live = None;
-            }
-        }
-        save(&d);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_role_timer_records_one_interruption_and_one_key() {
+        let mut d = Data::default();
+        let mut s = session();
+        user_turn(&mut s, "held");
+        d.sessions.push(s);
+        d.pending.push(PendingRole {
+            id: "mock-1".into(),
+            owner: "local/rating".into(),
+            key: "k".into(),
+            beat_ms: 100,
+        });
+        assert!(!settle_stale_role(&mut d, "mock-1", 2_099));
+        assert_eq!(d.sessions[0].entries.len(), 2);
+        assert!(settle_stale_role(&mut d, "mock-1", 2_100));
+        assert!(!settle_stale_role(&mut d, "mock-1", 4_100));
+        assert_eq!(d.sessions[0].entries.len(), 3);
+        assert_eq!(d.keys.len(), 1);
+        assert!(d.sessions[0].turn.contains("interrupted"));
+    }
     fn session() -> Session {
         Session {
             id: "mock-1".into(),
@@ -503,7 +1165,6 @@ mod tests {
             entries: vec![],
             turn: String::new(),
             updated: 0,
-            live: None,
         }
     }
     #[test]
@@ -516,6 +1177,7 @@ mod tests {
                 subject: "[]".into(),
                 answer: r#"[{"type":"text","text":"yes"}]"#.into(),
                 failed: false,
+                outage: false,
             },
         );
         let p = page(&s, 0, None, 10).unwrap();
@@ -540,6 +1202,7 @@ mod tests {
                 subject: "[]".into(),
                 answer: "[]".into(),
                 failed: true,
+                outage: false,
             },
         );
         assert_eq!(
@@ -557,6 +1220,7 @@ mod tests {
                 subject: "[]".into(),
                 answer: "[]".into(),
                 failed: false,
+                outage: false,
             },
         );
         assert_eq!(page(&s, 0, None, 1).unwrap().last, 2);
@@ -587,50 +1251,66 @@ mod fake {
     thread_local! {
         static WHO: RefCell<String> = RefCell::new("page".into());
         static KV: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
-        static NEXT: RefCell<u64> = const { RefCell::new(0) };
+        static FAIL_COMMIT: RefCell<bool> = const { RefCell::new(false) };
     }
     pub fn reset() {
         WHO.with(|x| *x.borrow_mut() = "page".into());
         KV.with(|x| x.borrow_mut().clear());
-        NEXT.with(|x| *x.borrow_mut() = 0);
+        FAIL_COMMIT.with(|x| *x.borrow_mut() = false);
     }
     pub fn who(value: &str) {
         WHO.with(|x| *x.borrow_mut() = value.into());
     }
+    pub fn fail_commit() {
+        FAIL_COMMIT.with(|x| *x.borrow_mut() = true);
+    }
     pub mod caller {
-        pub fn identity() -> String {
-            super::WHO.with(|x| x.borrow().clone())
+        pub fn identity() -> Result<String, ()> {
+            Ok(super::WHO.with(|x| x.borrow().clone()))
+        }
+        pub fn cancelled() -> bool {
+            false
+        }
+        pub async fn on_cancel() {
+            std::future::pending::<()>().await
         }
     }
     pub mod state {
-        pub fn get(key: &str) -> Option<Vec<u8>> {
-            super::KV.with(|x| x.borrow().get(key).cloned())
+        pub fn get(key: &str) -> Result<Option<Vec<u8>>, ()> {
+            Ok(super::KV.with(|x| x.borrow().get(key).cloned()))
         }
-        pub fn put(key: &str, value: &[u8]) {
+        pub fn put(key: &str, value: &[u8]) -> Result<(), ()> {
             super::KV.with(|x| {
                 x.borrow_mut().insert(key.into(), value.to_vec());
             });
-        }
-    }
-    pub mod streams {
-        pub use crate::watane::host::streams::{Outcome, StreamError};
-        pub fn open() -> Result<String, StreamError> {
-            Ok(super::NEXT.with(|x| {
-                let mut n = x.borrow_mut();
-                *n += 1;
-                format!("s{}", *n)
-            }))
-        }
-        pub fn push(_s: &str, _body: &[u8]) -> Result<(), StreamError> {
             Ok(())
         }
-        pub fn close(_s: &str, _outcome: &Outcome) {}
+        pub fn commit() -> Result<(), ()> {
+            if super::FAIL_COMMIT.with(|x| *x.borrow()) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    fn ready<F: std::future::Future>(future: F) -> F::Output {
+        use std::{
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+        let mut future = pin!(future);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return value;
+            }
+        }
+    }
     const IN1: &str = r#"[{"type":"text","text":"item-1"}]"#;
     const IN2: &str = r#"[{"type":"text","text":"item-2"}]"#;
     fn setup() {
@@ -638,6 +1318,321 @@ mod review_tests {
         <Mock as ScriptGuest>::install("rater".into(), IN1.into(), "[]".into(), false).unwrap();
         <Mock as ScriptGuest>::install("rater".into(), IN2.into(), "[]".into(), false).unwrap();
         fake::who("local/rating");
+    }
+    #[test]
+    fn ac1_direct_attach_replays_in_order_and_rejects_other_owner_in_band() {
+        setup();
+        let id = ready(<Mock as Guest>::start(
+            "a".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        let items = attachment_items(&id, 0);
+        let json: Vec<serde_json::Value> = items
+            .iter()
+            .map(|b| serde_json::from_slice(b).unwrap())
+            .collect();
+        assert_eq!(json.len(), 5);
+        for (i, item) in json.iter().enumerate().take(4) {
+            assert_eq!(item["_meta"]["watane"]["entry"]["i"], i + 1);
+        }
+        assert_eq!(json[4]["_meta"]["watane"]["type"], "synced");
+        fake::who("local/other");
+        let error: serde_json::Value =
+            serde_json::from_slice(&attachment_items(&id, 0)[0]).unwrap();
+        assert_eq!(error["_meta"]["watane"]["type"], "error");
+    }
+    #[test]
+    fn s424_r2_attach_items_follow_technical_9_4_wire() {
+        setup();
+        let id = ready(<Mock as Guest>::start(
+            "wire".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        let items = attachment_items(&id, 0);
+        for item in &items {
+            let item: serde_json::Value = serde_json::from_slice(item).unwrap();
+            assert!(item.get("type").is_none(), "bare attach item: {item}");
+            assert!(item["_meta"]["watane"]["type"].is_string(), "{item}");
+        }
+        assert_eq!(items.len(), 5);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&items[4]).unwrap()["_meta"]["watane"]
+                ["through"],
+            4
+        );
+
+        let mut d = load();
+        let s = get_mut(&mut d, &id).unwrap();
+        while s.entries.len() < 129 {
+            entry(s, "part", serde_json::json!({"text":"small"}));
+        }
+        save(&d);
+        let behind = attachment_items(&id, 0);
+        assert_eq!(behind.len(), 1);
+        let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
+        assert_eq!(item["_meta"]["watane"]["type"], "error");
+        assert_eq!(item["_meta"]["watane"]["code"], "behind");
+        assert_eq!(
+            item["_meta"]["watane"]["message"],
+            "Read pages before attaching"
+        );
+        assert_eq!(item["_meta"]["watane"]["through"], 129);
+
+        let mut d = load();
+        let s = get_mut(&mut d, &id).unwrap();
+        s.entries.truncate(4);
+        entry(s, "part", serde_json::json!({"text":"x".repeat(1_100_000)}));
+        entry(s, "part", serde_json::json!({"text":"y".repeat(1_100_000)}));
+        save(&d);
+        let behind = attachment_items(&id, 0);
+        assert_eq!(behind.len(), 1);
+        let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
+        assert_eq!(item["_meta"]["watane"]["code"], "behind");
+        assert_eq!(item["_meta"]["watane"]["through"], 6);
+    }
+    #[test]
+    fn ac2_role_turn_returns_text_session_turn_and_reuses_key() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "prompt".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        fake::who("local/rating");
+        let a = ready(<Mock as Guest>::role_turn(
+            "k".into(),
+            "rater".into(),
+            "prompt".into(),
+        ))
+        .unwrap();
+        let b = ready(<Mock as Guest>::role_turn(
+            "k".into(),
+            "rater".into(),
+            "prompt".into(),
+        ))
+        .unwrap();
+        assert_eq!(
+            (a.session.as_str(), a.turn, a.answer.as_str()),
+            ("mock-1", 1, "rated")
+        );
+        assert_eq!(a.session, b.session);
+        assert_eq!(ready(<Mock as Guest>::list(None, 10)).unwrap().len(), 1);
+    }
+    #[test]
+    fn ac3_script_failure_is_named_and_role_errors_are_typed() {
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "fail".into(), "[]".into(), true).unwrap();
+        <Mock as ScriptGuest>::install("rater".into(), "empty".into(), "[]".into(), false).unwrap();
+        fake::who("local/rating");
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "a".into(),
+                "rater".into(),
+                "fail".into()
+            )),
+            Err(RoleError::Failed(_))
+        ));
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "b".into(),
+                "rater".into(),
+                "empty".into()
+            )),
+            Err(RoleError::Unreadable(_))
+        ));
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "c".into(),
+                "rater".into(),
+                "missing".into()
+            )),
+            Err(RoleError::Refused(_))
+        ));
+        fake::who("host");
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "d".into(),
+                "rater".into(),
+                "fail".into()
+            )),
+            Err(RoleError::NotAllowed(_))
+        ));
+        fake::who("local/rating");
+        fake::fail_commit();
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "e".into(),
+                "rater".into(),
+                "fail".into()
+            )),
+            Err(RoleError::Unavailable(_))
+        ));
+    }
+    #[test]
+    fn ac2_pinned_role_denies_unpinned_client() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "item-1".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::allow("local/c5client".into(), "rater".into()).unwrap();
+        fake::who("local/c5observer");
+        assert!(ready(<Mock as Guest>::profiles()).is_empty());
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "denied".into(),
+                "rater".into(),
+                "item-1".into()
+            )),
+            Err(RoleError::NotAllowed(_))
+        ));
+        assert!(ready(<Mock as Guest>::list(None, 10)).unwrap().is_empty());
+        fake::who("local/c5client");
+        assert!(ready(<Mock as Guest>::role_turn(
+            "allowed".into(),
+            "rater".into(),
+            "item-1".into()
+        ))
+        .is_ok());
+    }
+    #[test]
+    fn ac2_scripted_outage_returns_unavailable_without_turn() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "item-1".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::outage("rater".into(), "item-outage".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "outage".into(),
+                "rater".into(),
+                "item-outage".into()
+            )),
+            Err(RoleError::Unavailable(_))
+        ));
+        assert!(ready(<Mock as Guest>::list(None, 10)).unwrap().is_empty());
+    }
+    #[test]
+    fn ac2_held_role_releases_or_cancels() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "item-cancel".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "item-cancel".into()).unwrap();
+        fake::who("local/c5client");
+        let mut future = Box::pin(<Mock as Guest>::role_turn(
+            "held".into(),
+            "rater".into(),
+            "item-cancel".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&load().sessions[0].turn).unwrap()["state"],
+            "running"
+        );
+        fake::who("page");
+        <Mock as ScriptGuest>::release("rater".into(), "item-cancel".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+    }
+    #[test]
+    fn ac2_drop_while_held_records_interrupted_turn() {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "item-cancel".into(), "[]".into(), false)
+            .unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "item-cancel".into()).unwrap();
+        fake::who("local/c5client");
+        let mut future = Box::pin(<Mock as Guest>::role_turn(
+            "held-drop".into(),
+            "rater".into(),
+            "item-cancel".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        drop(future);
+        let d = load();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&d.sessions[0].turn).unwrap()["stop"]["kind"],
+            "interrupted"
+        );
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "held-drop".into(),
+                "rater".into(),
+                "item-cancel".into()
+            )),
+            Err(RoleError::Failed(_))
+        ));
+    }
+    #[test]
+    fn ac2_dropped_role_turn_records_interruption_and_replay_failure() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "prompt".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        fake::who("local/rating");
+        let mut future = Box::pin(<Mock as Guest>::role_turn(
+            "dropped".into(),
+            "rater".into(),
+            "prompt".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+        drop(future);
+        let state = load();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&state.sessions[0].turn).unwrap()["stop"]
+                ["kind"],
+            "interrupted"
+        );
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "dropped".into(),
+                "rater".into(),
+                "prompt".into()
+            )),
+            Err(RoleError::Failed(_))
+        ));
+        assert_eq!(state.sessions.len(), 1);
     }
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -656,107 +1651,171 @@ mod review_tests {
     #[test]
     fn adv_s239_start_key_after_delete() {
         setup();
-        let a =
-            <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
-        <Mock as Guest>::delete(a.clone()).unwrap();
-        let b =
-            <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "k".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        ready(<Mock as Guest>::delete(a.clone())).unwrap();
+        let b = ready(<Mock as Guest>::start(
+            "k".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert_eq!(a, b);
-        assert!(<Mock as Guest>::list(None, 64).unwrap().is_empty());
+        assert!(ready(<Mock as Guest>::list(None, 64)).unwrap().is_empty());
     }
     #[test]
     fn adv_s239_say_key_reused_on_other_session() {
         setup();
-        let a =
-            <Mock as Guest>::start("ka".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
-        let b =
-            <Mock as Guest>::start("kb".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
-        <Mock as Guest>::say(a, "k2".into(), IN2.into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "ka".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        let b = ready(<Mock as Guest>::start(
+            "kb".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        ready(<Mock as Guest>::say(a, "k2".into(), IN2.into())).unwrap();
         assert!(matches!(
-            <Mock as Guest>::say(b, "k2".into(), IN2.into()),
+            ready(<Mock as Guest>::say(b, "k2".into(), IN2.into())),
             Err(Error::Refused(_))
         ));
     }
     #[test]
     fn adv_s239_say_reuses_start_key() {
         setup();
-        let a =
-            <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "k".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert!(matches!(
-            <Mock as Guest>::say(a, "k".into(), IN2.into()),
+            ready(<Mock as Guest>::say(a, "k".into(), IN2.into())),
             Err(Error::Refused(_))
         ));
     }
     #[test]
     fn held_s239_owner_scope_and_idempotence() {
         setup();
-        let a =
-            <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "k".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert_eq!(
-            <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap(),
+            ready(<Mock as Guest>::start(
+                "k".into(),
+                "rater".into(),
+                "{}".into(),
+                IN1.into()
+            ))
+            .unwrap(),
             a
         );
         assert_eq!(
-            <Mock as Guest>::read(a.clone(), 0, None, 64).unwrap().last,
+            ready(<Mock as Guest>::read(a.clone(), 0, None, 64))
+                .unwrap()
+                .last,
             4
         );
-        <Mock as Guest>::say(a.clone(), "more".into(), IN2.into()).unwrap();
-        let n = <Mock as Guest>::read(a.clone(), 0, None, 64).unwrap().last;
-        <Mock as Guest>::say(a.clone(), "more".into(), IN2.into()).unwrap();
+        ready(<Mock as Guest>::say(a.clone(), "more".into(), IN2.into())).unwrap();
+        let n = ready(<Mock as Guest>::read(a.clone(), 0, None, 64))
+            .unwrap()
+            .last;
+        ready(<Mock as Guest>::say(a.clone(), "more".into(), IN2.into())).unwrap();
         assert_eq!(
-            <Mock as Guest>::read(a.clone(), 0, None, 64).unwrap().last,
+            ready(<Mock as Guest>::read(a.clone(), 0, None, 64))
+                .unwrap()
+                .last,
             n
         );
         fake::who("local/ranking");
         assert!(matches!(
-            <Mock as Guest>::read(a.clone(), 0, None, 64),
+            ready(<Mock as Guest>::read(a.clone(), 0, None, 64)),
+            Err(Error::NotOwner)
+        ));
+        let refused = attachment_items(&a, 0);
+        let message: serde_json::Value = serde_json::from_slice(&refused[0]).unwrap();
+        assert_eq!(message["_meta"]["watane"]["type"], "error");
+        assert!(matches!(
+            ready(<Mock as Guest>::say(a.clone(), "other".into(), IN2.into())),
             Err(Error::NotOwner)
         ));
         assert!(matches!(
-            <Mock as Guest>::attach(a.clone(), 0, "{}".into()),
+            ready(<Mock as Guest>::rename(a.clone(), "title".into())),
             Err(Error::NotOwner)
         ));
         assert!(matches!(
-            <Mock as Guest>::say(a.clone(), "other".into(), IN2.into()),
+            ready(<Mock as Guest>::delete(a.clone())),
             Err(Error::NotOwner)
         ));
-        assert!(matches!(
-            <Mock as Guest>::rename(a.clone(), "title".into()),
-            Err(Error::NotOwner)
-        ));
-        assert!(matches!(
-            <Mock as Guest>::delete(a.clone()),
-            Err(Error::NotOwner)
-        ));
-        assert!(<Mock as Guest>::list(None, 64).unwrap().is_empty());
+        assert!(ready(<Mock as Guest>::list(None, 64)).unwrap().is_empty());
         assert!(
             <Mock as ScriptGuest>::install("rater".into(), IN1.into(), "[]".into(), false).is_err()
         );
         assert!(<Mock as ScriptGuest>::clear().is_err());
         fake::who("local/rating");
-        assert_eq!(<Mock as Guest>::read(a, 0, None, 64).unwrap().last, n);
+        assert_eq!(
+            ready(<Mock as Guest>::read(a, 0, None, 64)).unwrap().last,
+            n
+        );
     }
     #[test]
     fn ac_s245_owner_keys_and_replay_scope() {
         setup();
-        let a = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into())
-            .unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "shared".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert!(matches!(
-            <Mock as Guest>::say(a.clone(), "shared".into(), IN2.into()),
+            ready(<Mock as Guest>::say(a.clone(), "shared".into(), IN2.into())),
             Err(Error::Refused(_))
         ));
-        <Mock as Guest>::say(a.clone(), "say-key".into(), IN2.into()).unwrap();
+        ready(<Mock as Guest>::say(
+            a.clone(),
+            "say-key".into(),
+            IN2.into(),
+        ))
+        .unwrap();
         assert!(matches!(
-            <Mock as Guest>::start("say-key".into(), "rater".into(), "{}".into(), IN1.into()),
+            ready(<Mock as Guest>::start(
+                "say-key".into(),
+                "rater".into(),
+                "{}".into(),
+                IN1.into()
+            )),
             Err(Error::Refused(_))
         ));
         fake::who("local/ranking");
-        let b = <Mock as Guest>::start("shared".into(), "rater".into(), "{}".into(), IN1.into())
-            .unwrap();
+        let b = ready(<Mock as Guest>::start(
+            "shared".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert_ne!(a, b);
-        <Mock as Guest>::say(b, "ranking-say".into(), IN2.into()).unwrap();
+        ready(<Mock as Guest>::say(b, "ranking-say".into(), IN2.into())).unwrap();
         assert!(matches!(
-            <Mock as Guest>::say(a, "ranking-say".into(), IN2.into()),
+            ready(<Mock as Guest>::say(a, "ranking-say".into(), IN2.into())),
             Err(Error::NotOwner)
         ));
     }
@@ -765,26 +1824,43 @@ mod review_tests {
         setup();
         let long = "k".repeat(257);
         assert!(matches!(
-            <Mock as Guest>::start(long.clone(), "rater".into(), "{}".into(), IN1.into()),
+            ready(<Mock as Guest>::start(
+                long.clone(),
+                "rater".into(),
+                "{}".into(),
+                IN1.into()
+            )),
             Err(Error::TooLarge(256))
         ));
-        let a = <Mock as Guest>::start("start".into(), "rater".into(), "{}".into(), IN1.into())
-            .unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "start".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert!(matches!(
-            <Mock as Guest>::say(a.clone(), long, IN2.into()),
+            ready(<Mock as Guest>::say(a.clone(), long, IN2.into())),
             Err(Error::TooLarge(256))
         ));
         assert!(matches!(
-            <Mock as Guest>::say(a, "say".into(), "x".repeat(262145)),
+            ready(<Mock as Guest>::say(a, "say".into(), "x".repeat(262145))),
             Err(Error::TooLarge(262144))
         ));
     }
     #[test]
     fn ac_s245_start_begins_with_user_message_and_running_turn() {
         setup();
-        let a = <Mock as Guest>::start("start".into(), "rater".into(), "{}".into(), IN1.into())
-            .unwrap();
-        let entries = <Mock as Guest>::read(a, 0, None, 64).unwrap().entries;
+        let a = ready(<Mock as Guest>::start(
+            "start".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        let entries = ready(<Mock as Guest>::read(a, 0, None, 64))
+            .unwrap()
+            .entries;
         let entries: Vec<serde_json::Value> = entries
             .iter()
             .map(|e| serde_json::from_str(e).unwrap())
@@ -799,18 +1875,23 @@ mod review_tests {
     fn polish_s239_list_pages_by_position_and_refuses_zero() {
         setup();
         for n in 1..=12 {
-            <Mock as Guest>::start(format!("k{n}"), "rater".into(), "{}".into(), IN1.into())
-                .unwrap();
+            ready(<Mock as Guest>::start(
+                format!("k{n}"),
+                "rater".into(),
+                "{}".into(),
+                IN1.into(),
+            ))
+            .unwrap();
         }
-        let ids = <Mock as Guest>::list(Some("mock-2".into()), 20).unwrap();
+        let ids = ready(<Mock as Guest>::list(Some("mock-2".into()), 20)).unwrap();
         assert_eq!(ids.len(), 10);
         assert_eq!(ids[0].id, "mock-3");
         assert_eq!(ids[7].id, "mock-10");
-        assert!(<Mock as Guest>::list(Some("missing".into()), 20)
+        assert!(ready(<Mock as Guest>::list(Some("missing".into()), 20))
             .unwrap()
             .is_empty());
         assert!(matches!(
-            <Mock as Guest>::list(None, 0),
+            ready(<Mock as Guest>::list(None, 0)),
             Err(Error::Refused(_))
         ));
     }
@@ -825,12 +1906,17 @@ mod review_tests {
     #[test]
     fn polish_s239_unknown_role_uses_profile_field() {
         setup();
-        let err = <Mock as Guest>::start("k".into(), "unknown".into(), "{}".into(), IN1.into())
-            .unwrap_err();
+        let err = ready(<Mock as Guest>::start(
+            "k".into(),
+            "unknown".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap_err();
         assert!(matches!(err, Error::Refused(ref refusals) if refusals[0].field == "profile"));
     }
     fn entries(id: &str) -> Vec<serde_json::Value> {
-        <Mock as Guest>::read(id.into(), 0, None, 64)
+        ready(<Mock as Guest>::read(id.into(), 0, None, 64))
             .unwrap()
             .entries
             .iter()
@@ -840,10 +1926,15 @@ mod review_tests {
     #[test]
     fn ac_s287_say_writes_user_message_and_running_turn_like_the_kernel() {
         setup();
-        let a =
-            <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "s".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
         assert_eq!(
-            <Mock as Guest>::say(a.clone(), "k".into(), IN2.into()).unwrap(),
+            ready(<Mock as Guest>::say(a.clone(), "k".into(), IN2.into())).unwrap(),
             5
         );
         let es = entries(&a);
@@ -873,9 +1964,19 @@ mod review_tests {
                 .unwrap();
         }
         fake::who("local/rating");
-        let a = <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "\"hello\"".into())
-            .unwrap();
-        <Mock as Guest>::say(a.clone(), "k".into(), "\"more\"".into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "s".into(),
+            "rater".into(),
+            "{}".into(),
+            "\"hello\"".into(),
+        ))
+        .unwrap();
+        ready(<Mock as Guest>::say(
+            a.clone(),
+            "k".into(),
+            "\"more\"".into(),
+        ))
+        .unwrap();
         let es = entries(&a);
         assert_eq!(
             es[0]["body"]["content"],
@@ -892,9 +1993,14 @@ mod review_tests {
         fake::reset();
         <Mock as ScriptGuest>::install("rater".into(), "hello".into(), "[]".into(), false).unwrap();
         fake::who("local/rating");
-        let a = <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "hello".into())
-            .unwrap();
-        <Mock as Guest>::say(a.clone(), "k".into(), "hello".into()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "s".into(),
+            "rater".into(),
+            "{}".into(),
+            "hello".into(),
+        ))
+        .unwrap();
+        ready(<Mock as Guest>::say(a.clone(), "k".into(), "hello".into())).unwrap();
         let es = entries(&a);
         let text = serde_json::json!([{"type":"text","text":"hello"}]);
         assert_eq!(es[0]["body"]["content"], text);
@@ -904,19 +2010,29 @@ mod review_tests {
     fn ac_s287_start_refuses_input_over_262144_bytes() {
         setup();
         assert!(matches!(
-            <Mock as Guest>::start("s".into(), "rater".into(), "{}".into(), "x".repeat(262145)),
+            ready(<Mock as Guest>::start(
+                "s".into(),
+                "rater".into(),
+                "{}".into(),
+                "x".repeat(262145)
+            )),
             Err(Error::TooLarge(262144))
         ));
     }
     #[test]
     fn adv_s239_say_key_after_delete_is_kept() {
         setup();
-        let a =
-            <Mock as Guest>::start("k".into(), "rater".into(), "{}".into(), IN1.into()).unwrap();
-        let n = <Mock as Guest>::say(a.clone(), "more".into(), IN2.into()).unwrap();
-        <Mock as Guest>::delete(a.clone()).unwrap();
+        let a = ready(<Mock as Guest>::start(
+            "k".into(),
+            "rater".into(),
+            "{}".into(),
+            IN1.into(),
+        ))
+        .unwrap();
+        let n = ready(<Mock as Guest>::say(a.clone(), "more".into(), IN2.into())).unwrap();
+        ready(<Mock as Guest>::delete(a.clone())).unwrap();
         assert_eq!(
-            <Mock as Guest>::say(a, "more".into(), IN2.into()).unwrap(),
+            ready(<Mock as Guest>::say(a, "more".into(), IN2.into())).unwrap(),
             n
         );
     }

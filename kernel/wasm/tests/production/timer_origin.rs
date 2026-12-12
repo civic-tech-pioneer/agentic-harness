@@ -36,8 +36,12 @@ fn seed_profile(home: &Path) {
             .unwrap();
         let profile: &[u8] = br#"{"backend":"openai","model":"gpt-5"}"#;
         let hash = format!("{:x}", Sha256::digest(profile));
-        let access = serde_json::to_vec(&json!([{"profile":"fixture","digest":hash,"rev":1}])).unwrap();
-        let index = serde_json::to_vec(&json!([{"name":"fixture","digest":hash,"rev":1,"bytes":profile.len()}])).unwrap();
+        let access =
+            serde_json::to_vec(&json!([{"profile":"fixture","digest":hash,"rev":1}])).unwrap();
+        let index = serde_json::to_vec(
+            &json!([{"name":"fixture","digest":hash,"rev":1,"bytes":profile.len()}]),
+        )
+        .unwrap();
         state.insert("profile/fixture", profile).unwrap();
         state
             .insert("access/local/echo", access.as_slice())
@@ -96,41 +100,54 @@ fn scenario(agent: &Path, provider: &Path, owner: &Path, disabled: bool) {
         json!({"key":"s138","profile":"fixture","overlay":"{}","input":"hello"}),
     );
     assert_eq!(started, json!({"ok":"s1"}));
-    let turn = || {
-        let list = call("sessions.list", json!({"after":null,"max":10}));
-        serde_json::from_str::<Value>(list["ok"][0]["turn"].as_str().unwrap()).unwrap()
-    };
-    until("the usage-limit pause", || {
-        (turn()["state"] == "paused").then_some(())
+    thread::scope(|scope| {
+        // `start` only commits the first input. Drive owns the awaited account response,
+        // so run it concurrently while this fixture observes the pause and scheduler.
+        let drive = scope.spawn(|| {
+            host.call(
+                &Caller::Mod(owner.clone()),
+                &agent,
+                "sessions.drive",
+                json!({"session":"s1"}),
+            )
+        });
+        let turn = || {
+            let list = call("sessions.list", json!({"after":null,"max":10}));
+            serde_json::from_str::<Value>(list["ok"][0]["turn"].as_str().unwrap()).unwrap()
+        };
+        until("the usage-limit pause", || {
+            (turn()["state"] == "paused").then_some(())
+        });
+        assert_eq!(server.requests().len(), 1);
+        if disabled {
+            host.disable(&owner).unwrap();
+            // A call from a disabled owner cannot carry authority. Read the recorded result
+            // only after the timer's deadline, then enable the owner for its next read.
+            thread::sleep(Duration::from_secs(4));
+            assert_eq!(server.requests().len(), 1);
+            host.enable(&owner).unwrap();
+            let failed = until("the disabled owner's failure", || {
+                let t = turn();
+                (t["state"] == "idle").then_some(t)
+            });
+            assert_eq!(failed["stop"]["kind"], "failed");
+            assert_eq!(
+                failed["stop"]["error"],
+                "Timer did not carry the session owner's authority; send again to continue"
+            );
+            assert_eq!(server.requests().len(), 1);
+        } else {
+            until("the enabled owner's second model request", || {
+                (server.requests().len() == 2).then_some(())
+            });
+            let completed = until("the resumed turn to complete", || {
+                let t = turn();
+                (t["state"] == "idle").then_some(t)
+            });
+            assert_eq!(completed["stop"]["kind"], "completed");
+        }
+        let _ = drive.join().unwrap();
     });
-    assert_eq!(server.requests().len(), 1);
-    if disabled {
-        host.disable(&owner).unwrap();
-        // A call from a disabled owner cannot carry authority. Read the recorded result
-        // only after the timer's deadline, then enable the owner for its next read.
-        thread::sleep(Duration::from_secs(4));
-        assert_eq!(server.requests().len(), 1);
-        host.enable(&owner).unwrap();
-        let failed = until("the disabled owner's failure", || {
-            let t = turn();
-            (t["state"] == "idle").then_some(t)
-        });
-        assert_eq!(failed["stop"]["kind"], "failed");
-        assert_eq!(
-            failed["stop"]["error"],
-            "Timer did not carry the session owner's authority; send again to continue"
-        );
-        assert_eq!(server.requests().len(), 1);
-    } else {
-        until("the enabled owner's second model request", || {
-            (server.requests().len() == 2).then_some(())
-        });
-        let completed = until("the resumed turn to complete", || {
-            let t = turn();
-            (t["state"] == "idle").then_some(t)
-        });
-        assert_eq!(completed["stop"]["kind"], "completed");
-    }
 }
 
 fn main() {

@@ -36,6 +36,10 @@ fn start(k: &mut K, owner: &str, key: &str) -> String {
     k.start(owner, key, "p", "{}", IN).unwrap().value
 }
 
+fn drive(k: &mut K, owner: &str, id: &str) -> u64 {
+    k.drive_begin(owner, id).unwrap().turn
+}
+
 fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
@@ -233,6 +237,8 @@ fn ac2_the_accounts_equal_the_bytes_of_the_keys() {
     k.say("alice", &a1, "s1", "queued one").unwrap();
     k.say("bob", &b1, "s1", "queued bob").unwrap();
     check(&k);
+    drive(&mut k, "alice", &a1);
+    drive(&mut k, "bob", &b1);
     k.provider(&a1, message("hello")).unwrap();
     k.attach("alice", &a1, 0).unwrap();
     k.attach("bob", &b1, 0).unwrap();
@@ -254,7 +260,7 @@ fn ac2_the_accounts_equal_the_bytes_of_the_keys() {
     k.take_back("alice", &a1, &held).unwrap();
     check(&k);
     k.rename("alice", &a1, "a title").unwrap();
-    k.unqueue("bob", &b1, 1).unwrap();
+    k.unqueue("bob", &b1, 2).unwrap();
     check(&k);
     k.provider(&b1, idle()).unwrap();
     k.interrupt("alice", &a1, Some("replacement")).unwrap();
@@ -435,10 +441,12 @@ fn ac5_a_cap_past_256_opens_more_owner_pages() {
 /// Alice with a waiting session (open ask `a1`, one queued input) and an idle one.
 fn busy_alice(k: &mut K) -> (String, String) {
     let s1 = start(k, "alice", "k1");
+    drive(k, "alice", &s1);
     k.attach("alice", &s1, 0).unwrap();
     k.provider(&s1, ask("a1")).unwrap();
     k.say("alice", &s1, "q1", "queued input").unwrap();
     let s2 = start(k, "alice", "k2");
+    drive(k, "alice", &s2);
     k.provider(&s2, idle()).unwrap();
     (s1, s2)
 }
@@ -484,7 +492,7 @@ fn ac6_an_owner_past_its_bytes_is_refused_new_work() {
     k.read("alice", &s1, 0, None, 10).unwrap();
     assert_eq!(k.list("alice", None, 10).unwrap().len(), 2);
     assert_eq!(k.queued("alice", &s1).unwrap().len(), 1);
-    k.unqueue("alice", &s1, 1).unwrap();
+    k.unqueue("alice", &s1, 2).unwrap();
     k.answer("alice", &s1, "z2", "a1", r#"{"allow":true}"#)
         .unwrap();
     k.interrupt("alice", &s1, None).unwrap();
@@ -532,6 +540,7 @@ fn ac7_the_account_past_its_bytes_refuses_both_owners() {
 fn ac8_a_running_turn_ends_stopped_quota_when_past() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    let turn = drive(&mut k, "alice", &s1);
     k.say("alice", &s1, "q1", "queued input").unwrap();
     k.limits.owner_bytes = usage(&mut k, "quota/alice").bytes;
     let before = entry_lines(&mut k, &s1).len();
@@ -552,15 +561,16 @@ fn ac8_a_running_turn_ends_stopped_quota_when_past() {
     assert_eq!(c.pushes.len(), 2);
     assert_eq!(c.pushes[0].value["type"], "entry");
     assert_eq!(c.pushes[1].value["state"]["state"], "idle");
-    let reqs = requests(&k);
-    assert_eq!(reqs.len(), n + 1);
     assert_eq!(
-        reqs[n],
-        Request::Interrupt {
-            session: s1.clone(),
-            stream: "t1".into(),
-            direct: true
-        }
+        requests(&k).len(),
+        n,
+        "the native drive owns no host stream"
+    );
+    assert_eq!(
+        k.drive_checkpoint("alice", &s1, turn).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "quota".into()
+        })
     );
     let r = rec(&mut k, &s1);
     assert!(r.active_page.is_none());
@@ -570,7 +580,7 @@ fn ac8_a_running_turn_ends_stopped_quota_when_past() {
     let snap = dump(&k);
     let c = k.provider(&s1, message("more")).unwrap();
     assert!(c.pushes.is_empty());
-    assert_eq!(requests(&k).len(), n + 1);
+    assert_eq!(requests(&k).len(), n);
     assert_eq!(dump(&k), snap);
     check(&k);
 }
@@ -579,34 +589,37 @@ fn ac8_a_running_turn_ends_stopped_quota_when_past() {
 fn ac8_a_waiting_turn_stops_too_and_a_new_ask_is_denied() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    let turn = drive(&mut k, "alice", &s1);
     k.attach("alice", &s1, 0).unwrap();
     k.provider(&s1, ask("a1")).unwrap();
     assert!(matches!(rec(&mut k, &s1).turn, Turn::Waiting { .. }));
     k.limits.owner_bytes = usage(&mut k, "quota/alice").bytes;
     let n = requests(&k).len();
     let before = entry_lines(&mut k, &s1).len();
-    k.provider(&s1, ask("a2")).unwrap();
+    let c = k.drive_claude_event("alice", &s1, turn, ask("a2")).unwrap();
     let lines = entry_lines(&mut k, &s1);
-    assert_eq!(lines.len(), before + 1, "only the turn entry");
-    assert_eq!(lines.last().unwrap()["kind"], "turn");
-    let reqs = requests(&k);
     assert_eq!(
-        reqs[n],
-        Request::Interrupt {
-            session: s1.clone(),
-            stream: "t1".into(),
-            direct: true
-        }
+        lines.len(),
+        before + 2,
+        "the open ask's decision and terminal turn"
     );
+    assert_eq!(lines[before]["kind"], "ask");
+    assert!(lines[before]["body"]["decision"].is_object());
+    assert_eq!(lines.last().unwrap()["kind"], "turn");
     assert_eq!(
-        reqs[n + 1],
-        Request::Answer {
-            session: s1.clone(),
-            stream: "t1".into(),
-            direct: true,
-            ask: "a2".into(),
-            decision: json!({"deny": true, "reason": "quota"})
-        }
+        requests(&k).len(),
+        n,
+        "the wrapper sends the returned answer"
+    );
+    assert!(c
+        .value
+        .iter()
+        .any(|a| a.ask == "a2" && a.decision == AnswerDecision::Deny("quota".into())));
+    assert_eq!(
+        k.drive_checkpoint("alice", &s1, turn).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "quota".into()
+        })
     );
     assert!(matches!(rec(&mut k, &s1).turn, Turn::Idle { .. }));
     check(&k);
@@ -616,27 +629,32 @@ fn ac8_a_waiting_turn_stops_too_and_a_new_ask_is_denied() {
 fn ac8_an_idle_session_gets_a_denied_ask_and_no_turn_change() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
-    k.provider(&s1, idle()).unwrap();
+    let turn = drive(&mut k, "alice", &s1);
+    k.drive_end("alice", &s1, turn, DriveOutcome::Completed)
+        .unwrap();
     k.limits.account_bytes = usage(&mut k, "quota").bytes;
     let snap = dump(&k);
-    k.provider(&s1, ask("a9")).unwrap();
-    assert_eq!(dump(&k), snap);
     assert_eq!(
-        requests(&k).last().unwrap(),
-        &Request::Answer {
-            session: s1.clone(),
-            stream: "t1".into(),
-            direct: true,
-            ask: "a9".into(),
-            decision: json!({"deny": true, "reason": "quota"})
-        }
+        k.drive_claude_event("alice", &s1, turn, ask("a9"))
+            .unwrap_err()
+            .code(),
+        "busy"
     );
+    assert_eq!(dump(&k), snap);
+    assert!(matches!(
+        rec(&mut k, &s1).turn,
+        Turn::Idle {
+            stop: Stop::Completed,
+            ..
+        }
+    ));
 }
 
 #[test]
 fn ac8_decisions_resolutions_and_turns_are_stored_while_past() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    drive(&mut k, "alice", &s1);
     k.attach("alice", &s1, 0).unwrap();
     k.provider(&s1, ask("a1")).unwrap();
     assert!(matches!(rec(&mut k, &s1).turn, Turn::Waiting { .. }));
@@ -674,6 +692,7 @@ fn ac8_decisions_resolutions_and_turns_are_stored_while_past() {
 fn ac8_ask_resolved_and_turn_events_are_stored_while_past() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    drive(&mut k, "alice", &s1);
     k.attach("alice", &s1, 0).unwrap();
     k.provider(&s1, ask("a1")).unwrap();
     assert!(matches!(rec(&mut k, &s1).turn, Turn::Waiting { .. }));
@@ -742,6 +761,7 @@ fn ac9_a_call_cannot_take_the_account_past_the_reserve() {
 fn ac10_a_session_at_the_chunk_cap_ends_its_turn_case_53() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    let turn = drive(&mut k, "alice", &s1);
     let mut r = rec(&mut k, &s1);
     r.chunks = (1..=16_383).collect();
     r.next_index = 16_384;
@@ -756,11 +776,23 @@ fn ac10_a_session_at_the_chunk_cap_ends_its_turn_case_53() {
     let line = k.state.get(&format!("entries/{s1}/16383")).unwrap();
     let v: Value = serde_json::from_slice(&line).unwrap();
     assert_eq!(v["kind"], "turn");
-    assert!(requests(&k).contains(&Request::Interrupt {
-        session: s1.clone(),
-        stream: "t1".into(),
-        direct: true
-    }));
+    assert_eq!(
+        k.drive_checkpoint("alice", &s1, turn).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "quota".into()
+        })
+    );
+    assert!(requests(&k)
+        .iter()
+        .all(|r| !matches!(r, Request::Interrupt { .. })));
+    // The terminal entry opened the final chunk. Fill its remaining entries so
+    // the next user message would require a 16,385th chunk.
+    let last_key = format!("entries/{s1}/16383");
+    let mut last_chunk = String::from_utf8(k.state.get(&last_key).unwrap()).unwrap();
+    for _ in 1..agent_kernel::transcript::CHUNK_ENTRIES {
+        last_chunk.push_str("\n{}");
+    }
+    k.state.put(&last_key, last_chunk.into_bytes()).unwrap();
     assert_eq!(
         cause(k.say("alice", &s1, "x", "more")),
         "16384 transcript chunks per session"
@@ -771,6 +803,7 @@ fn ac10_a_session_at_the_chunk_cap_ends_its_turn_case_53() {
 fn ac11_the_bounds_hold() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    drive(&mut k, "alice", &s1);
     let sorted = |k: &K| {
         let mut v = k.state.get_keys().to_vec();
         v.sort();
@@ -780,13 +813,7 @@ fn ac11_the_bounds_hold() {
     k.provider(&s1, message("hello")).unwrap();
     assert_eq!(
         sorted(&k),
-        [
-            "entries/s1/0",
-            "quota",
-            "quota/alice",
-            "session/s1",
-            "stream/t1"
-        ]
+        ["entries/s1/0", "quota", "quota/alice", "session/s1"]
     );
     assert_eq!(k.state.counts().puts, 4);
     k.state.reset_counts();
@@ -795,6 +822,7 @@ fn ac11_the_bounds_hold() {
         sorted(&k),
         [
             "access/alice",
+            "entries/s1/0",
             "key/alice/k9",
             "profiles",
             "queue/s1",
@@ -805,7 +833,7 @@ fn ac11_the_bounds_hold() {
             "withdrawing"
         ]
     );
-    assert_eq!(k.state.counts().puts, 5);
+    assert_eq!(k.state.counts().puts, 6);
     k.attach("alice", &s1, 0).unwrap();
     k.provider(&s1, ask("a1")).unwrap();
     k.state.reset_counts();
@@ -870,6 +898,7 @@ fn validator_a_failed_step_in_a_firing_keeps_the_accounts_exact() {
 fn validator_a_firing_past_the_reserve_still_charges_its_step() {
     let mut k = kernel();
     let s1 = start(&mut k, "alice", "k1");
+    drive(&mut k, "alice", &s1);
     k.limits.account_bytes = usage(&mut k, "quota").bytes;
     k.limits.reserve_bytes = 0;
     k.host.generation = 2;

@@ -65,12 +65,12 @@ jobs:
         with:
           persist-credentials: false
       - name: watane-dev from watane's Linux release (a mod's gate needs it)
-        if: needs.scope.outputs.code != 'false' && hashFiles('wit/world.wit') != ''
+        if: needs.scope.outputs.code != 'false' && hashFiles('kernel/wasm/wit/world.wit') != ''
         env:
-          WATANE_VERSION: 0.1.4
+          WATANE_VERSION: 0.1.5-rc.5
           # The archive's digest, pinned here: release assets can be replaced, a commit here cannot (S281 F1.1).
           # A new version: take its line from that release's SHA256SUMS, after checking the archive yourself.
-          WATANE_SHA256: 03789f96930b83ec0d83dc618943210a4a5391bef0244cf5811156a83aab28e5
+          WATANE_SHA256: b1dbbe0adcd46dfad991ea71f5640f6ab5eab0f100ac416b0ff3dd3d8578a389
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -84,6 +84,17 @@ jobs:
           rustup target add wasm32-wasip2 --toolchain stable  # doctor checks stable (ranking S249)
           # check.sh runs `cargo +nightly fmt`; a fresh nightly may come without rustfmt (ranking S249).
           rustup component add rustfmt --toolchain nightly
+      - name: Build watane-dev with the rc.5 host 0.2 WIT
+        if: needs.scope.outputs.code != 'false' && hashFiles('kernel/wasm/wit/world.wit') != ''
+        run: |
+          git init "$RUNNER_TEMP/watane-source"
+          git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9a079907875ba54ebc81c80e6dc3d985b6c884e1
+          git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
+          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev
+          sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
+          echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
       - name: gate
         if: needs.scope.outputs.code != 'false'
         run: bash -c "$(sed -n 's/^gate *= *"\(.*\)".*/\1/p' factory/config.toml | head -1)"

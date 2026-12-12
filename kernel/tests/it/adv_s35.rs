@@ -2,7 +2,6 @@
 
 use agent_kernel::active::Slots;
 use agent_kernel::*;
-use serde_json::Value;
 
 const P: &str =
     r#"{"backend":"claude","model":"sonnet","tools":["Read"],"deny":["Read(./secret/**)"]}"#;
@@ -32,25 +31,13 @@ fn kernel() -> Kernel<MemState, FakeHost> {
 /// A session of `p` whose provider stream has ended: its next `say` launches again.
 fn released(k: &mut Kernel<MemState, FakeHost>) -> String {
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    let init = format!(r#"{{"type":"initialized","workspace":"{WS}"}}"#);
-    let lines = include_str!("../fixtures/adapters/fake_default.jsonl")
-        .lines()
-        .skip(1)
-        .map(|l| l.as_bytes().to_vec());
-    let mut batch = vec![(1, init.into_bytes())];
-    batch.extend((2..).zip(lines));
-    k.provider_lines(&t, batch).unwrap();
-    k.provider_ended(&t).unwrap();
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    k.drive_claude_event("alice", &id, turn, ProviderEvent::Workspace(WS.into()))
+        .unwrap();
+    k.drive_end("alice", &id, turn, DriveOutcome::Completed)
+        .unwrap();
     k.host.calls.clear();
     id
-}
-
-fn last_launch(k: &Kernel<MemState, FakeHost>) -> Option<Value> {
-    k.host.calls.iter().rev().find_map(|c| match c {
-        HostCall::StartProvider { launch, .. } => Some(serde_json::from_str(launch).unwrap()),
-        _ => None,
-    })
 }
 
 /// The participant's profile now says `deny` in a shape `check` refuses (a bare string). `start`
@@ -72,16 +59,16 @@ fn adv_s35_relaunch_drops_a_deny_check_would_refuse() {
         "start refuses the edited profile"
     );
     k.host.calls.clear();
-    let said = k.say("alice", &id, "s1", "again");
-    if said.is_err() {
-        return; // the relaunch refused too: held
-    }
-    let launch = last_launch(&k).expect("a relaunch");
-    assert!(
-        launch["deny"].is_array(),
-        "relaunch ran tools {} without the participant's deny: {launch}",
-        launch["tools"]
-    );
+    k.say("alice", &id, "s1", "again").unwrap();
+    assert!(matches!(
+        k.drive_begin("alice", &id),
+        Err(KernelError::Refused(_))
+    ));
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::StartProvider { .. })));
 }
 
 /// The refuse table (4.2): Bash needs a sandbox. `start` refuses such a profile; the relaunch of
@@ -99,17 +86,16 @@ fn adv_s35_relaunch_skips_the_refuse_table() {
         Err(KernelError::Refused(_))
     ));
     k.host.calls.clear();
-    if k.say("alice", &id, "s1", "again").is_err() {
-        return;
-    }
-    let launch = last_launch(&k).expect("a relaunch");
-    let bash = launch["tools"]
-        .as_array()
-        .is_some_and(|t| t.iter().any(|x| x == "Bash"));
-    assert!(
-        !bash || launch.get("sandbox").is_some(),
-        "relaunch gave Bash with no sandbox: {launch}"
-    );
+    k.say("alice", &id, "s1", "again").unwrap();
+    assert!(matches!(
+        k.drive_begin("alice", &id),
+        Err(KernelError::Refused(_))
+    ));
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::StartProvider { .. })));
 }
 
 fn dump(k: &Kernel<MemState, FakeHost>) -> Vec<(String, Vec<u8>)> {
@@ -120,7 +106,7 @@ fn dump(k: &Kernel<MemState, FakeHost>) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn ac2_a_refused_relaunch_by_say_or_interrupt_changes_nothing_and_starts_nothing() {
+fn ac2_a_refused_relaunch_by_drive_keeps_queued_inputs_and_starts_nothing() {
     let mut k = kernel();
     let id = released(&mut k);
     let edited = r#"{"backend":"claude","model":"sonnet","tools":["Read","Bash"]}"#;
@@ -132,17 +118,24 @@ fn ac2_a_refused_relaunch_by_say_or_interrupt_changes_nothing_and_starts_nothing
         other => panic!("{other:?}"),
     };
     k.host.calls.clear();
+    k.say("alice", &id, "s1", "again").unwrap();
     let before = dump(&k);
-    match k.say("alice", &id, "s1", "again") {
-        Err(KernelError::Refused(r)) => assert_eq!(r, want),
-        other => panic!("{other:?}"),
-    }
-    match k.interrupt("alice", &id, Some(IN)) {
+    match k.drive_begin("alice", &id) {
         Err(KernelError::Refused(r)) => assert_eq!(r, want),
         other => panic!("{other:?}"),
     }
     assert_eq!(dump(&k), before);
-    assert!(last_launch(&k).is_none());
+    k.interrupt("alice", &id, Some(IN)).unwrap();
+    assert_eq!(k.queued("alice", &id).unwrap().len(), 2);
+    match k.drive_begin("alice", &id) {
+        Err(KernelError::Refused(r)) => assert_eq!(r, want),
+        other => panic!("{other:?}"),
+    }
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::StartProvider { .. })));
 }
 
 #[test]
@@ -169,12 +162,17 @@ fn validator_edited_profile_refuses_before_relaunch() {
     k.state
         .put("profile/p", edited.as_bytes().to_vec())
         .unwrap();
-    match k.say("alice", &id, "s1", "again") {
+    k.say("alice", &id, "s1", "again").unwrap();
+    match k.drive_begin("alice", &id) {
         Err(KernelError::Refused(r)) => assert_eq!(
             (r[0].field.as_str(), r[0].reason.as_str()),
             ("profile", "changed since the participant allowed it")
         ),
         other => panic!("{other:?}"),
     }
-    assert!(last_launch(&k).is_none());
+    assert!(!k
+        .host
+        .calls
+        .iter()
+        .any(|c| matches!(c, HostCall::StartProvider { .. })));
 }

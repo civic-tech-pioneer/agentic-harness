@@ -65,6 +65,25 @@ fn turn_entries(k: &mut K, id: &str) -> usize {
         .count()
 }
 
+fn started(k: &mut K) -> (String, u64) {
+    let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
+    k.attach_snapshot("alice", &id, 0).unwrap();
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    (id, turn)
+}
+
+fn feed(k: &mut K, id: &str, turn: u64, event: ProviderEvent) {
+    k.drive_claude_event_with_owner("alice", id, turn, event, true)
+        .unwrap();
+}
+
+fn open_asks(k: &mut K, id: &str, turn: u64) {
+    for n in 0..8 {
+        feed(k, id, turn, ask(&format!("a{n}")));
+    }
+    assert_eq!(Record::load(&mut k.state, id).unwrap().open.len(), 8);
+}
+
 /// S26-1 AC3, TECHNICAL 9.3 Quota: past quota "a turn change is stored only when it ends an
 /// active turn (so a turn gets at most one `turn` entry past quota)". A turn waiting on asks
 /// opened before the owner went past gets a `turn` entry for each `ask-resolved` (the waiting
@@ -73,26 +92,24 @@ fn turn_entries(k: &mut K, id: &str) -> usize {
 #[test]
 fn adv_s26_past_quota_ask_resolutions_add_turn_entries() {
     let mut k = kernel();
-    let s = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    k.attach("alice", &s, 0).unwrap();
-    for n in 0..8 {
-        k.provider_item("t1", ask(&format!("a{n}"))).unwrap();
-    }
+    let (s, turn) = started(&mut k);
+    open_asks(&mut k, &s, turn);
     k.limits.owner_bytes = Usage::load(&mut k.state, "quota/alice").bytes;
     let at = turn_entries(&mut k, &s);
     for n in 0..8 {
-        k.provider_item("t1", resolved(&format!("a{n}"))).unwrap();
+        feed(&mut k, &s, turn, resolved(&format!("a{n}")));
     }
-    k.provider_item(
-        "t1",
+    feed(
+        &mut k,
+        &s,
+        turn,
         ProviderEvent::Turn(Turn::Idle {
             stop: Stop::Completed,
             seconds: None,
             tools: None,
             tokens: None,
         }),
-    )
-    .unwrap();
+    );
     let after = turn_entries(&mut k, &s);
     assert!(
         after - at <= 1,
@@ -110,11 +127,8 @@ fn adv_s26_past_quota_ask_resolutions_add_turn_entries() {
 #[test]
 fn adv_s26_past_quota_owner_answers_add_turn_entries() {
     let mut k = kernel();
-    let s = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    k.attach("alice", &s, 0).unwrap();
-    for n in 0..8 {
-        k.provider_item("t1", ask(&format!("a{n}"))).unwrap();
-    }
+    let (s, turn) = started(&mut k);
+    open_asks(&mut k, &s, turn);
     k.limits.owner_bytes = Usage::load(&mut k.state, "quota/alice").bytes;
     let at = turn_entries(&mut k, &s);
     for n in 0..8 {
@@ -127,16 +141,17 @@ fn adv_s26_past_quota_owner_answers_add_turn_entries() {
         )
         .unwrap();
     }
-    k.provider_item(
-        "t1",
+    feed(
+        &mut k,
+        &s,
+        turn,
         ProviderEvent::Turn(Turn::Idle {
             stop: Stop::Completed,
             seconds: None,
             tools: None,
             tokens: None,
         }),
-    )
-    .unwrap();
+    );
     let after = turn_entries(&mut k, &s);
     assert!(
         after - at <= 1,

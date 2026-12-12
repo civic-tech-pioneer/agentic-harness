@@ -1,10 +1,10 @@
 # This mod: Claude Code, unchecked
 
-This is the unchecked Claude Code provider of the agentic harness (`mods:claude-code@0.1.0`): its
+This is the unchecked Claude Code provider of the agentic harness (`mods:claude-code@0.2.0`): its
 `sessions.start` lets only the kernel (`local/agent` while the kernel is unpublished, `KERNEL` in
 `logic/src/lib.rs`) start Claude Code with the participant's `claude-code` grant, or, for a launch
 whose `tools` hold `Bash`, `WebFetch` or `WebSearch`, with the `claude-code-shell` grant (S221), then
-hands the stream to the kernel. It checks nothing else. It lives in `provider/` of the agentic-harness
+keeps the host session resource and streams its events to the kernel. It checks nothing else. It lives in `provider/` of the agentic-harness
 repository (R-B1).
 It imports nothing from `kernel/` or `console/`, and no file in this folder refers to a file
 outside it, except that `BOUNDARIES.md` names its source. Native tests: `cargo test` in `logic/`.
@@ -53,15 +53,17 @@ Implement `exports::mods::claude-code::<iface>::Guest` and use `export!(Mod)`.
 WIT kebab-case becomes Rust snake_case. Types live in their interface's
 module. Read the host interface comments in wit/deps/watane-host/host.wit.
 A panic fails the call and undoes its writes. There are no files,
-environment variables or sockets. Each call gets a fresh instance;
-store persistent values through watane::host::state.
+environment variables or sockets. The 0.2.0 async instance keeps live
+`claude-session.session` resources across calls; durable values use
+`watane::host::state`.
 
 ## Crates
 
 Only these direct crates and versions are available:
 - serde 1.0.229
-- serde_json 1.0.154
+- serde_json 1.0.157
 - wit-bindgen 0.63.0
+- futures 0.3.31 (for cancellation racing the host event stream)
 
 No build script, procedural macro, .cargo/ or rust-toolchain file in the mod.
 Keep `[workspace]` empty and `[lib] crate-type = ["cdylib"]`.

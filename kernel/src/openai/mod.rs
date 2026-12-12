@@ -2,6 +2,7 @@
 
 pub mod answer;
 pub mod run;
+pub use run::OpenAiNext;
 mod skill;
 pub mod task;
 pub mod tools;

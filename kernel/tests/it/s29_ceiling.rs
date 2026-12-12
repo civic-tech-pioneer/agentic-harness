@@ -3,6 +3,7 @@
 
 use agent_kernel::active::{self, Slots};
 use agent_kernel::adapters::{Entry, Kind, Out};
+use agent_kernel::call;
 use agent_kernel::*;
 use serde_json::{json, Value};
 
@@ -58,6 +59,16 @@ fn message(text: &str) -> ProviderEvent {
 
 fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
+}
+
+fn drive_event(
+    k: &mut K,
+    owner: &str,
+    id: &str,
+    event: ProviderEvent,
+) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
+    let turn = rec(k, id).drive_turn;
+    k.drive_claude_event(owner, id, turn, event)
 }
 
 fn entries(k: &mut K, owner: &str, id: &str) -> Vec<Value> {
@@ -172,12 +183,16 @@ fn ac1_cancel_at_the_ceiling_succeeds_and_frees() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
-    k.provider_item("t1", ask("a2")).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, "alice", &id, ask("a1")).unwrap();
+    drive_event(&mut k, "alice", &id, ask("a2")).unwrap();
     k.answer("alice", &id, "ans1", "a2", r#"{"allow":true}"#)
         .unwrap();
     let r = rec(&mut k, &id);
     assert!(matches!(r.turn, Turn::Waiting { .. }));
+    assert!(r.drive_active, "the waiting turn still owns its drive");
+    assert_eq!(r.backend, "claude");
+    assert_eq!(r.boot, Slots::load(&mut k.state).boot);
     assert_eq!((r.open.len(), r.pending_answers.len()), (1, 1));
     ceiling(&mut k);
     let b = before(&mut k, "alice", &id);
@@ -190,6 +205,12 @@ fn ac1_cancel_at_the_ceiling_succeeds_and_frees() {
         let s = Slots::load(&mut k.state);
         (s.provider, s.timers)
     };
+    assert_eq!(
+        (s_p0, s_t0),
+        (1, 1),
+        "the drive holds a provider slot and turn deadline"
+    );
+    assert_eq!((p0, tm0), (1, 1));
     assert!(active::read_page(&mut k.state, 0)
         .iter()
         .any(|e| e.id == id));
@@ -203,32 +224,33 @@ fn ac1_cancel_at_the_ceiling_succeeds_and_frees() {
     assert!(r.open.is_empty() && r.pending_answers.is_empty());
     assert_eq!(decisions(&mut k, &id), d0 + 2);
     assert_eq!(count(&mut k, &id, "turn"), t0 + 1);
-    assert!(k.state.get("stream/t1").is_none());
+    // The owner watcher may remain; the cancelled drive no longer owns provider work.
+    assert!(!rec(&mut k, &id).drive_active);
     // The owner stream the test attached is not the provider's: cancel leaves it as it was.
     assert!(live0.is_some());
     assert_eq!(k.state.get(&format!("live/{id}")), live0);
     assert!(r.deadlines.is_empty() && r.active_page.is_none());
     let s = Slots::load(&mut k.state);
-    // Only an idle turn holds a deadline (its timer goes in ac1_cancel_at_the_ceiling_frees_the_timer).
-    assert_eq!((s.provider, s.timers), (s_p0 - 1, s_t0));
+    assert_eq!((s.provider, s.timers), (0, 0));
     let u = Usage::load(&mut k.state, "quota/alice");
-    assert_eq!(u.provider, p0 - 1);
-    assert_eq!(u.timers, tm0);
-    assert_eq!(requests(&k, |r| matches!(r, Request::Cancel { .. })), 1);
+    assert_eq!((p0, u.provider), (1, 0));
+    assert_eq!(u.timers, 0);
+    assert_eq!(requests(&k, |r| matches!(r, Request::Cancel { .. })), 0);
+    assert!(matches!(
+        k.drive_checkpoint("alice", &id, r.drive_turn).unwrap(),
+        DrivePermit::Stopped(Stop::Interrupted)
+    ));
     charged(&mut k, "alice", &id, &b);
 }
 
 #[test]
-fn ac1_cancel_at_the_ceiling_frees_the_timer() {
+fn ac1_cancel_at_the_ceiling_frees_the_turn_deadline() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    let done = ProviderEvent::Out(Out {
-        idle: true,
-        ..Out::default()
-    });
-    k.provider_item("t1", done).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     assert_eq!(rec(&mut k, &id).deadlines.len(), 1);
+    assert_eq!(rec(&mut k, &id).deadlines[0].what, "turn-deadline");
     assert_eq!(Slots::load(&mut k.state).timers, 1);
     assert_eq!(Usage::load(&mut k.state, "quota/alice").timers, 1);
     ceiling(&mut k);
@@ -238,7 +260,7 @@ fn ac1_cancel_at_the_ceiling_frees_the_timer() {
     let s = Slots::load(&mut k.state);
     assert_eq!((s.provider, s.timers), (0, 0));
     assert_eq!(Usage::load(&mut k.state, "quota/alice").timers, 0);
-    assert!(k.state.get("stream/t1").is_none());
+    assert!(!rec(&mut k, &id).drive_active);
     charged(&mut k, "alice", &id, &b);
 }
 
@@ -246,15 +268,16 @@ fn ac1_cancel_at_the_ceiling_frees_the_timer() {
 fn ac2_interrupt_without_replacement_at_the_ceiling() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    super::initialized(&mut k, "t1");
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     ceiling(&mut k);
     let b = before(&mut k, "alice", &id);
     let t0 = count(&mut k, &id, "turn");
     k.interrupt("alice", &id, None).unwrap();
     assert_eq!(rec(&mut k, &id).turn, interrupted());
     assert_eq!(count(&mut k, &id, "turn"), t0 + 1);
-    assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 1);
+    assert!(!rec(&mut k, &id).drive_active);
+    assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 0);
     charged(&mut k, "alice", &id, &b);
 }
 
@@ -263,6 +286,7 @@ fn ac2_interrupt_with_a_replacement_at_the_ceiling_is_refused() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     ceiling(&mut k);
     let (h0, a0) = (held(&k, false), Usage::load(&mut k.state, "quota").bytes);
     assert!(matches!(
@@ -279,14 +303,22 @@ fn ac3_a_message_at_the_ceiling_stops_the_turn() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     ceiling(&mut k);
     let b = before(&mut k, "alice", &id);
     let (m0, t0) = (count(&mut k, &id, "message"), count(&mut k, &id, "turn"));
-    k.provider_item("t1", message("late")).unwrap();
+    drive_event(&mut k, "alice", &id, message("late")).unwrap();
     assert_eq!(rec(&mut k, &id).turn, stopped_quota());
     assert_eq!(count(&mut k, &id, "message"), m0);
     assert_eq!(count(&mut k, &id, "turn"), t0 + 1);
-    assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 1);
+    let turn = rec(&mut k, &id).drive_turn;
+    assert_eq!(
+        k.drive_checkpoint("alice", &id, turn).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "quota".into()
+        })
+    );
+    assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 0);
     charged(&mut k, "alice", &id, &b);
 }
 
@@ -296,16 +328,18 @@ fn ac4_above_the_ceiling_persists() {
         let mut k = kernel();
         let a = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
         k.attach("alice", &a, 0).unwrap();
+        k.drive_begin("alice", &a).unwrap();
         let other = if same_owner { "alice" } else { "bob" };
         let b = k.start(other, "k2", "p", "{}", IN).unwrap().value;
-        let tb = rec(&mut k, &b).streams.first().cloned().unwrap();
+        k.drive_begin(other, &b).unwrap();
         ceiling(&mut k);
-        k.provider_item("t1", ProviderEvent::Ended).unwrap();
+        drive_event(&mut k, "alice", &a, ProviderEvent::Ended).unwrap();
         assert!(Usage::load(&mut k.state, "quota").bytes > k.limits.account_bytes);
         k.host.calls.clear();
-        k.provider_item(&tb, message("late")).unwrap();
+        drive_event(&mut k, other, &b, message("late")).unwrap();
         assert_eq!(rec(&mut k, &b).turn, stopped_quota());
-        assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 1);
+        assert!(!rec(&mut k, &b).drive_active);
+        assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 0);
         assert!(matches!(rec(&mut k, &a).turn, Turn::Idle { .. }));
     }
 }
@@ -315,20 +349,24 @@ fn ac5_an_ask_at_the_ceiling_is_denied_and_stops_the_turn() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     ceiling(&mut k);
     let b = before(&mut k, "alice", &id);
     let n = count(&mut k, &id, "ask");
-    k.provider_item("t1", ask("a1")).unwrap();
+    let response = drive_event(&mut k, "alice", &id, ask("a1")).unwrap();
     let r = rec(&mut k, &id);
     assert!(r.open.is_empty());
     assert_eq!(r.turn, stopped_quota());
     assert_eq!(count(&mut k, &id, "ask"), n);
+    assert_eq!(response.value.len(), 1);
+    assert_eq!(response.value[0].ask, "a1");
     assert_eq!(
-        requests(&k, |r| matches!(r, Request::Answer { decision, .. }
-            if decision["reason"] == "quota")),
-        1
+        response.value[0].decision,
+        AnswerDecision::Deny("quota".into())
     );
-    assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 1);
+    assert_eq!(requests(&k, |r| matches!(r, Request::Answer { .. })), 0);
+    assert!(!r.drive_active);
+    assert_eq!(requests(&k, |r| matches!(r, Request::Interrupt { .. })), 0);
     charged(&mut k, "alice", &id, &b);
 }
 
@@ -337,7 +375,9 @@ fn ac6_new_work_is_still_refused_at_the_ceiling() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, "alice", &id, ask("a1")).unwrap();
+    assert_eq!(rec(&mut k, &id).open.len(), 1);
     ceiling(&mut k);
     let (h0, a0) = (held(&k, false), Usage::load(&mut k.state, "quota").bytes);
     assert!(matches!(
@@ -373,7 +413,8 @@ fn ac2_interrupt_without_replacement_after_a_restart_at_the_ceiling() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, "alice", &id, ask("a1")).unwrap();
     k.host.generation = 2;
     ceiling(&mut k);
     let b = before(&mut k, "alice", &id);
@@ -388,16 +429,28 @@ fn ac7_an_item_below_the_ceiling_cannot_cross_it() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     k.limits.account_bytes = Usage::load(&mut k.state, "quota").bytes + 10;
     k.limits.reserve_bytes = 0;
     let (h0, a0) = (held(&k, false), Usage::load(&mut k.state, "quota").bytes);
-    assert!(matches!(
-        k.provider_item("t1", message(&"y".repeat(500))),
-        Err(KernelError::Quota(_))
-    ));
+    let calls = k.host.calls.len();
+    let limits = k.limits;
+    let turn = rec(&mut k, &id).drive_turn;
+    let (result, state, host) = call::run(
+        std::mem::replace(&mut k.state, Metered::new(MemState::new())).into_inner(),
+        std::mem::take(&mut k.host),
+        |ck| {
+            ck.limits = limits;
+            ck.drive_claude_event("alice", &id, turn, message(&"y".repeat(500)))
+        },
+    );
+    k = Kernel::new(state, host);
+    k.limits = limits;
+    assert!(matches!(result, Err(KernelError::Quota(_))));
     assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
     assert_eq!(held(&k, false), h0);
     assert_eq!(Usage::load(&mut k.state, "quota").bytes, a0);
+    assert_eq!(k.host.calls.len(), calls);
 }
 
 /// S34-fix1, 9.3 "Past": an early session-timer firing on a record of an older boot runs the
@@ -406,11 +459,11 @@ fn ac7_an_item_below_the_ceiling_cannot_cross_it() {
 fn fix1_an_early_timer_firing_after_a_restart_at_the_ceiling() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    super::initialized(&mut k, "t1");
     k.attach("alice", &id, 0).unwrap();
-    k.provider_item("t1", ask("a1")).unwrap();
-    // Closing both asks still grows state after freeing the initialized stream key.
-    k.provider_item("t1", ask("a2")).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    drive_event(&mut k, "alice", &id, ask("a1")).unwrap();
+    // Closing both asks still grows state after releasing the claimed drive.
+    drive_event(&mut k, "alice", &id, ask("a2")).unwrap();
     let mut r = rec(&mut k, &id);
     r.deadlines.push(Deadline {
         what: "idle".into(),

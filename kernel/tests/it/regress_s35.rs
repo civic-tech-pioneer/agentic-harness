@@ -4,6 +4,7 @@
 use agent_kernel::active::Slots;
 use agent_kernel::*;
 use serde_json::Value;
+use std::{cell::RefCell, collections::BTreeMap};
 
 type K = Kernel<MemState, FakeHost>;
 
@@ -12,6 +13,55 @@ const P: &str =
 const IN: &str = r#"[{"type":"text","text":"hello"}]"#;
 const WS: &str = "scratch:0123456789abcdef0123456789abcdef";
 const UUID: &str = "5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b11";
+thread_local! { static ADAPTERS: RefCell<BTreeMap<String, Vec<u8>>> = const { RefCell::new(BTreeMap::new()) }; }
+
+fn begin(k: &mut K, id: &str) -> DriveIntent {
+    k.drive_begin("alice", id).unwrap()
+}
+
+fn feed(k: &mut K, id: &str, lines: Vec<(u64, Vec<u8>)>) -> Vec<Push> {
+    use agent_kernel::adapters::claude::{facts, ClaudeAdapter, Fact};
+    let turn = Record::load(&mut k.state, id).unwrap().drive_turn;
+    let saved = ADAPTERS.with(|a| a.borrow().get(id).cloned());
+    let mut adapter = ClaudeAdapter::from_state(saved.as_deref(), true);
+    let mut pushes = Vec::new();
+    for (_, raw) in lines {
+        for fact in facts(&raw) {
+            let event = match fact {
+                Fact::Workspace(v) => ProviderEvent::Workspace(v),
+                Fact::ConsentPending(v) => ProviderEvent::Consent(Some(v)),
+                Fact::Session(v) => ProviderEvent::ClaudeSession(v),
+                Fact::Folder(v) => ProviderEvent::Folder(v),
+            };
+            pushes.extend(
+                k.drive_claude_event("alice", id, turn, event)
+                    .unwrap()
+                    .pushes,
+            );
+        }
+        if serde_json::from_slice::<Value>(&raw)
+            .ok()
+            .is_some_and(|v| v["type"] == "initialized")
+        {
+            pushes.extend(
+                k.drive_claude_event("alice", id, turn, ProviderEvent::Consent(None))
+                    .unwrap()
+                    .pushes,
+            );
+        }
+        for out in adapter.line(&raw, k.host.now) {
+            pushes.extend(
+                k.drive_claude_event("alice", id, turn, ProviderEvent::Out(out))
+                    .unwrap()
+                    .pushes,
+            );
+        }
+    }
+    ADAPTERS.with(|a| {
+        a.borrow_mut().insert(id.into(), adapter.to_state());
+    });
+    pushes
+}
 
 fn kernel() -> K {
     let mut st = MemState::default();
@@ -38,11 +88,12 @@ fn fake_lines() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Alice's session after its first turn ended idle, her owner stream attached:
-/// (session, provider stream, owner stream).
+/// Alice's session after its first direct drive ended idle, her owner stream attached:
+/// (session, drive identity, owner stream).
 fn idle_session(k: &mut K) -> (String, String, String) {
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    begin(k, &id);
+    let t = id.clone();
     let Attached::Live { stream: o } = k.attach("alice", &id, 0).unwrap().value else {
         panic!("not live");
     };
@@ -50,7 +101,7 @@ fn idle_session(k: &mut K) -> (String, String, String) {
     let sys = format!(r#"{{"type":"system","subtype":"init","session_id":"{UUID}"}}"#);
     let mut batch = vec![(1, init.into_bytes()), (2, sys.into_bytes())];
     batch.extend((3..).zip(fake_lines().into_iter().skip(1)));
-    k.provider_lines(&t, batch).unwrap();
+    feed(k, &t, batch);
     assert!(matches!(
         Record::load(&mut k.state, &id).unwrap().turn,
         Turn::Idle { .. }
@@ -192,13 +243,14 @@ fn ac3_slash_rule_at_start_say_and_interrupt() {
     }
 }
 
-/// AC2: the live `i` set equals `read`'s over two turns, each once; a queued input goes out the same.
+/// AC2: the live `i` set equals `read`'s across successive turns, including a queued input.
 #[test]
 fn ac2_live_indexes_equal_reads_over_two_turns() {
     let mut k = kernel();
     let from = k.host.calls.len();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    begin(&mut k, &id);
+    let t = id.clone();
     let Attached::Live { stream: o } = k.attach("alice", &id, 0).unwrap().value else {
         panic!("not live");
     };
@@ -206,12 +258,15 @@ fn ac2_live_indexes_equal_reads_over_two_turns() {
     let sys = format!(r#"{{"type":"system","subtype":"init","session_id":"{UUID}"}}"#);
     let mut batch = vec![(1, init.into_bytes()), (2, sys.into_bytes())];
     batch.extend((3..).zip(fake_lines().into_iter().skip(1)));
-    k.provider_lines(&t, batch).unwrap();
+    feed(&mut k, &t, batch);
     k.say("alice", &id, "s2", "turn two").unwrap();
+    begin(&mut k, &id);
     // a queued input: it joins while turn two runs and starts when that ends
     k.say("alice", &id, "s3", "turn three").unwrap();
     let batch: Vec<_> = (100..).zip(fake_lines()).collect();
-    k.provider_lines(&t, batch).unwrap();
+    feed(&mut k, &t, batch);
+    begin(&mut k, &id);
+    feed(&mut k, &t, (200..).zip(fake_lines()).collect());
     let all = entries(&mut k, &id);
     let mut live = live_indexes(&k, &o, from);
     live.sort();
@@ -224,8 +279,8 @@ fn ac2_live_indexes_equal_reads_over_two_turns() {
         .position(|e| e["body"]["content"][0]["text"] == "turn two")
         .unwrap();
     assert_eq!(all[second + 1]["kind"], "turn");
-    // Live, in the order the owner stream got them: each later message is an `entry` item, and
-    // the item right after it is its `running` turn's entry (S35 r1, F1.8).
+    // Each later user message goes out as an entry before its drive's running turn entry.
+    // An awaiting-drive entry or the previous turn's completion may appear between them.
     let seen = live_items(&k, &o, from);
     for text in ["turn two", "turn three"] {
         let at = seen
@@ -240,17 +295,18 @@ fn ac2_live_indexes_equal_reads_over_two_turns() {
         assert_eq!(seen[at]["entry"]["kind"], "message");
         assert_eq!(seen[at]["entry"]["body"]["role"], "user");
         let next = seen
-            .get(at + 1)
-            .unwrap_or_else(|| panic!("nothing after {text:?}"));
+            .iter()
+            .skip(at + 1)
+            .find(|v| {
+                v["type"] == "entry"
+                    && v["entry"]["kind"] == "turn"
+                    && v["entry"]["body"]["state"] == "running"
+            })
+            .unwrap_or_else(|| panic!("no later running turn after {text:?}"));
         assert_eq!(next["type"], "entry", "after {text:?}: {next}");
         assert_eq!(next["entry"]["kind"], "turn", "after {text:?}: {next}");
-        assert_eq!(
-            next["entry"]["body"]["state"], "running",
-            "after {text:?}: {next}"
-        );
-        assert_eq!(
-            next["entry"]["i"].as_u64(),
-            seen[at]["entry"]["i"].as_u64().map(|i| i + 1),
+        assert!(
+            next["entry"]["i"].as_u64().unwrap() > seen[at]["entry"]["i"].as_u64().unwrap(),
             "after {text:?}: {next}"
         );
     }
@@ -277,9 +333,11 @@ fn ac4_idle_turn_entry_carries_seconds() {
     for (ms, seconds) in [(3400, 3), (3500, 4)] {
         let mut k = kernel();
         let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-        let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+        let intent = begin(&mut k, &id);
         k.host.now = 1000 + ms;
-        let c = k.provider_item(&t, ProviderEvent::Ended).unwrap();
+        let c = k
+            .drive_claude_event("alice", &id, intent.turn, ProviderEvent::Ended)
+            .unwrap();
         let last = entries(&mut k, &id).pop().unwrap();
         assert_eq!(last["kind"], "turn");
         assert_eq!(last["body"]["seconds"], seconds, "entry after {ms} ms");
@@ -301,7 +359,18 @@ fn ac4_idle_turn_entry_carries_seconds() {
 fn regress_s35_attach_mid_message_says_writing() {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
+    // This accepted-limit check concerns the numbered host stream path. Direct
+    // start leaves no provider stream, so install the legacy seam explicitly.
+    let t = "t1".to_string();
+    let key = format!("stream/{t}");
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({"session": id, "kind": "provider"})).unwrap();
+    k.state.put(&key, bytes.clone()).unwrap();
+    let mut r = Record::load(&mut k.state, &id).unwrap();
+    r.add_stream(t.clone()).unwrap();
+    r.bytes += (key.len() + bytes.len()) as u64;
+    r.save(&mut k.state).unwrap();
+    k.host.next_stream = 1;
     let Attached::Live { stream: _ } = k.attach("alice", &id, 0).unwrap().value else {
         panic!("not live");
     };

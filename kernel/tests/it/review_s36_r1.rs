@@ -2,6 +2,7 @@
 //! its `allow` entry is pushed in transcript order (F1.2). TECHNICAL 9.3 `folder`, 9.4, 9.6, 14.
 
 use agent_kernel::active::Slots;
+use agent_kernel::adapters::claude::{facts, unread_init, ClaudeAdapter, Fact};
 use agent_kernel::*;
 use serde_json::{json, Value};
 
@@ -33,25 +34,49 @@ fn kernel() -> K {
     Kernel::new(st, host)
 }
 
-fn started(k: &mut K) -> (String, String) {
+fn started(k: &mut K) -> (String, ClaudeAdapter) {
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
-    k.attach("alice", &id, 0).unwrap();
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    (id, t)
+    k.attach_snapshot("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    (id, ClaudeAdapter::new())
 }
 
 fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
-fn feed(k: &mut K, t: &str, n: &mut u64, raw: &[String]) {
-    let lines = raw
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (*n + 1 + i as u64, l.as_bytes().to_vec()))
-        .collect();
-    k.provider_lines(t, lines).unwrap();
-    *n += raw.len() as u64;
+fn feed(k: &mut K, id: &str, adapter: &mut ClaudeAdapter, raw: &[String]) {
+    let turn = rec(k, id).drive_turn;
+    for line in raw {
+        let bytes = line.as_bytes();
+        let facts = facts(bytes);
+        let events: Vec<ProviderEvent> = if facts.is_empty() {
+            unread_init(bytes)
+                .then_some(ProviderEvent::Folder(None))
+                .into_iter()
+                .chain(
+                    adapter
+                        .line(bytes, k.host.now)
+                        .into_iter()
+                        .map(ProviderEvent::Out),
+                )
+                .collect()
+        } else {
+            facts
+                .into_iter()
+                .map(|fact| match fact {
+                    Fact::Workspace(v) => ProviderEvent::Workspace(v),
+                    Fact::ConsentPending(v) => ProviderEvent::Consent(Some(v)),
+                    Fact::Session(v) => ProviderEvent::ClaudeSession(v),
+                    Fact::Folder(v) => ProviderEvent::Folder(v),
+                })
+                .collect()
+        };
+        for event in events {
+            k.drive_claude_event_with_owner("alice", id, turn, event, true)
+                .unwrap();
+        }
+    }
 }
 
 fn init(cwd: Option<&str>) -> String {
@@ -84,11 +109,15 @@ fn stored_ask(k: &mut K, s: &str, id: &str) -> Value {
 #[test]
 fn regress_s36_first_init_without_cwd_is_authoritative() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
-    feed(&mut k, &t, &mut n, &[init(None), read("a1", "/w/a.txt")]);
+    let (s, mut adapter) = started(&mut k);
+    feed(
+        &mut k,
+        &s,
+        &mut adapter,
+        &[init(None), read("a1", "/w/a.txt")],
+    );
     assert!(stored_ask(&mut k, &s, "a1").get("reach").is_none());
-    feed(&mut k, &t, &mut n, &[init(Some("/w"))]);
+    feed(&mut k, &s, &mut adapter, &[init(Some("/w"))]);
     assert_eq!(rec(&mut k, &s).folder, None);
     assert!(k.answer("alice", &s, "k1", "a1", SESSION).is_err());
     assert!(rec(&mut k, &s).allows.is_empty());
@@ -99,9 +128,8 @@ fn regress_s36_first_init_without_cwd_is_authoritative() {
 #[test]
 fn regress_s36_session_allow_must_match_the_asks_reach() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
-    feed(&mut k, &t, &mut n, &[read("a1", "/w/a.txt")]);
+    let (s, mut adapter) = started(&mut k);
+    feed(&mut k, &s, &mut adapter, &[read("a1", "/w/a.txt")]);
     assert!(stored_ask(&mut k, &s, "a1").get("reach").is_none());
     // the folder arrives after the ask opened, by whatever route
     let mut r = rec(&mut k, &s);
@@ -119,12 +147,11 @@ fn regress_s36_session_allow_must_match_the_asks_reach() {
 #[test]
 fn regress_s36_session_allow_pushes_in_transcript_order() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
+    let (s, mut adapter) = started(&mut k);
     feed(
         &mut k,
-        &t,
-        &mut n,
+        &s,
+        &mut adapter,
         &[init(Some("/w")), read("a1", "/w/a.txt")],
     );
     let pushes = k.answer("alice", &s, "k1", "a1", SESSION).unwrap().pushes;
@@ -150,13 +177,12 @@ fn regress_s36_session_allow_pushes_in_transcript_order() {
 #[test]
 fn regress_s36_an_unread_init_uses_up_the_first_init() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
+    let (s, mut adapter) = started(&mut k);
     let dup = r#"{"type":"system","subtype":"init","cwd":"/x","cwd":"/x"}"#.to_string();
     feed(
         &mut k,
-        &t,
-        &mut n,
+        &s,
+        &mut adapter,
         &[dup, init(Some("/w")), read("a1", "/w/a.txt")],
     );
     assert_eq!(rec(&mut k, &s).folder, None);

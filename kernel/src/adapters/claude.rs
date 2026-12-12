@@ -25,6 +25,8 @@ pub struct ClaudeAdapter {
     /// The last `result` ended with `subtype: "error_max_turns"` (9.7 "Limits").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     max_turns_hit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_error: Option<String>,
     /// Asks and checks the host has not resolved yet, by id, as their entry body.
     open: BTreeMap<String, Value>,
     /// Whether the stream is the host's own (`true`) or a checked provider's (10); the stream's
@@ -151,6 +153,7 @@ impl ClaudeAdapter {
             result_seen: self.result_seen,
             idle_seen: self.idle_seen,
             max_turns_hit: self.max_turns_hit,
+            result_error: self.result_error.clone(),
             open: self.open.clone(),
             direct: self.direct,
             thinking: Thinking::default(),
@@ -378,6 +381,7 @@ impl ClaudeAdapter {
                         vec![Out {
                             idle: true,
                             limit: self.limit_at(true),
+                            failure: self.failure_at(true),
                             ..Out::default()
                         }]
                     } else {
@@ -387,6 +391,7 @@ impl ClaudeAdapter {
                     self.result_seen = false;
                     self.idle_seen = false;
                     self.max_turns_hit = false;
+                    self.result_error = None;
                     vec![]
                 }
             }
@@ -407,6 +412,9 @@ impl ClaudeAdapter {
     fn result(&mut self, raw: &Value) -> Vec<Out> {
         self.result_seen = true;
         self.max_turns_hit = str_of(raw, "subtype") == Some("error_max_turns");
+        self.result_error = (raw.get("is_error").and_then(Value::as_bool) == Some(true)
+            && !self.max_turns_hit)
+            .then(|| str_of(raw, "subtype").unwrap_or("claude-error").to_string());
         self.thinking = Thinking::default();
         let idle = self.take_idle();
         vec![Out {
@@ -414,16 +422,21 @@ impl ClaudeAdapter {
             meter: Some(meter(raw)),
             idle,
             limit: self.limit_at(idle),
+            failure: self.failure_at(idle),
             ..Out::default()
         }]
     }
 
-    /// The limit an idle that ends the turn reports: `max-turns` after `error_max_turns`.
+    /// The terminal limit after Claude's raw `error_max_turns` subtype.
     fn limit_at(&mut self, idle: bool) -> Option<String> {
         if !idle {
             return None;
         }
-        std::mem::take(&mut self.max_turns_hit).then(|| "max-turns".to_string())
+        std::mem::take(&mut self.max_turns_hit).then(|| "model-steps".to_string())
+    }
+
+    fn failure_at(&mut self, idle: bool) -> Option<String> {
+        idle.then(|| self.result_error.take()).flatten()
     }
 
     fn ask(&mut self, v: &Value, kind: &str) -> Vec<Out> {

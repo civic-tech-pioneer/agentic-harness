@@ -3,12 +3,7 @@ name: Installed agent
 on:
   pull_request:
     branches: [main]
-  workflow_dispatch:
-    inputs:
-      stage_c_repeats:
-        description: Stage C journey runs (1 normally; 20 for S292 verification)
-        type: number
-        default: 1
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -16,7 +11,7 @@ permissions:
 jobs:
   installed-agent:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.stage_c_repeats > 1 && 90 || 45 }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,23 +19,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          # v0.1.5-rc.1 carries the same host WIT as our four copies and the consumers;
-          # older releases make `watane-dev add` find the provider's copy differing.
-          ref: c480f1188516d0c5f7191084a07885f8f65c5d22 # Watane v0.1.5-rc.1
+          # Watane v0.1.5-rc.5 supplies host 0.2.0 and watane-dev 0.2.0.
+          ref: 9a079907875ba54ebc81c80e6dc3d985b6c884e1 # Watane v0.1.5-rc.5
           path: work/watane
           persist-credentials: false
-      - name: Install desktop build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev xvfb
-      - name: Build Watane and its fake Claude Code
+      - name: Build Watane host, dev and scripted fixtures
         working-directory: work/watane
         run: |
           rustup show
-          cargo build --locked -p watane-app -p watane-dev -p watane-host --features watane-app/driver --bins
-          echo "WATANE_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
+          cargo build --locked -p watane-dev -p watane-host --bins
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
-      - name: Prepare Stage C browser and console
+      - name: Prepare backend fixture browser
         run: |
           npm ci --prefix console
           # the one Playwright pin, shared with factory/cloud-setup.sh
@@ -50,32 +39,16 @@ jobs:
           playwright install --with-deps chromium
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
           sh work/watane/dev/scripts/vendor.sh "$HOME/.cache/watane-dev/vendor"
-      - name: Test the installed releases
+      - name: Test C5 async on kernel and mock
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           rustup target add wasm32-wasip2
-          xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
-      - name: Test Stage C host consent journey
+          xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c5
+      - name: Test scripted backend turns
         env:
-          WATANE_SRC: ${{ github.workspace }}/work/watane
-          WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: |
-          rustup target add wasm32-wasip2
-          xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
-      - name: Repeat Stage C for a requested diagnostic run
-        if: github.event_name == 'workflow_dispatch' && inputs.stage_c_repeats > 1
-        env:
-          WATANE_SRC: ${{ github.workspace }}/work/watane
-          WATANE_BIN: ${{ github.workspace }}/work/watane/target/debug/watane
-          RUSTUP_TOOLCHAIN: 1.100.0
-          REPEATS: ${{ inputs.stage_c_repeats }}
-        run: |
-          for run in $(seq 2 "$REPEATS"); do
-            echo "Stage C run $run/$REPEATS"
-            xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c
-          done
+        run: xvfb-run -a dbus-run-session -- npm --prefix console run test:host:backend
       - name: Test timer origin on the Harness and production scheduler
         if: success() || failure()
         env:
@@ -85,3 +58,5 @@ jobs:
           rustup target add wasm32-wasip2
           bash kernel/wasm/tests/harness/run.sh
           bash kernel/wasm/tests/production/run.sh
+          bash kernel/wasm/tests/production/run_role_capacity.sh role_capacity
+          bash kernel/wasm/tests/production/run_role_capacity.sh role_stop

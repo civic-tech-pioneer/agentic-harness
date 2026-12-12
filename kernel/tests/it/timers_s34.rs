@@ -29,24 +29,15 @@ fn kernel() -> K {
     Kernel::new(st, host)
 }
 
-/// A session whose one `idle` deadline is `days` ahead, the timer set the way a turn end sets it.
+/// A driven session whose turn deadline is `days` ahead.
 fn far(k: &mut K, days: u64) -> String {
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    k.provider(
-        &id,
-        ProviderEvent::Turn(Turn::Idle {
-            stop: Stop::Completed,
-            seconds: None,
-            tools: None,
-            tokens: None,
-        }),
-    )
-    .unwrap();
-    // The idle deadline moved in the record; the test's first firing (an early one) arms it.
+    k.drive_begin("alice", &id).unwrap();
+    // Move the deadline in the record; the test's first firing arms the far interval.
     let mut r = Record::load(&mut k.state, &id).unwrap();
     r.deadlines.clear();
     r.deadlines.push(Deadline {
-        what: "idle".into(),
+        what: "turn-deadline".into(),
         at: k.host.now + days * DAY,
     });
     r.save(&mut k.state).unwrap();
@@ -160,6 +151,8 @@ fn fix1_ac3_an_early_firing_keeps_the_restart_step_it_ran() {
     let live = format!("live/{id}");
     k.state.put("stream/x1", b"{}".to_vec()).unwrap();
     k.state.put(&live, b"x1".to_vec()).unwrap();
+    let stale_bytes = k.state.get("stream/x1").unwrap().len() + k.state.get(&live).unwrap().len();
+    assert_eq!(stale_bytes, 4, "both planted stale keys are present");
     let (o0, a0, r0) = (
         Usage::load(&mut k.state, "quota/alice").bytes as i64,
         Usage::load(&mut k.state, "quota").bytes as i64,
@@ -168,14 +161,35 @@ fn fix1_ac3_an_early_firing_keeps_the_restart_step_it_ran() {
     let (h0, s0) = (held(&k, false), held(&k, true));
     let from = k.host.calls.len();
     k.timer(&t);
-    assert_eq!(timer_calls(&k, from), vec![(t.clone(), DAY - 1000)]);
+    assert_eq!(
+        timer_calls(&k, from),
+        vec![],
+        "a restarted Claude drive has no live deadline to rearm"
+    );
     let r = Record::load(&mut k.state, &id).unwrap();
     assert_eq!(r.boot, 2);
+    assert!(!r.drive_active);
+    assert!(r.deadlines.is_empty());
+    assert_eq!(Slots::load(&mut k.state).timers, 0);
+    assert_eq!(
+        Usage::load(&mut k.state, &Usage::owner_key("alice")).timers,
+        0
+    );
     assert!(k.state.get(&live).is_none());
     assert!(k.state.get("stream/x1").is_none());
-    // R4/S29: both accounts take what the step wrote, the record's `bytes` its session keys.
+    // R4/S29: the stale keys were removed above, and both accounts take the
+    // net write (including the replacement unknown turn) while the record's
+    // `bytes` follows its session keys.
     let wrote = held(&k, false) - h0;
-    assert!(wrote < 0, "the step deleted the stale keys");
+    assert_eq!(
+        k.state
+            .get("stream/x1")
+            .map(|v| v.len())
+            .unwrap_or_default()
+            + k.state.get(&live).map(|v| v.len()).unwrap_or_default(),
+        0,
+        "the step deleted every byte of both stale keys"
+    );
     assert_eq!(
         Usage::load(&mut k.state, "quota/alice").bytes as i64 - o0,
         wrote
@@ -185,6 +199,10 @@ fn fix1_ac3_an_early_firing_keeps_the_restart_step_it_ran() {
     let before = snapshot(&k);
     let from = k.host.calls.len();
     k.timer(&t);
-    assert_eq!(timer_calls(&k, from), vec![(t, DAY - 1000)]);
+    assert_eq!(
+        timer_calls(&k, from),
+        vec![],
+        "a second early firing cannot revive the lost drive"
+    );
     assert_eq!(before, snapshot(&k));
 }

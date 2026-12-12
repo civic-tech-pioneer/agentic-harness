@@ -40,6 +40,7 @@ fn started(k: &mut K, ws: Option<&str>) -> String {
         r.folder = Some(w.into());
         r.save(&mut k.state).unwrap();
     }
+    k.drive_begin("alice", &id).unwrap();
     id
 }
 
@@ -59,14 +60,18 @@ fn ask(k: &mut K, a: &mut ClaudeAdapter, s: &str, id: &str, tool: &str, input: V
         l["path"] = json!(p);
     }
     for out in a.line(l.to_string().as_bytes(), 1000) {
-        k.provider(s, ProviderEvent::Out(out)).unwrap();
+        let turn = rec(k, s).drive_turn;
+        k.drive_claude_event_with_owner("alice", s, turn, ProviderEvent::Out(out), true)
+            .unwrap();
     }
 }
 
 fn resolve(k: &mut K, a: &mut ClaudeAdapter, s: &str, id: &str) {
     let l = json!({"type": "ask-resolved", "id": id, "by": "answered", "outcome": "allow"});
     for out in a.line(l.to_string().as_bytes(), 1000) {
-        k.provider(s, ProviderEvent::Out(out)).unwrap();
+        let turn = rec(k, s).drive_turn;
+        k.drive_claude_event_with_owner("alice", s, turn, ProviderEvent::Out(out), true)
+            .unwrap();
     }
 }
 

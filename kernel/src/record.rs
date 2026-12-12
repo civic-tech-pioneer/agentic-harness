@@ -31,6 +31,7 @@ pub enum Activity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Stop {
+    AwaitingDrive,
     Completed,
     Interrupted,
     Stopped {
@@ -221,6 +222,14 @@ pub struct Record {
     pub task_call: Option<String>,
     pub children: Vec<String>,
     pub turn: Turn,
+    #[serde(default)]
+    pub drive_turn: u64,
+    #[serde(default)]
+    pub drive_active: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude_launching: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_consent: Option<String>,
     pub boot: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_page: Option<u8>,
@@ -273,6 +282,10 @@ impl Default for Record {
             task_call: None,
             children: Vec::new(),
             turn: Turn::default(),
+            drive_turn: 0,
+            drive_active: false,
+            claude_launching: false,
+            claude_consent: None,
             boot: 0,
             active_page: None,
             owner_page: 0,

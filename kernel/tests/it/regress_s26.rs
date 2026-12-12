@@ -1,13 +1,11 @@
-//! User-sim S26: an owner stream the kernel closes itself (`lagging` outside an item call,
-//! `replaced` by a second `attach`) while the session's provider stream is deferred on it must
-//! resume that provider stream (TECHNICAL 3 "Forwarding": on any outcome the mod resumes every
-//! deferred upstream; 9.4 "A full owner stream"; case 51: the deferred upstream stays alive).
-//! Today the kernel deletes the owner stream's keys when it closes it, so the host's later
-//! `ended` finds no key and nothing ever resumes the provider stream: it stays deferred until
-//! the host's 5-minute backstop ends it `consumer-failed`.
+//! S26 continuation regression under the direct-drive ABI. An outside `say` or a replacement
+//! attachment must not stall a claimed provider turn. The wrapper's live-reader backpressure and
+//! `lagging` close still require a served C5 test: native snapshots have no reader buffer.
 
 use agent_kernel::active::Slots;
+use agent_kernel::adapters::unknown;
 use agent_kernel::*;
+use serde_json::{json, Value};
 
 type K = Kernel<MemState, FakeHost>;
 
@@ -34,65 +32,76 @@ fn kernel() -> K {
     )
 }
 
-fn done() -> ProviderEvent {
-    ProviderEvent::Turn(Turn::Idle {
-        stop: Stop::Completed,
-        seconds: None,
-        tools: None,
-        tokens: None,
-    })
-}
-
-/// A session with a live owner stream on which its provider stream's item was deferred.
-fn deferred() -> (K, String, String, String) {
+fn active() -> (K, String, u64) {
     let mut k = kernel();
     let id = k.start("alice", "k1", "p", "{}", IN).unwrap().value;
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    let Attached::Live { stream: o } = k.attach("alice", &id, 0).unwrap().value else {
-        panic!("attach opened no stream")
-    };
-    k.host.full.insert(o.clone());
-    assert_eq!(
-        k.provider_item(&t, done()).unwrap().value,
-        SinkOutcome::Defer
-    );
-    (k, id, t, o)
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    (k, id, turn)
 }
 
-fn resumed(k: &K, t: &str) -> bool {
-    k.host
-        .calls
+fn emit(k: &mut K, id: &str, turn: u64, event: &str) -> u64 {
+    let call = k
+        .drive_claude_event(
+            "alice",
+            id,
+            turn,
+            ProviderEvent::Out(unknown(json!({"event": event}))),
+        )
+        .unwrap();
+    let entries: Vec<_> = call
+        .pushes
         .iter()
-        .any(|c| matches!(c, HostCall::Resume { stream } if stream == t))
+        .filter(|p| p.value["type"] == "entry")
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].session, id);
+    entries[0].value["entry"]["i"].as_u64().unwrap()
+}
+
+fn replay_indexes(k: &mut K, id: &str, after: u64) -> Vec<u64> {
+    k.attach_snapshot("alice", id, after)
+        .unwrap()
+        .replay
+        .iter()
+        .map(|entry| {
+            serde_json::from_str::<Value>(entry).unwrap()["i"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect()
 }
 
 #[test]
-fn regress_s26_lagging_close_resumes_the_deferred_provider() {
-    let (mut k, id, t, o) = deferred();
-    // A `say` outside an item call finds the owner stream full: the kernel closes it `lagging`.
+fn regress_s26_outside_say_does_not_stall_the_direct_provider() {
+    let (mut k, id, turn) = active();
+    let before = k.attach_snapshot("alice", &id, 0).unwrap().through;
+    let first = emit(&mut k, &id, turn, "first");
+    assert_eq!(first, before + 1);
     k.say("alice", &id, "q1", IN).unwrap();
-    assert!(k.host.calls.contains(&HostCall::Close {
-        stream: o.clone(),
-        outcome: Outcome::Lagging
-    }));
-    k.host.full.clear();
-    // The host then reports that stream's end to its producer.
-    k.stream_ended(&o);
-    assert!(
-        resumed(&k, &t),
-        "provider stream {t} stays deferred after its owner stream {o} ended lagging"
-    );
+    let second = emit(&mut k, &id, turn, "second");
+    assert!(second > first);
+    let replay = replay_indexes(&mut k, &id, before);
+    assert_eq!(replay.iter().filter(|i| **i == first).count(), 1);
+    assert_eq!(replay.iter().filter(|i| **i == second).count(), 1);
+    assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
+    let rec = Record::load(&mut k.state, &id).unwrap();
+    assert!(rec.drive_active);
+    assert_eq!(rec.drive_turn, turn);
 }
 
 #[test]
-fn regress_s26_replaced_close_resumes_the_deferred_provider() {
-    let (mut k, id, t, o) = deferred();
-    k.host.full.clear();
-    // The page reattaches: the kernel closes the old owner stream `replaced`.
-    k.attach("alice", &id, 0).unwrap();
-    k.stream_ended(&o);
-    assert!(
-        resumed(&k, &t),
-        "provider stream {t} stays deferred after its owner stream {o} was replaced"
-    );
+fn regress_s26_replacement_snapshot_does_not_stall_the_direct_provider() {
+    let (mut k, id, turn) = active();
+    let before = k.attach_snapshot("alice", &id, 0).unwrap().through;
+    let first = emit(&mut k, &id, turn, "first");
+    let replaced = k.attach_snapshot("alice", &id, before).unwrap();
+    assert_eq!(replaced.through, first);
+    assert_eq!(replay_indexes(&mut k, &id, before), [first]);
+    let second = emit(&mut k, &id, turn, "second");
+    assert_eq!(second, first + 1);
+    assert_eq!(replay_indexes(&mut k, &id, replaced.through), [second]);
+    assert!(replay_indexes(&mut k, &id, second).is_empty());
+    let rec = Record::load(&mut k.state, &id).unwrap();
+    assert!(rec.drive_active);
+    assert_eq!(rec.drive_turn, turn);
 }

@@ -35,23 +35,16 @@ fn kernel() -> K {
     Kernel::new(st, host)
 }
 
-/// A session with its owner stream; the session id and its provider stream.
-fn started(k: &mut K) -> (String, String) {
+/// A session with its owner attached and a live Claude drive.
+fn started(k: &mut K) -> (String, u64) {
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
-    let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-    (id, t)
+    let turn = k.drive_begin("alice", &id).unwrap().turn;
+    (id, turn)
 }
 
 fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
-}
-
-fn lines(raw: &[String], from: u64) -> Vec<(u64, Vec<u8>)> {
-    raw.iter()
-        .enumerate()
-        .map(|(i, l)| (from + i as u64, l.as_bytes().to_vec()))
-        .collect()
 }
 
 fn init(cwd: &str) -> String {
@@ -67,10 +60,39 @@ fn ask_line(id: &str, tool: &str, input: Value, path: Option<&str>) -> String {
     v.to_string()
 }
 
-/// Feeds `raw` lines after the `n` already fed.
-fn feed(k: &mut K, t: &str, n: &mut u64, raw: &[String]) {
-    k.provider_lines(t, lines(raw, *n + 1)).unwrap();
-    *n += raw.len() as u64;
+/// Feeds provider lines through the owner drive and returns committed automatic answer intents.
+fn feed(k: &mut K, s: &str, turn: u64, a: &mut ClaudeAdapter, raw: &[String]) -> Vec<AnswerIntent> {
+    let mut answers = Vec::new();
+    for line in raw {
+        let body = line.as_bytes();
+        let found = facts(body);
+        let events: Vec<ProviderEvent> = if found.is_empty() {
+            let unread = agent_kernel::adapters::claude::unread_init(body)
+                .then_some(ProviderEvent::Folder(None));
+            unread
+                .into_iter()
+                .chain(a.line(body, k.host.now).into_iter().map(ProviderEvent::Out))
+                .collect()
+        } else {
+            found
+                .into_iter()
+                .map(|fact| match fact {
+                    Fact::Workspace(id) => ProviderEvent::Workspace(id),
+                    Fact::ConsentPending(what) => ProviderEvent::Consent(Some(what)),
+                    Fact::Session(uuid) => ProviderEvent::ClaudeSession(uuid),
+                    Fact::Folder(folder) => ProviderEvent::Folder(folder),
+                })
+                .collect()
+        };
+        for event in events {
+            answers.extend(
+                k.drive_claude_event_with_owner("alice", s, turn, event, true)
+                    .unwrap()
+                    .value,
+            );
+        }
+    }
+    answers
 }
 
 fn stored_ask(k: &mut K, s: &str, id: &str) -> Value {
@@ -122,13 +144,13 @@ fn ac1_the_ask_entry_keeps_the_hosts_path() {
 #[test]
 fn ac2_system_init_sets_the_folder_once() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
+    let (s, turn) = started(&mut k);
+    let mut a = ClaudeAdapter::new();
     let before = k.read("alice", &s, 0, None, 512).unwrap().entries.len();
-    feed(&mut k, &t, &mut n, &[init("/w")]);
+    feed(&mut k, &s, turn, &mut a, &[init("/w")]);
     assert_eq!(rec(&mut k, &s).folder.as_deref(), Some("/w"));
     assert_eq!(rec(&mut k, &s).claude_uuid.as_deref(), Some(UUID));
-    feed(&mut k, &t, &mut n, &[init("/x")]);
+    feed(&mut k, &s, turn, &mut a, &[init("/x")]);
     assert_eq!(rec(&mut k, &s).folder.as_deref(), Some("/w"));
     assert_eq!(
         k.read("alice", &s, 0, None, 512).unwrap().entries.len(),
@@ -137,8 +159,8 @@ fn ac2_system_init_sets_the_folder_once() {
     // not a plain absolute folder: nothing
     for bad in ["w", "/w/", "/w(", "/w)", "/w\n", ""] {
         let mut k = kernel();
-        let (s, t) = started(&mut k);
-        feed(&mut k, &t, &mut 0, &[init(bad)]);
+        let (s, turn) = started(&mut k);
+        feed(&mut k, &s, turn, &mut ClaudeAdapter::new(), &[init(bad)]);
         assert_eq!(rec(&mut k, &s).folder, None, "{bad:?}");
     }
     assert_eq!(
@@ -228,20 +250,26 @@ fn ac4_segment_rules_apply_to_path() {
 #[test]
 fn ac5_a_session_allow_end_to_end() {
     let mut k = kernel();
-    let (s, t) = started(&mut k);
-    let mut n = 0;
+    let (s, turn) = started(&mut k);
+    let mut a = ClaudeAdapter::new();
     let read = |id: &str, p: Option<&str>| {
         ask_line(id, "Read", json!({"file_path": "rel/../../etc/x"}), p)
     };
     feed(
         &mut k,
-        &t,
-        &mut n,
+        &s,
+        turn,
+        &mut a,
         &[init("/w"), read("a1", Some("/w/a/b.txt"))],
     );
     assert_eq!(stored_ask(&mut k, &s, "a1")["reach"], "Read(/w/**)");
     assert_eq!(stored_ask(&mut k, &s, "a1")["path"], "/w/a/b.txt");
-    k.answer("alice", &s, "k1", "a1", SESSION).unwrap();
+    let owner_answer = k.answer_begin("alice", &s, "k1", "a1", SESSION).unwrap();
+    assert_eq!(owner_answer.value.as_ref().unwrap().ask, "a1");
+    assert_eq!(
+        owner_answer.value.as_ref().unwrap().decision,
+        AnswerDecision::Allow(None)
+    );
     let held = rec(&mut k, &s).allows;
     assert_eq!(
         (held[0].tool.as_str(), held[0].key.as_str()),
@@ -249,31 +277,22 @@ fn ac5_a_session_allow_end_to_end() {
     );
     let id = held[0].id.clone();
     let done = json!({"type":"ask-resolved","id":"a1","by":"answered","outcome":"allow"});
-    feed(&mut k, &t, &mut n, &[done.to_string()]);
-    let answers = |k: &K| {
-        k.host
-            .calls
-            .iter()
-            .filter(|c| matches!(c, HostCall::Request(Request::Answer { .. })))
-            .count()
-    };
-    let sent = answers(&k);
-    feed(&mut k, &t, &mut n, &[read("a2", Some("/w/c.txt"))]);
+    feed(&mut k, &s, turn, &mut a, &[done.to_string()]);
+    let automatic = feed(&mut k, &s, turn, &mut a, &[read("a2", Some("/w/c.txt"))]);
     assert_eq!(rec(&mut k, &s).pending_answers["a2"].by, "session-allow");
-    assert_eq!(answers(&k), sent + 1);
-    let last = k.host.calls.iter().rev().find_map(|c| match c {
-        HostCall::Request(Request::Answer { ask, decision, .. }) => {
-            Some((ask.clone(), decision.clone()))
-        }
-        _ => None,
-    });
-    let (ask, decision) = last.unwrap();
-    assert_eq!(ask, "a2");
-    assert_eq!(decision["allow"], true);
+    assert_eq!(automatic.len(), 1);
+    assert_eq!(automatic[0].ask, "a2");
+    assert_eq!(automatic[0].decision, AnswerDecision::Allow(None));
+    assert!(k
+        .host
+        .calls
+        .iter()
+        .all(|c| !matches!(c, HostCall::Request(Request::Answer { .. }))));
     feed(
         &mut k,
-        &t,
-        &mut n,
+        &s,
+        turn,
+        &mut a,
         &[
             json!({"type":"ask-resolved","id":"a2","by":"answered","outcome":"allow"}).to_string(),
             read("a3", Some("/etc/passwd")),
@@ -282,7 +301,7 @@ fn ac5_a_session_allow_end_to_end() {
     assert!(rec(&mut k, &s).open.iter().any(|o| o.id == "a3"));
     assert!(!rec(&mut k, &s).pending_answers.contains_key("a3"));
     k.take_back("alice", &s, &id).unwrap();
-    feed(&mut k, &t, &mut n, &[read("a4", Some("/w/d.txt"))]);
+    feed(&mut k, &s, turn, &mut a, &[read("a4", Some("/w/d.txt"))]);
     assert!(rec(&mut k, &s).open.iter().any(|o| o.id == "a4"));
     assert!(!rec(&mut k, &s).pending_answers.contains_key("a4"));
 }

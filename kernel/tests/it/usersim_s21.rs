@@ -25,6 +25,17 @@ fn rec(k: &mut K, id: &str) -> Record {
     Record::load(&mut k.state, id).unwrap()
 }
 
+fn start_driven(k: &mut K, key: &str, input: &str) -> String {
+    let id = k.start("ann", key, "p", "{}", input).unwrap().value;
+    k.drive_begin("ann", &id).unwrap();
+    id
+}
+
+fn event(k: &mut K, id: &str, value: ProviderEvent) {
+    let turn = rec(k, id).drive_turn;
+    k.drive_claude_event("ann", id, turn, value).unwrap();
+}
+
 fn ask(id: &str) -> ProviderEvent {
     ProviderEvent::Out(Out {
         entry: Some(Entry {
@@ -63,9 +74,12 @@ fn page_writes(k: &K) -> usize {
 fn usersim_s21_story() {
     let mut k = kernel();
     // A first call on a fresh state: boot 7 differs from slots' 0.
-    let s1 = k.start("ann", "k1", "p", "{}", "hello").unwrap().value;
+    let s1 = start_driven(&mut k, "k1", "hello");
     let r = rec(&mut k, &s1);
-    eprintln!("record after start: {}", serde_json::to_string(&r).unwrap());
+    eprintln!(
+        "record after drive claim: {}",
+        serde_json::to_string(&r).unwrap()
+    );
     assert!(matches!(r.turn, Turn::Running { .. }));
     assert_eq!(r.active_page, Some(0));
     assert_eq!(active::read_page(&mut k.state, 0).len(), 1);
@@ -113,20 +127,25 @@ fn usersim_s21_story() {
     );
 
     // Outcome 3: running -> waiting writes no page.
-    k.attach("ann", &s1, 0).unwrap();
+    k.attach_snapshot("ann", &s1, 0).unwrap();
     k.state.reset_counts();
     let before = k.state.get("active/0");
-    k.provider(&s1, ask("a1")).unwrap();
+    let turn = rec(&mut k, &s1).drive_turn;
+    k.drive_claude_event_with_owner("ann", &s1, turn, ask("a1"), true)
+        .unwrap();
     assert!(matches!(rec(&mut k, &s1).turn, Turn::Waiting { .. }));
     assert_eq!(k.state.get("active/0"), before);
     let _ = page_writes(&k);
 
     // Outcome 4: restart with a waiting Claude session, a paused one, an idle one.
-    let s2 = k.start("ann", "k2", "p", "{}", "two").unwrap().value;
-    k.provider(&s2, ProviderEvent::Turn(Turn::Paused { until: Some(77) }))
-        .unwrap();
-    let s3 = k.start("ann", "k3", "p", "{}", "three").unwrap().value;
-    k.provider(&s3, done()).unwrap();
+    let s2 = start_driven(&mut k, "k2", "two");
+    event(
+        &mut k,
+        &s2,
+        ProviderEvent::Turn(Turn::Paused { until: Some(77) }),
+    );
+    let s3 = start_driven(&mut k, "k3", "three");
+    event(&mut k, &s3, done());
     assert_eq!(rec(&mut k, &s3).active_page, None);
     let listed: usize = (0..4)
         .map(|n| active::read_page(&mut k.state, n).len())
@@ -198,6 +217,7 @@ fn usersim_s21_story() {
     k.unqueue("ann", &s1, first.n).unwrap();
     k.host.calls.clear();
     k.say("ann", &s1, "cont", "Continue").unwrap();
+    let intent = k.drive_begin("ann", &s1).unwrap();
     let reqs: Vec<_> = k
         .host
         .calls
@@ -208,21 +228,10 @@ fn usersim_s21_story() {
         })
         .collect();
     eprintln!("requests after Continue: {:?}", reqs);
-    // S35: the turn rides on the new provider stream's `start` (10): the oldest queued input, not
-    // Continue, and no turn request. (The resume is the launch's `session`, which this session
-    // never had: no `system/init` came; the restart tests cover it.)
+    // The owner drive claims the oldest queued input, not Continue. This call leaves provider
+    // launch to the wrapper, with no legacy host request.
     assert!(reqs.is_empty(), "{reqs:?}");
-    let started: Vec<_> = k
-        .host
-        .calls
-        .iter()
-        .filter_map(|c| match c {
-            HostCall::StartProvider { input, .. } => Some(input.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(started.len(), 1, "{started:?}");
-    assert_ne!(started[0], "Continue");
+    assert_ne!(intent.input, "Continue");
     let q = k.queued("ann", &s1).unwrap();
     assert_eq!(q.last().unwrap().input, "Continue");
     assert!(matches!(rec(&mut k, &s1).turn, Turn::Running { .. }));
@@ -240,8 +249,8 @@ fn usersim_s21_story() {
 #[test]
 fn usersim_s21_busy() {
     let mut k = kernel();
-    let s = k.start("ann", "a", "p", "{}", "hi").unwrap().value;
-    k.provider(&s, done()).unwrap();
+    let s = start_driven(&mut k, "a", "hi");
+    event(&mut k, &s, done());
     let mut slots = Slots::load(&mut k.state);
     for p in 0..4u8 {
         let entries: Vec<PageEntry> = (0..256)
@@ -258,13 +267,16 @@ fn usersim_s21_busy() {
     slots.save(&mut k.state).unwrap();
     // A real one among them to leave later.
     k.state.reset_counts();
-    let e = k.start("ann", "b", "p", "{}", "hi").unwrap_err();
-    eprintln!("busy start: {e} / puts {}", k.state.counts().puts);
+    let b = k.start("ann", "b", "p", "{}", "hi").unwrap().value;
+    k.state.reset_counts();
+    let e = k.drive_begin("ann", &b).unwrap_err();
+    eprintln!("busy drive: {e} / puts {}", k.state.counts().puts);
     assert!(matches!(&e, KernelError::Busy(m) if m.contains("1024") || m.contains("1 024")));
     assert_eq!(k.state.counts().puts, 0);
-    let e = k.say("ann", &s, "c", "again").unwrap_err();
+    k.say("ann", &s, "c", "again").unwrap();
+    let e = k.drive_begin("ann", &s).unwrap_err();
     assert!(matches!(e, KernelError::Busy(_)));
-    // The same key works once room comes.
+    // The queued input can be driven once room comes.
     let mut slots = Slots::load(&mut k.state);
     let mut p0 = active::read_page(&mut k.state, 0);
     p0.pop();
@@ -273,7 +285,7 @@ fn usersim_s21_busy() {
         .unwrap();
     slots.active[0] = 255;
     slots.save(&mut k.state).unwrap();
-    k.say("ann", &s, "c", "again").unwrap();
+    k.drive_begin("ann", &s).unwrap();
     assert_eq!(rec(&mut k, &s).active_page, Some(0));
     k.delete("ann", &s).unwrap();
     assert_eq!(Slots::load(&mut k.state).active[0], 255);
@@ -284,15 +296,24 @@ fn usersim_s21_busy() {
 #[test]
 fn usersim_s21_page_writes() {
     let mut k = kernel();
-    let s = k.start("ann", "a", "p", "{}", "hi").unwrap().value;
+    let s = start_driven(&mut k, "a", "hi");
     k.say("ann", &s, "b", "next").unwrap();
     let p0 = k.state.get("active/0");
     let sl = k.state.get("slots");
-    k.provider(&s, done()).unwrap();
+    event(&mut k, &s, done());
+    assert!(matches!(
+        rec(&mut k, &s).turn,
+        Turn::Idle {
+            stop: Stop::Completed,
+            ..
+        }
+    ));
+    assert_eq!(k.queued("ann", &s).unwrap().len(), 1);
+    k.drive_begin("ann", &s).unwrap();
     assert!(matches!(rec(&mut k, &s).turn, Turn::Running { .. }));
     assert_eq!(k.state.get("active/0"), p0);
     assert_eq!(k.state.get("slots"), sl);
-    k.provider(&s, done()).unwrap();
+    event(&mut k, &s, done());
     assert_eq!(active::read_page(&mut k.state, 0).len(), 0);
     assert_eq!(rec(&mut k, &s).active_page, None);
 }
@@ -303,8 +324,8 @@ fn usersim_s21_lazy() {
     let mut k = kernel();
     let mut ids = vec![];
     for key in ["a", "b", "c", "d"] {
-        let s = k.start("ann", key, "p", "{}", "hi").unwrap().value;
-        k.provider(&s, ask(&format!("ask-{key}"))).unwrap();
+        let s = start_driven(&mut k, key, "hi");
+        event(&mut k, &s, ask(&format!("ask-{key}")));
         let mut r = rec(&mut k, &s);
         r.streams.push(format!("st-{key}"));
         r.save(&mut k.state).unwrap();
@@ -338,15 +359,15 @@ fn usersim_s21_lazy() {
     // say
     k.host.calls.clear();
     k.say("ann", &ids[2], "y", "Continue").unwrap();
-    // S35: the continue rides on a new provider stream's `start`, not a turn request.
+    // The queued continue becomes the new provider launch only on an explicit drive claim.
     assert!(k
         .host
         .calls
         .iter()
-        .any(|c| matches!(c, HostCall::StartProvider { .. })));
+        .all(|c| !matches!(c, HostCall::StartProvider { .. })));
+    k.drive_begin("ann", &ids[2]).unwrap();
     // resume refused
-    k.provider(&ids[2], ProviderEvent::Turn(Turn::ResumeLost))
-        .unwrap();
+    event(&mut k, &ids[2], ProviderEvent::Turn(Turn::ResumeLost));
     assert_eq!(rec(&mut k, &ids[2]).turn, Turn::ResumeLost);
     assert_eq!(rec(&mut k, &ids[2]).active_page, None);
     // delete
@@ -467,7 +488,7 @@ fn usersim_s21_pass_bounds() {
 #[test]
 fn usersim_s21_list_no_write() {
     let mut k = kernel();
-    let s = k.start("ann", "a", "p", "{}", "hi").unwrap().value;
+    let s = start_driven(&mut k, "a", "hi");
     k.host.generation = 8;
     k.list("ann", None, 5).unwrap();
     k.state.reset_counts();
@@ -477,17 +498,20 @@ fn usersim_s21_list_no_write() {
     assert!(matches!(rec(&mut k, &s).turn, Turn::Running { .. }));
 }
 
-/// Red: R5 `Continue` on an `unknown` session whose kept queue is full: the new input joins the
-/// end and the oldest leaves to start the turn, so the queue never holds more than 32; the call
-/// must not be refused `queue-full`.
+/// R5: a full kept queue makes progress after restart when the direct drive claims its oldest
+/// input; Continue can then join without losing or duplicating a queued input.
 #[test]
 fn regress_s21_continue_full_queue() {
     let mut k = kernel();
-    let s = k.start("ann", "a", "p", "{}", "hi").unwrap().value;
+    let s = start_driven(&mut k, "a", "hi");
     for i in 0..32 {
         k.say("ann", &s, &format!("q{i}"), "more").unwrap();
     }
     k.host.generation = 8;
+    k.list("ann", None, 5).unwrap();
+    k.timer("restart");
+    let claimed = k.drive_begin("ann", &s).unwrap();
+    assert_eq!(claimed.input, "more");
     let r = k.say("ann", &s, "cont", "Continue");
     assert!(r.is_ok(), "Continue after a restart with 32 queued: {r:?}");
     assert_eq!(k.queued("ann", &s).unwrap().len(), 32);

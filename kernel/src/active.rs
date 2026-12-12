@@ -97,6 +97,18 @@ pub fn add(
     id: &str,
     boot: u64,
 ) -> Result<u8, KernelError> {
+    let page = add_deferred(state, slots, id, boot)?;
+    slots.save(state)?;
+    Ok(page)
+}
+
+/// Adds an active entry while the caller batches the final `slots` write.
+pub fn add_deferred(
+    state: &mut impl State,
+    slots: &mut Slots,
+    id: &str,
+    boot: u64,
+) -> Result<u8, KernelError> {
     let page = check_room(slots)?;
     let mut entries = read_page(state, page);
     entries.push(PageEntry {
@@ -105,7 +117,6 @@ pub fn add(
     });
     put(state, &page_key(page), &entries)?;
     slots.active[page as usize] += 1;
-    slots.save(state)?;
     Ok(page)
 }
 

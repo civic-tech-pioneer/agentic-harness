@@ -1,20 +1,21 @@
-// S239 C5: one tool-less client suite on the real kernel and on the scripted mock.
-// Slow: each leg starts a real Watane preview and the kernel leg uses the fake Claude binary.
+// S424-14 C5-async: the same awaited role-turn assertions on kernel and mock.
+// Slow: only a real Watane 0.2.0 preview proves cross-mod async calls and direct pipes.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch } from "../slow-kit.mjs";
 import { NotRun } from "./outcome.mjs";
-import { conformance, input, ok } from "./c5_conformance.mjs";
+import { bounded, conformance, input, ok } from "./c5_conformance.mjs";
 
 const consoleDir = fileURLToPath(new URL("../..", import.meta.url));
 const root = join(consoleDir, "..");
 const temp = mkdtempSync(join(tmpdir(), "c5-s239-"));
 const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
 const answer = '[{"type":"text","text":"rated"}]';
+const legs = ["mock", "kernel"].includes(process.env.C5_LEGS) ? [process.env.C5_LEGS] : ["mock", "kernel"];
 const clientIdentity = "local/c5client";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (bin, args, cwd) => execFileSync(bin, args, { cwd, env, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", timeout: 900_000 });
@@ -28,7 +29,7 @@ function dev(dir, ...args) {
 async function until(what, f, ms = 20_000) {
   const end = Date.now() + ms; let last;
   while (Date.now() < end) {
-    try { last = await f(); if (last) return last; } catch (e) { last = e; }
+    try { last = await bounded(what, f, Math.max(1, end - Date.now())); if (last) return last; } catch (e) { last = e; }
     await sleep(200);
   }
   throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`);
@@ -54,7 +55,7 @@ async function pageAt(browser, url, label) {
   }
   return page;
 }
-const call = (page, fn, args = {}) => page.evaluate(([fn, args]) => window.watane.call(fn, args), [fn, args]);
+const call = (page, fn, args = {}) => bounded(`C5 setup call ${fn}`, () => page.evaluate(([method, value]) => window.watane.call(method, value), [fn, args]), 30_000);
 const api = (page, fn, args = {}) => call(page, `api.${fn}`, args);
 
 let browser, preview, activeClient;
@@ -64,13 +65,14 @@ try {
   const vendor = join(process.env.HOME ?? "", ".cache", "watane-dev", "vendor");
   if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
   run("npm", ["run", "build"], consoleDir);
-  run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
+  if (legs.includes("kernel")) run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
   // #237: the mock leg uses mock/logic.wasm as `watane-dev test` in mock/ (mock-ci's step before this
   // suite, and the gate) left it; the suite builds it that same way only when it is missing.
   const mockBuilt = join(root, "mock", "logic.wasm");
   if (!existsSync(mockBuilt)) dev(join(root, "mock"), "test");
   const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
-  for (const label of ["mock", "kernel"]) {
+  for (const label of legs) {
+    console.log(`C5 ${label}: staging served fixture`);
     const folder = join(temp, label); const agent = join(folder, "agent");
     const client = join(folder, "c5client");
     stage(join(root, label === "mock" ? "mock" : "kernel/wasm"), agent);
@@ -84,21 +86,35 @@ try {
       dev(agent, "add", join(root, "provider"));
     }
     dev(client, "add", agent);
+    // The local provider's world imports host and Claude packages; keep their
+    // canonical WIT files available while building this disposable client.
+    cpSync(join(agent, "wit", "deps"), join(client, "wit", "deps"), { recursive: true });
     if (label === "mock") {
       const contract = dev(client, "test").contract;
       assert.equal(contract.files, 1, "c5client: forward.json is its contract");
       assert.equal(contract.failed, 0, `c5client contract: ${JSON.stringify(contract.failures)}`);
     }
     preview = dev(client, "serve", "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
+    console.log(`C5 ${label}: preview ready`);
     activeClient = client;
     const clientPage = await pageAt(browser, pageOf(preview, "c5client"), "C5 client");
+    const sparePage = await pageAt(browser, pageOf(preview, "c5client"), "second C5 client tab");
     const agentPage = await pageAt(browser, pageOf(preview, "agent"), "agent console");
+    let prepareCase = async () => {};
     if (label === "mock") {
-      ok(await call(agentPage, "script.install", { profile: "rater", subject: input, answer, failed: false }), "install script");
+      ok(await call(agentPage, "script.install", { profile: "rater", subject: input, answer, failed: false }), "install first script");
+      ok(await call(agentPage, "script.install", { profile: "rater", subject: "item-2", answer: '[{"type":"text","text":"second"}]', failed: false }), "install live script");
+      ok(await call(agentPage, "script.install", { profile: "rater", subject: "item-failed", answer, failed: true }), "install failed turn");
+      ok(await call(agentPage, "script.install", { profile: "rater", subject: "item-unreadable", answer: "[]", failed: false }), "install unreadable turn");
+      ok(await call(agentPage, "script.outage", { profile: "rater", subject: "item-outage" }), "install outage");
+      ok(await call(agentPage, "script.hold", { profile: "rater", subject: "item-cancel" }), "hold cancellable turn");
+      ok(await call(agentPage, "script.allow", { client: clientIdentity, profile: "rater" }), "pin rater to client");
     } else {
       const fake = join(dirname(preview.home), "claude", "fake-claude.json");
       if (!existsSync(fake)) throw new NotRun("preview did not supply fake Claude");
-      writeFileSync(fake, JSON.stringify({ steps: [{ do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" }] }));
+      writeFileSync(fake, JSON.stringify({ steps: [
+        { do: "expect-user", contains: "item-1" }, { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
+      ] }));
       await api(clientPage, "profiles"); // registers the client with the kernel
       const manager = await pageAt(browser, new URL("manager/index.html", pageOf(preview, "agent")).href, "agent profile manager");
       await manager.getByRole("button", { name: "Open" }).click();
@@ -108,8 +124,24 @@ try {
       ok(await call(manager, "manage.allow", { client: clientIdentity, profile: "rater" }), "allow profile");
       await until("rater allowed", async () => (await api(clientPage, "profiles")).includes("rater"));
       await manager.close();
+      const binary = join(dirname(fake), "fake-claude");
+      const parked = `${binary}.parked`;
+      prepareCase = async (subject) => {
+        if (existsSync(parked)) renameSync(parked, binary);
+        if (subject === "item-outage") { renameSync(binary, parked); return; }
+        const steps = subject === "item-failed"
+          ? [{ do: "expect-user", contains: subject }, { do: "result", subtype: "error_max_turns" }, { do: "idle" }]
+          : subject === "item-unreadable"
+            ? [{ do: "expect-user", contains: subject }, { do: "result" }, { do: "idle" }]
+            : subject === "item-2"
+              ? [{ do: "expect-user", contains: subject }, { do: "message", text: "second" }, { do: "result" }, { do: "idle" }]
+            : [{ do: "expect-user", contains: subject }, { do: "sleep", ms: 15_000 }, { do: "message", text: "late" }, { do: "result" }, { do: "idle" }];
+        writeFileSync(fake, JSON.stringify({ steps }));
+      };
     }
-    await conformance(clientPage, label);
+    await conformance(clientPage, label, agentPage, sparePage, prepareCase);
+    console.log(`C5 ${label}: stopping preview`);
+    await prepareCase("item-cancel"); // restores a parked fake binary after an outage
     await clientPage.close(); await agentPage.close();
     dev(client, "serve", "--stop");
     activeClient = null;

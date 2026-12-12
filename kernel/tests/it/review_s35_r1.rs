@@ -4,7 +4,6 @@
 use agent_kernel::active::Slots;
 use agent_kernel::call;
 use agent_kernel::*;
-use serde_json::Value;
 
 const P: &str =
     r#"{"backend":"claude","model":"sonnet","tools":["Read"],"allow":["Read(**)"],"partial":true}"#;
@@ -80,70 +79,21 @@ fn f1_1_a_refused_call_on_a_new_generation_arms_no_timer_and_leaves_slots() {
     assert!(armed.is_empty(), "the refused call armed {armed:?}");
 }
 
-/// A host whose provider refuses its first `start` with `full`, after the kernel took an id.
-struct RefuseFirst {
-    inner: FakeHost,
-    refused: bool,
-}
-
-impl Host for RefuseFirst {
-    fn generation(&mut self) -> u64 {
-        self.inner.generation()
-    }
-    fn now(&mut self) -> u64 {
-        self.inner.now()
-    }
-    fn new_id(&mut self) -> String {
-        self.inner.new_id()
-    }
-    fn timer_after(&mut self, id: &str, delay_ms: u64) {
-        self.inner.timer_after(id, delay_ms)
-    }
-    fn timer_cancel(&mut self, id: &str) {
-        self.inner.timer_cancel(id)
-    }
-    fn request(&mut self, r: Request) {
-        self.inner.request(r)
-    }
-    fn open_stream(&mut self) -> Result<String, StreamError> {
-        self.inner.open_stream()
-    }
-    fn start_provider(&mut self, launch: &str, input: &str) -> Result<Started, String> {
-        if !self.refused {
-            self.refused = true;
-            return Err("full".into());
-        }
-        self.inner.start_provider(launch, input)
-    }
-    fn cancel_stream(&mut self, stream: &str) {
-        self.inner.cancel_stream(stream)
-    }
-    fn push(&mut self, stream: &str, value: Value) -> Result<(), StreamError> {
-        self.inner.push(stream, value)
-    }
-    fn close_stream(&mut self, stream: &str, outcome: Outcome) {
-        self.inner.close_stream(stream, outcome)
-    }
-    fn resume_stream(&mut self, stream: &str) {
-        self.inner.resume_stream(stream)
-    }
-}
-
-/// F1.2: a `start` the provider refuses after the kernel took the id `s1` gives that id back: the
-/// next `start` gets `s1` (with the buffer off it gets `s2`; checked by hand, S35 r1).
+/// F1.2: a call refused after `start` took id `s1` gives that id back. Provider launch now
+/// happens in a later drive, so an error in this same call models the buffer's rollback boundary.
 #[test]
-fn f1_2_a_start_refused_after_its_id_was_taken_gives_the_id_back() {
-    let h = RefuseFirst {
-        inner: host(1),
-        refused: false,
-    };
-    let (r, st, h) = call::run(seeded(), h, |k| {
-        k.start("alice", "k1", "p", "{}", IN).map(|c| c.value)
+fn f1_2_a_failed_call_after_start_took_id_gives_the_id_back() {
+    let (r, mut st, h) = call::run(seeded(), host(1), |k| {
+        let id = k.start("alice", "k1", "p", "{}", IN)?.value;
+        assert_eq!(id, "s1");
+        Err::<String, _>(KernelError::Backend("later call refusal".into()))
     });
     assert!(
-        matches!(&r, Err(KernelError::Backend(m)) if m == "full"),
+        matches!(&r, Err(KernelError::Backend(m)) if m == "later call refusal"),
         "{r:?}"
     );
+    assert!(st.get(call::NEXT_ID).is_none());
+    assert!(timers(&h).is_empty());
     let (r, _, _) = call::run(st, h, |k| {
         k.start("alice", "k2", "p", "{}", IN).map(|c| c.value)
     });

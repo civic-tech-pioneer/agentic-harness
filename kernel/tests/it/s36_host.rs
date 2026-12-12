@@ -24,13 +24,12 @@ fn s36_4_a_session_id_that_is_not_a_uuid_is_not_kept() {
 }
 
 mod owed_idle {
+    use agent_kernel::adapters::Out;
     use agent_kernel::*;
 
     type K = Kernel<MemState, FakeHost>;
-    const IDLE: &str = r#"{"type":"system","subtype":"session_state_changed","state":"idle"}"#;
-    const RESULT: &str = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"s","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}"#;
 
-    fn started() -> (K, String, String) {
+    fn started() -> (K, String, u64) {
         let mut k: K = Kernel::new(MemState::new(), FakeHost::default());
         let id = k
             .start(
@@ -42,10 +41,35 @@ mod owed_idle {
             )
             .unwrap()
             .value;
-        k.attach("page", &id, 0).unwrap();
-        let t = Record::load(&mut k.state, &id).unwrap().streams[0].clone();
-        super::super::initialized(&mut k, &t);
-        (k, id, t)
+        let turn = k.drive_begin("page", &id).unwrap().turn;
+        (k, id, turn)
+    }
+
+    fn late_idle(k: &mut K, id: &str, ended_turn: u64) {
+        let before = turns(k, id);
+        let late_result = k.drive_claude_event(
+            "page",
+            id,
+            ended_turn,
+            ProviderEvent::Out(Out {
+                idle: true,
+                ..Out::default()
+            }),
+        );
+        assert_eq!(late_result.unwrap_err().code(), "busy");
+        let refused = k.drive_claude_event(
+            "page",
+            id,
+            ended_turn,
+            ProviderEvent::Turn(Turn::Idle {
+                stop: Stop::Completed,
+                seconds: None,
+                tools: None,
+                tokens: None,
+            }),
+        );
+        assert_eq!(refused.unwrap_err().code(), "busy");
+        assert_eq!(turns(k, id), before, "late provider idle wrote a turn");
     }
 
     fn turns(k: &mut K, id: &str) -> Vec<String> {
@@ -59,44 +83,49 @@ mod owed_idle {
             .collect()
     }
 
-    /// S36-4 (host run): Stop ends the turn `idle {interrupted}` at once; `claude`'s own `idle` for
-    /// that turn, which comes later, ends nothing more (no second `turn` entry, no `completed`).
+    /// Stop ends the driven turn `idle {interrupted}` at once; a late provider
+    /// idle for that turn is rejected and writes no second turn entry.
     #[test]
     fn s36_4_the_idle_of_an_interrupted_turn_ends_nothing_more() {
-        let (mut k, id, t) = started();
+        let (mut k, id, turn) = started();
         k.interrupt("page", &id, None).unwrap();
         let n = turns(&mut k, &id).len();
-        k.provider_lines(&t, vec![(2, RESULT.into()), (3, IDLE.into())])
-            .unwrap();
+        late_idle(&mut k, &id, turn);
         let after = turns(&mut k, &id);
         assert_eq!(after.len(), n, "a turn entry after Stop: {after:?}");
         assert!(after.last().unwrap().contains("interrupted"));
-        // the next turn still ends at its own idle
+        // The next input is claimed by a new drive, and only that drive may end it.
         k.say("page", &id, "k2", r#"[{"type":"text","text":"again"}]"#)
             .unwrap();
-        k.provider_lines(&t, vec![(4, RESULT.into()), (5, IDLE.into())])
+        let next = k.drive_begin("page", &id).unwrap().turn;
+        assert_eq!(next, turn + 1);
+        k.drive_end("page", &id, next, DriveOutcome::Completed)
             .unwrap();
         let last = turns(&mut k, &id);
         assert!(last.last().unwrap().contains("completed"), "{last:?}");
     }
 
-    /// Stop and send: the interrupted turn's late `idle` does not end the replacement's turn.
+    /// Stop and send: the old turn's late idle cannot end a replacement drive.
     #[test]
     fn s36_4_the_late_idle_does_not_end_the_replacement() {
-        let (mut k, id, t) = started();
+        let (mut k, id, turn) = started();
         k.interrupt("page", &id, Some(r#"[{"type":"text","text":"instead"}]"#))
             .unwrap();
-        k.provider_lines(&t, vec![(2, RESULT.into()), (3, IDLE.into())])
-            .unwrap();
+        assert_eq!(k.queued("page", &id).unwrap().len(), 1);
+        let replacement = k.drive_begin("page", &id).unwrap().turn;
+        assert_eq!(replacement, turn + 1);
+        late_idle(&mut k, &id, turn);
         let rec = Record::load(&mut k.state, &id).unwrap();
         assert!(
             rec.turn.is_active(),
             "the replacement's turn ended: {:?}",
             rec.turn
         );
-        k.provider_lines(&t, vec![(4, RESULT.into()), (5, IDLE.into())])
+        assert!(rec.drive_active);
+        k.drive_end("page", &id, replacement, DriveOutcome::Completed)
             .unwrap();
         let rec = Record::load(&mut k.state, &id).unwrap();
         assert!(!rec.turn.is_active());
+        assert!(!rec.drive_active);
     }
 }

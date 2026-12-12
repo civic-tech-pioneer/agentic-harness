@@ -35,7 +35,9 @@ fn kernel() -> K {
 
 /// A session with no owner stream attached.
 fn bare(k: &mut K) -> String {
-    k.start("alice", "k", "p", "{}", IN).unwrap().value
+    let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
+    k.drive_begin("alice", &id).unwrap();
+    id
 }
 
 fn started(k: &mut K) -> String {
@@ -86,6 +88,11 @@ fn requests(k: &K) -> Vec<Value> {
             _ => None,
         })
         .collect()
+}
+
+fn intents(k: &mut K, s: &str) -> Vec<AnswerIntent> {
+    let turn = rec(k, s).drive_turn;
+    k.pending_answer_intents("alice", s, turn).unwrap()
 }
 
 fn decisions(k: &mut K, id: &str) -> Vec<(String, Value)> {
@@ -140,14 +147,12 @@ fn ac1_a_matching_ask_is_answered_allow_by_session_allow() {
         resolved("a1", "answered", Some("allow")),
     );
     assert!(matches!(rec(&mut k, &s).turn, Turn::Running { .. }));
-    let n = requests(&k).len();
+    let n = intents(&mut k, &s).len();
     bash(&mut k, &mut a, &s, "a2", "npm test");
     let r = rec(&mut k, &s);
-    assert_eq!(requests(&k).len(), n + 1);
-    assert_eq!(
-        requests(&k)[n],
-        json!({"ask": "a2", "decision": {"allow": true}}) // AGT-F-14 the kernel decides without the owner
-    );
+    assert_eq!(intents(&mut k, &s).len(), n + 1);
+    assert_eq!(intents(&mut k, &s)[n].decision, AnswerDecision::Allow(None));
+    assert!(requests(&k).is_empty());
     assert_eq!(r.pending_answers["a2"].by, "session-allow");
     assert_eq!(r.pending_answers["a2"].outcome, "allow");
     assert!(r.open.is_empty());
@@ -292,9 +297,10 @@ fn ac5_no_owner_stream_is_a_no_owner_deny() {
     assert!(r.open.is_empty());
     assert!(!matches!(r.turn, Turn::Waiting { .. }));
     assert_eq!(
-        requests(&k),
-        [json!({"ask": "a1", "decision": {"deny": true, "reason": "no-owner"}})]
+        intents(&mut k, &s)[0].decision,
+        AnswerDecision::Deny("no-owner".into())
     );
+    assert!(requests(&k).is_empty());
     feed(&mut k, &mut a, &s, resolved("a1", "answered", Some("deny")));
     assert_eq!(
         decisions(&mut k, &s)[0].1,
@@ -313,6 +319,20 @@ fn ac5_no_owner_stream_is_a_no_owner_deny() {
         Some("no-owner")
     );
     assert!(!waiting(&mut k, &s));
+}
+
+#[test]
+fn s424_8_automatic_no_owner_denial_is_a_durable_drive_intent() {
+    let mut k = kernel();
+    let s = bare(&mut k);
+    let turn = rec(&mut k, &s).drive_turn;
+    let mut a = ClaudeAdapter::new();
+    bash(&mut k, &mut a, &s, "a1", "ls");
+    let intents = k.pending_answer_intents("alice", &s, turn).unwrap();
+    assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0].ask, "a1");
+    assert_eq!(intents[0].decision, AnswerDecision::Deny("no-owner".into()));
+    assert!(requests(&k).is_empty());
 }
 
 #[test]
@@ -371,10 +391,8 @@ fn ac7_the_cap_counts_pending_answers() {
     bash(&mut k, &mut a, &s, "m2", "npm test");
     let r = rec(&mut k, &s);
     assert_eq!((r.open.len(), r.pending_answers.len()), (63, 1));
-    assert_eq!(
-        requests(&k).last().unwrap(),
-        &json!({"ask": "m2", "decision": {"deny": true, "reason": "busy"}})
-    );
+    assert_eq!(decisions(&mut k, &s).last().unwrap().1["reason"], "busy");
+    assert!(requests(&k).is_empty());
 }
 
 #[test]
@@ -390,10 +408,8 @@ fn ac7_all_pending_and_no_open_is_busy_too() {
     let r = rec(&mut k, &s);
     assert_eq!((r.open.len(), r.pending_answers.len()), (0, 64));
     bash(&mut k, &mut a, &s, "x", "ls");
-    assert_eq!(
-        requests(&k).last().unwrap(),
-        &json!({"ask": "x", "decision": {"deny": true, "reason": "busy"}})
-    );
+    assert_eq!(decisions(&mut k, &s).last().unwrap().1["reason"], "busy");
+    assert!(requests(&k).is_empty());
     assert_eq!(rec(&mut k, &s).pending_answers.len(), 64);
 }
 
@@ -410,11 +426,25 @@ fn ac8_past_quota_a_matching_ask_is_denied_quota() {
         resolved("a1", "answered", Some("allow")),
     );
     k.limits.owner_bytes = Usage::load(&mut k.state, "quota/alice").bytes;
-    bash(&mut k, &mut a, &s, "a2", "npm test");
-    assert_eq!(
-        requests(&k).last().unwrap(),
-        &json!({"ask": "a2", "decision": {"deny": true, "reason": "quota"}})
-    );
+    let mut intents = Vec::new();
+    let turn = rec(&mut k, &s).drive_turn;
+    for out in a.line(
+        line("ask", "a2", "Bash", json!({"command":"npm test"}))
+            .to_string()
+            .as_bytes(),
+        1000,
+    ) {
+        intents.extend(
+            k.drive_claude_event("alice", &s, turn, ProviderEvent::Out(out))
+                .unwrap()
+                .value,
+        );
+    }
+    // Past quota the ask has no transcript index. Its deny leaves with this event.
+    assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0].decision, AnswerDecision::Deny("quota".into()));
+    assert!(requests(&k).is_empty());
     let r = rec(&mut k, &s);
     assert!(r.pending_answers.is_empty() && r.open.is_empty());
+    assert!(matches!(r.turn, Turn::Idle { stop: Stop::Stopped { limit }, .. } if limit == "quota"));
 }

@@ -1,82 +1,107 @@
-//! S239: the same tool-less C5 caller is linked to the kernel and mock in separate previews.
+//! S424-14: one awaited role-turn and direct attach pipe on either sessions provider.
 wit_bindgen::generate!({ world: "client", path: "../wit", generate_all });
 
-use exports::mods::c5client::api::{Guest, TranscriptPage};
-use exports::watane::host::stream_sink;
+use exports::mods::c5client::api::{Guest, RoleAnswer, RoleError, TranscriptPage};
 use mods::agent::sessions;
-use watane::host::{state, streams};
+use std::{future::{poll_fn, Future}, task::Poll};
+use watane::host::caller;
+use wit_bindgen::rt::async_support::StreamReader;
 
 struct Client;
 export!(Client);
 
 impl Guest for Client {
-    fn profiles() -> Vec<String> {
-        sessions::profiles().into_iter().map(|p| p.name).collect()
+    async fn identity() -> String {
+        caller::identity().unwrap_or_else(|_| "unknown".into())
     }
-    fn check(profile: String, overlay: String) -> Vec<String> {
-        sessions::check(&profile, &overlay)
+
+    async fn role_turn(
+        key: String,
+        profile: String,
+        text: String,
+    ) -> Result<RoleAnswer, RoleError> {
+        let mut turn = Box::pin(sessions::role_turn(key, profile, text));
+        let mut cancelled = Box::pin(caller::on_cancel());
+        let result = poll_fn(|cx| {
+            if let Poll::Ready(answer) = turn.as_mut().poll(cx) {
+                return Poll::Ready(answer);
+            }
+            if cancelled.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(sessions::RoleError::Failed("cancelled: caller left".into())));
+            }
+            Poll::Pending
+        }).await;
+        drop(turn);
+        result
+            .map(|answer| RoleAnswer {
+                session: answer.session,
+                turn: answer.turn,
+                answer: answer.answer,
+            })
+            .map_err(|error| match error {
+                sessions::RoleError::NotAllowed(message) => RoleError::NotAllowed(message),
+                sessions::RoleError::Refused(message) => RoleError::Refused(message),
+                sessions::RoleError::Unavailable(message) => RoleError::Unavailable(message),
+                sessions::RoleError::Failed(message) => RoleError::Failed(message),
+                sessions::RoleError::Unreadable(message) => RoleError::Unreadable(message),
+            })
+    }
+
+    async fn profiles() -> Vec<String> {
+        sessions::profiles().await.into_iter().map(|p| p.name).collect()
+    }
+
+    async fn start(key: String, profile: String, overlay: String, input: String) -> Result<String, String> {
+        sessions::start(key, profile, overlay, input).await.map_err(|e| format!("{e:?}"))
+    }
+
+    async fn check(profile: String, overlay: String) -> Vec<String> {
+        sessions::check(profile, overlay)
+            .await
             .into_iter()
             .map(|r| format!("{}: {}", r.field, r.reason))
             .collect()
     }
-    fn start(key: String, profile: String, input: String) -> Result<String, String> {
-        sessions::start(&key, &profile, "{}", &input).map_err(|e| format!("{e:?}"))
-    }
-    fn read(
+
+    async fn read(
         session: String,
         after: u64,
         before: Option<u64>,
         max: u32,
     ) -> Result<TranscriptPage, String> {
-        sessions::read(&session, after, before, max)
+        sessions::read(session, after, before, max)
+            .await
             .map(|p| TranscriptPage {
                 entries: p.entries,
                 last: p.last,
             })
             .map_err(|e| format!("{e:?}"))
     }
-    // #230: each attach starts the item list afresh, and attach-items reads only the latest
-    // attach's stream, so an earlier stream's replay or `synced` never counts for this one.
-    fn attach(session: String, after: u64, caps: String) -> Result<String, String> {
-        state::put("attach-items", b"");
-        let stream = sessions::attach(&session, after, &caps).map_err(|e| format!("{e:?}"))?;
-        state::put("attach-stream", stream.as_bytes());
-        Ok(stream)
+
+    async fn attach(session: String, after: u64, caps: String) -> StreamReader<Vec<u8>> {
+        sessions::attach(session, after, caps).await
     }
-    fn attach_items() -> Vec<String> {
-        let current = state::get("attach-stream").unwrap_or_default();
-        let current = String::from_utf8_lossy(&current);
-        let bytes = state::get("attach-items").unwrap_or_default();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter(|(stream, _)| *stream == current)
-            .map(|(_, body)| body.to_string())
-            .collect()
+
+    async fn say(session: String, key: String, input: String) -> Result<u64, String> {
+        sessions::say(session, key, input).await.map_err(|e| format!("{e:?}"))
     }
-    fn delete(session: String) -> Result<(), String> {
-        sessions::delete(&session).map_err(|e| format!("{e:?}"))
+
+    async fn drive(session: String) -> Result<(), String> {
+        sessions::drive(session).await.map_err(|e| format!("{e:?}"))
     }
-    fn list() -> Result<Vec<String>, String> {
+
+    async fn cancel(session: String) {
+        sessions::cancel(session).await;
+    }
+
+    async fn delete(session: String) -> Result<(), String> {
+        sessions::delete(session).await.map_err(|e| format!("{e:?}"))
+    }
+
+    async fn list() -> Result<Vec<String>, String> {
         sessions::list(None, 64)
-            .map(|s| s.into_iter().map(|i| i.id).collect())
+            .await
+            .map(|sessions| sessions.into_iter().map(|session| session.id).collect())
             .map_err(|e| format!("{e:?}"))
     }
-}
-
-// A sessions.attach stream belongs to this caller. The real host requires the
-// consumer to export stream-sink before it will let the provider open one.
-impl stream_sink::Guest for Client {
-    fn items(stream: String, items: Vec<streams::Item>) -> streams::SinkOutcome {
-        let mut bytes = state::get("attach-items").unwrap_or_default();
-        for item in items {
-            bytes.extend_from_slice(stream.as_bytes());
-            bytes.push(b'\t');
-            bytes.extend_from_slice(&item.body);
-            bytes.push(b'\n');
-        }
-        state::put("attach-items", &bytes);
-        streams::SinkOutcome::Taken
-    }
-    fn ended(_stream: String, _outcome: streams::Outcome) {}
 }

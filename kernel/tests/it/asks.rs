@@ -34,6 +34,7 @@ fn kernel() -> K {
 fn started(k: &mut K) -> String {
     let id = k.start("alice", "k", "p", "{}", IN).unwrap().value;
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     id
 }
 
@@ -128,14 +129,20 @@ fn ac1_an_answer_is_pending_and_writes_no_entry() {
     let r = rec(&mut k, &id);
     assert!(r.open.is_empty());
     let p = &r.pending_answers["a1"];
+    let ask_i = entries(&mut k, &id)
+        .into_iter()
+        .find(|e| e["kind"] == "ask" && e["body"]["id"] == "a1")
+        .unwrap()["i"]
+        .as_u64()
+        .unwrap();
     assert_eq!(
         (p.i, p.kind.as_str(), p.outcome.as_str()),
-        (3, "ask", "deny")
+        (ask_i, "ask", "deny")
     );
     assert_eq!((p.by.as_str(), p.reason.as_deref()), ("owner", Some("no")));
     let raw: Value =
         serde_json::from_slice(&k.state.get(&format!("session/{id}")).unwrap()).unwrap();
-    assert_eq!(raw["pending-answers"]["a1"]["i"], 3);
+    assert_eq!(raw["pending-answers"]["a1"]["i"], ask_i);
     // a second answer is refused
     let KernelError::Refused(rs) = k
         .answer("alice", &id, "k2", "a1", r#"{"allow":true}"#)
@@ -144,6 +151,35 @@ fn ac1_an_answer_is_pending_and_writes_no_entry() {
         panic!()
     };
     assert_eq!(rs[0].field, "ask");
+}
+
+#[test]
+fn s424_8_first_answer_returns_durable_intent_without_host_effect() {
+    let mut k = kernel();
+    let id = started(&mut k);
+    let mut a = ClaudeAdapter::new();
+    feed(&mut k, &mut a, &id, ask_line("ask", "a1"));
+    let before = answers(&k).len();
+    let first = k
+        .answer_begin("alice", &id, "first", "a1", r#"{"allow":true}"#)
+        .unwrap();
+    let intent = first.value.unwrap();
+    assert!(intent.turn > 0);
+    assert_eq!(
+        (intent.session.as_str(), intent.ask.as_str()),
+        (id.as_str(), "a1")
+    );
+    assert_eq!(intent.decision, AnswerDecision::Allow(None));
+    assert_eq!(answers(&k).len(), before);
+    assert!(rec(&mut k, &id).pending_answers.contains_key("a1"));
+    assert!(k
+        .answer_begin("alice", &id, "first", "a1", r#"{"allow":true}"#)
+        .unwrap()
+        .value
+        .is_none());
+    assert!(k
+        .answer_begin("alice", &id, "second", "a1", r#"{"deny":true}"#)
+        .is_err());
 }
 
 #[test]
@@ -421,10 +457,11 @@ fn ac1_interrupt_during_launch_closes_asks_even_with_a_replacement() {
     for replacement in [None, Some("instead")] {
         let mut k = kernel();
         let id = started(&mut k);
+        assert!(rec(&mut k, &id).drive_active);
         let stream = rec(&mut k, &id).streams[0].clone();
-        for (seq, ask) in [(1, "a1"), (2, "a2")] {
-            let line = ask_line("ask", ask).to_string().into_bytes();
-            k.provider_lines(&stream, vec![(seq, line)]).unwrap();
+        let mut adapter = ClaudeAdapter::new();
+        for ask in ["a1", "a2"] {
+            feed(&mut k, &mut adapter, &id, ask_line("ask", ask));
         }
         owner(&mut k, &id, "answer", "a2", r#"{"allow":true}"#);
 
@@ -434,13 +471,31 @@ fn ac1_interrupt_during_launch_closes_asks_even_with_a_replacement() {
         assert_two(&mut k, &id, "cancel");
         let r = rec(&mut k, &id);
         assert!(r.deadlines.iter().all(|d| !d.what.starts_with("ask ")));
-        assert!(!r.streams.contains(&stream));
-        assert_eq!(r.turn.is_active(), replacement.is_some());
-        assert!(k.host.calls.iter().any(|call| matches!(call,
-            HostCall::Request(Request::Cancel { stream: sent, .. }) if *sent == stream
-        )));
+        assert!(!r.drive_active);
+        if replacement.is_some() {
+            assert!(matches!(
+                r.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ));
+            assert_eq!(k.queued("alice", &id).unwrap().len(), 1);
+        } else {
+            assert!(!r.turn.is_active());
+        }
+        assert!(!k
+            .host
+            .calls
+            .iter()
+            .any(|call| matches!(call, HostCall::Request(Request::Answer { .. }))));
         k.provider_ended(&stream).unwrap();
         assert_two(&mut k, &id, "cancel");
+        if replacement.is_some() {
+            k.drive_begin("alice", &id).unwrap();
+            assert!(matches!(rec(&mut k, &id).turn, Turn::Running { .. }));
+            assert_two(&mut k, &id, "cancel");
+        }
     }
 }
 
@@ -481,10 +536,8 @@ fn ac4_the_65th_ask_is_denied_busy_at_once_and_ended_writes_64_decisions() {
         decisions(&mut k, &id)["extra"],
         json!({"outcome": "deny", "by": "kernel", "reason": "busy"})
     );
-    assert_eq!(
-        answers(&k).last().unwrap(),
-        &("extra".to_string(), json!({"deny": true, "reason": "busy"}))
-    );
+    // The local cap decision is committed without a deferred host answer call.
+    assert!(answers(&k).is_empty());
     // a later ask-resolved of it is unknown
     feed(&mut k, &mut a, &id, resolved_line("extra", "expired", None));
     assert_eq!(decisions(&mut k, &id).len(), 1);

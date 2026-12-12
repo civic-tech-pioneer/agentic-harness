@@ -42,6 +42,7 @@ fn bare(k: &mut K) -> String {
 fn started(k: &mut K) -> String {
     let id = bare(k);
     k.attach("alice", &id, 0).unwrap();
+    k.drive_begin("alice", &id).unwrap();
     id
 }
 

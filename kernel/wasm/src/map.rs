@@ -2,11 +2,73 @@
 
 use crate::exports::mods::agent::manage as m;
 use crate::exports::mods::agent::sessions as wit;
-use crate::watane::host::{agent_tools, claude_types, streams};
+use crate::watane::host::{agent_tools, claude_types};
 use agent_kernel::manage::{ClientInfo, Standing, StoredProfile};
 use agent_kernel::offers::OfferInfo;
 use agent_kernel::{Host, Kernel, KernelError, Outcome, Refusal, SinkOutcome, State, StreamError};
 use serde_json::Value;
+
+pub fn role_answer(answer: agent_kernel::RoleAnswer) -> wit::RoleAnswer {
+    wit::RoleAnswer {
+        session: answer.session,
+        turn: answer.turn,
+        answer: answer.answer,
+    }
+}
+
+pub fn role_failure(failure: agent_kernel::RoleFailure) -> wit::RoleError {
+    use agent_kernel::RoleFailure as F;
+    match failure {
+        F::NotAllowed(cause) => wit::RoleError::NotAllowed(cause),
+        F::Refused(cause) => wit::RoleError::Refused(cause),
+        F::Unavailable(cause) => wit::RoleError::Unavailable(cause),
+        F::Failed(cause) => wit::RoleError::Failed(cause),
+        F::Unreadable(cause) => wit::RoleError::Unreadable(cause),
+    }
+}
+
+pub fn role_step_error(error: KernelError) -> wit::RoleError {
+    role_failure(agent_kernel::RoleFailure::from_kernel(error))
+}
+
+// Legacy host-stream mappings remain for registered native fixture assertions while the
+// direct-stream adapter replaces their call sites. These are local types, not 0.2 WIT imports.
+pub mod streams {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum StreamError {
+        NotYours,
+        UnknownStream,
+        Full,
+        TooLarge,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct VersionNeed {
+        pub found: String,
+        pub need: String,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Outcome {
+        Closed,
+        Cancelled,
+        Lagging,
+        Replaced,
+        ConsumerFailed,
+        IdleTimeout,
+        Gone,
+        Mismatch(String),
+        NoBinary,
+        Version(VersionNeed),
+        ConsentRefused(String),
+        NoApp,
+        NoAccount,
+        Failed(String),
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum SinkOutcome {
+        Taken,
+        Defer,
+    }
+}
 
 /// `stored-profile` of 2.3, field for field (`gone`: #155, S170).
 pub fn stored_profile(p: StoredProfile) -> m::StoredProfile {
@@ -109,6 +171,10 @@ pub fn refusal(r: Refusal) -> wit::Refusal {
 /// `KernelError` to the `error` variant of 2.3, one case to one.
 pub fn error(e: KernelError) -> wit::Error {
     match e {
+        KernelError::State(error) => match error {
+            agent_kernel::state::StateError::TooLarge(limit) => wit::Error::TooLarge(limit as u64),
+            other => wit::Error::Backend(format!("state: {other:?}")),
+        },
         KernelError::NotOwner => wit::Error::NotOwner,
         KernelError::UnknownSession(_) => wit::Error::UnknownSession,
         KernelError::Refused(list) => wit::Error::Refused(list.into_iter().map(refusal).collect()),
@@ -120,7 +186,41 @@ pub fn error(e: KernelError) -> wit::Error {
         KernelError::UnknownAllow(_) => wit::Error::UnknownAllow,
         KernelError::Behind(n) => wit::Error::Behind(n),
         KernelError::TooLarge(n) => wit::Error::TooLarge(n),
-        KernelError::Busy(_) => wit::Error::Busy,
+        KernelError::Busy(_) | KernelError::Capacity(_) => wit::Error::Busy,
+    }
+}
+
+/// Stable caller-facing cause for a driven failure, including access revoked mid-turn.
+pub fn drive_error_cause(error: &wit::Error) -> String {
+    match error {
+        wit::Error::Refused(refusals) => format!(
+            "access-refused: {}",
+            refusals
+                .iter()
+                .map(|r| format!("{}: {}", r.field, r.reason))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        wit::Error::Backend(cause) => cause.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A direct attach stream's first item when the snapshot is refused (2.3, 9.4).
+/// Behind carries the replay high-water mark so the client can page before retrying.
+pub fn attach_error(error: KernelError) -> Value {
+    match error {
+        KernelError::Behind(through) => serde_json::json!({
+            "type": "error",
+            "code": "behind",
+            "message": "Read pages before attaching",
+            "through": through,
+        }),
+        other => serde_json::json!({
+            "type": "error",
+            "code": other.code(),
+            "message": other.to_string(),
+        }),
     }
 }
 
@@ -159,9 +259,15 @@ pub fn start_error(e: claude_types::StartError) -> String {
         E::Destination => "destination".into(),
         E::ForbiddenHeader(_) => "forbidden-header".into(),
         E::TooLarge => "too-large".into(),
-        E::Full => "full".into(),
         E::NotOwner => "not-owner".into(),
         E::NotDirect => "not-direct".into(),
+        E::Gone => "gone".into(),
+        E::Mismatch(cause) => format!("mismatch({cause})"),
+        E::NoBinary => "no-binary".into(),
+        E::Version(v) => format!("version {} < {}", v.found, v.need),
+        E::ConsentRefused(cause) => format!("consent-refused({cause})"),
+        E::Failed(cause) => format!("failed: {cause}"),
+        E::Refused(code) => format!("refused({code:?})"),
     }
 }
 
@@ -171,10 +277,11 @@ pub fn tools_error(e: agent_tools::ToolsError) -> String {
     use agent_tools::ToolsError as E;
     match e {
         E::NotGranted => "not-granted".into(),
-        E::UnknownHandle => "unknown-handle".into(),
         E::UnknownTool => "unknown-tool".into(),
-        E::ConsentPending(what) => format!("consent-pending({what})"),
+        E::NotYours => "not-yours".into(),
         E::ConsentRefused(what) => format!("consent-refused({what})"),
+        E::Cancelled => "cancelled".into(),
+        E::Refused(code) => format!("refused({code:?})"),
     }
 }
 
@@ -344,34 +451,61 @@ mod s170_tests {
     fn s179_ac1_a_provider_streams_items_reach_the_provider_path() {
         let (st, h, id) = page_session();
         let (rec, st, h) = record(st, h, &id);
-        let stream = rec.streams[0].clone();
         assert!(rec.claude_uuid.is_none());
         let init = br#"{"type":"system","subtype":"init","session_id":"c0ffee00-0000-4000-8000-000000000001"}"#;
-        let (r, st, h) = call::run(st, h, |k| sink_items(k, &stream, vec![(1, init.to_vec())]));
-        assert!(matches!(r.unwrap(), SinkOutcome::Taken));
+        let (intent, st, h) = call::run(st, h, |k| k.drive_begin("page", &id));
+        let turn = intent.unwrap().turn;
+        let uuid = agent_kernel::adapters::claude::facts(init)
+            .into_iter()
+            .find_map(|fact| {
+                if let agent_kernel::adapters::claude::Fact::Session(uuid) = fact {
+                    Some(uuid)
+                } else {
+                    None
+                }
+            })
+            .expect("provider init session fact");
+        let (r, st, h) = call::run(st, h, |k| {
+            k.drive_claude_event_with_owner(
+                "page",
+                &id,
+                turn,
+                agent_kernel::ProviderEvent::ClaudeSession(uuid),
+                false,
+            )
+        });
+        r.unwrap();
         let (rec, _, _) = record(st, h, &id);
         assert_eq!(
             rec.claude_uuid.as_deref(),
             Some("c0ffee00-0000-4000-8000-000000000001"),
-            "the line went to provider_lines, not to the access answers"
+            "the direct provider event did not enter the access answers"
         );
     }
 
     #[test]
     fn s179_ac1_a_provider_streams_end_reaches_the_provider_path() {
         let (st, h, id) = page_session();
+        let (intent, st, h) = call::run(st, h, |k| k.drive_begin("page", &id));
+        let turn = intent.unwrap().turn;
         let (rec, st, h) = record(st, h, &id);
-        let stream = rec.streams[0].clone();
         assert!(matches!(rec.turn, agent_kernel::Turn::Running { .. }));
-        let (r, st, h) = call::run(st, h, |k| sink_ended(k, &stream, Some("gone".into())));
+        let (r, st, h) = call::run(st, h, |k| {
+            k.drive_end(
+                "page",
+                &id,
+                turn,
+                agent_kernel::DriveOutcome::Failed("gone".into()),
+            )
+        });
         r.unwrap();
         let (rec, _, _) = record(st, h, &id);
         assert!(
             matches!(rec.turn, agent_kernel::Turn::Idle { .. }),
-            "provider_ended_with ended the turn: {:?}",
+            "the direct provider end ended the turn: {:?}",
             rec.turn
         );
-        assert!(!rec.streams.contains(&stream));
+        assert!(!rec.drive_active);
     }
 
     #[test]
@@ -508,6 +642,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_r2_aborted_role_step_keeps_the_role_error_case() {
+        let quota = role_step_error(KernelError::Quota("sessions at their limit".into()));
+        assert!(matches!(quota, wit::RoleError::Unavailable(_)), "{quota:?}");
+        let capacity = role_step_error(KernelError::Capacity("no session timer".into()));
+        assert!(
+            matches!(capacity, wit::RoleError::Unavailable(_)),
+            "{capacity:?}"
+        );
+        let key = role_step_error(KernelError::TooLarge(256));
+        assert!(matches!(key, wit::RoleError::Refused(_)), "{key:?}");
+        let state = role_step_error(KernelError::State(
+            agent_kernel::state::StateError::Conflict,
+        ));
+        assert!(matches!(state, wit::RoleError::Failed(_)), "{state:?}");
+    }
+
+    #[test]
+    fn revoked_drive_uses_stable_access_cause() {
+        let error = wit::Error::Refused(vec![wit::Refusal {
+            field: "profile".into(),
+            backend: "openai".into(),
+            model: "gpt-5".into(),
+            reason: "this client may not use this profile".into(),
+        }]);
+        assert_eq!(
+            drive_error_cause(&error),
+            "access-refused: profile: this client may not use this profile"
+        );
+    }
+
+    #[test]
+    fn attach_error_is_an_in_band_item_with_message_and_behind_cursor() {
+        assert_eq!(
+            attach_error(KernelError::NotOwner),
+            serde_json::json!({
+                "type": "error",
+                "code": "not-owner",
+                "message": "not-owner: the caller does not own this session"
+            })
+        );
+        assert_eq!(
+            attach_error(KernelError::Behind(200)),
+            serde_json::json!({
+                "type": "error",
+                "code": "behind",
+                "message": "Read pages before attaching",
+                "through": 200
+            })
+        );
+    }
+
+    #[test]
     fn ac4_error_cases_map_one_to_one() {
         assert!(matches!(error(KernelError::NotOwner), wit::Error::NotOwner));
         assert!(matches!(
@@ -536,6 +722,10 @@ mod tests {
         ));
         assert!(matches!(
             error(KernelError::Busy("b".into())),
+            wit::Error::Busy
+        ));
+        assert!(matches!(
+            error(KernelError::Capacity("provider streams".into())),
             wit::Error::Busy
         ));
         assert!(matches!(
@@ -612,7 +802,7 @@ mod tests {
             "forbidden-header"
         );
         assert_eq!(start_error(E::TooLarge), "too-large");
-        assert_eq!(start_error(E::Full), "full");
+        assert_eq!(start_error(E::Gone), "gone");
         assert_eq!(start_error(E::NotOwner), "not-owner");
         assert_eq!(start_error(E::NotDirect), "not-direct");
     }
@@ -621,12 +811,9 @@ mod tests {
     fn ac1_tools_errors_map_to_their_case_name() {
         use agent_tools::ToolsError as E;
         assert_eq!(tools_error(E::NotGranted), "not-granted");
-        assert_eq!(tools_error(E::UnknownHandle), "unknown-handle");
+        assert_eq!(tools_error(E::NotYours), "not-yours");
         assert_eq!(tools_error(E::UnknownTool), "unknown-tool");
-        assert_eq!(
-            tools_error(E::ConsentPending("workspace:/a".into())),
-            "consent-pending(workspace:/a)"
-        );
+        assert_eq!(tools_error(E::Cancelled), "cancelled");
         assert_eq!(
             tools_error(E::ConsentRefused("shell".into())),
             "consent-refused(shell)"

@@ -26,6 +26,8 @@ pub const OWNER_TIMERS: u32 = 120;
 /// The kernel settings for the caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
+    /// Kernel-owned wall-clock limit for one driven turn, in milliseconds.
+    pub turn_deadline_ms: u64,
     pub owner_sessions: u64,
     pub owner_bytes: u64,
     pub account_bytes: u64,
@@ -44,6 +46,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
+            turn_deadline_ms: 1_800_000,
             owner_sessions: OWNER_SESSIONS,
             owner_bytes: OWNER_BYTES,
             account_bytes: ACCOUNT_BYTES,
@@ -422,6 +425,79 @@ impl<S: State> State for Metered<S> {
             self.seen.insert(key.to_string(), None);
         }
         self.remove(key);
+    }
+}
+
+impl<S: State + crate::state::TryState> crate::state::TryState for Metered<S> {
+    fn try_get(&mut self, key: &str) -> Result<Option<Vec<u8>>, crate::state::StateError> {
+        let value = match self.held.as_ref().and_then(|held| held.get(key)) {
+            Some(value) => value.clone(),
+            None => self.inner.try_get(key)?,
+        };
+        if self.metered(key) {
+            self.seen
+                .insert(key.to_string(), value.as_ref().map(Vec::len));
+        }
+        Ok(value)
+    }
+
+    fn try_put(&mut self, key: &str, value: Vec<u8>) -> Result<(), crate::state::StateError> {
+        if value.len() > MAX_VALUE {
+            return Err(crate::state::StateError::TooLarge(MAX_VALUE));
+        }
+        let old = if self.metered(key) {
+            Some(match self.seen.get(key) {
+                Some(size) => *size,
+                None => self.try_get(key)?.as_ref().map(Vec::len),
+            })
+        } else {
+            None
+        };
+        let new = value.len();
+        match self.held.as_mut() {
+            Some(held) => {
+                held.insert(key.to_string(), Some(value));
+            }
+            None => self.inner.try_put(key, value)?,
+        }
+        if let Some(old) = old {
+            let cost = |size: Option<usize>| size.map_or(0, |size| (key.len() + size) as i64);
+            self.charge(key, cost(Some(new)) - cost(old));
+            self.seen.insert(key.to_string(), Some(new));
+        }
+        Ok(())
+    }
+
+    fn try_delete(&mut self, key: &str) -> Result<(), crate::state::StateError> {
+        let old = if self.metered(key) {
+            Some(match self.seen.get(key) {
+                Some(size) => *size,
+                None => self.try_get(key)?.as_ref().map(Vec::len),
+            })
+        } else {
+            None
+        };
+        match self.held.as_mut() {
+            Some(held) => {
+                held.insert(key.to_string(), None);
+            }
+            None => self.inner.try_delete(key)?,
+        }
+        if let Some(Some(size)) = old {
+            self.charge(key, -((key.len() + size) as i64));
+            self.seen.insert(key.to_string(), None);
+        }
+        Ok(())
+    }
+
+    fn try_commit(&mut self) -> Result<(), crate::state::StateError> {
+        for (key, value) in self.held.take().unwrap_or_default() {
+            match value {
+                Some(value) => self.inner.try_put(&key, value)?,
+                None => self.inner.try_delete(&key)?,
+            }
+        }
+        self.inner.try_commit()
     }
 }
 

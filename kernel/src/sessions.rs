@@ -45,6 +45,7 @@ const PAGE_ORIGIN: &str = "page-origin";
 /// The deadline of the 10-minute provider release (9.3, 9.5), and its delay.
 const IDLE: &str = "idle";
 const IDLE_MS: u64 = 600_000;
+const TURN_DEADLINE: &str = "turn-deadline";
 /// The profile a page gets on its first run (9.1): Claude's defaults, nothing more.
 const SCRATCH: &str = "scratch";
 /// The built-in `scratch` (9.1): no built-in tool, mode `manual`, its asks sent to the owner (S36).
@@ -209,6 +210,78 @@ pub enum SinkOutcome {
 pub enum Attached {
     Live { stream: String },
     Behind { through: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleAnswer {
+    pub session: String,
+    pub turn: u64,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RoleFailure {
+    NotAllowed(String),
+    Refused(String),
+    Unavailable(String),
+    Failed(String),
+    Unreadable(String),
+}
+
+impl RoleFailure {
+    pub fn from_kernel(error: KernelError) -> Self {
+        match error {
+            KernelError::Quota(_)
+            | KernelError::Busy(_)
+            | KernelError::Capacity(_)
+            | KernelError::Backend(_) => Self::Unavailable(error.to_string()),
+            KernelError::Refused(_) | KernelError::TooLarge(_) | KernelError::QueueFull => {
+                Self::Refused(error.to_string())
+            }
+            _ => Self::Failed(error.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleBegin {
+    Replay(Result<RoleAnswer, RoleFailure>),
+    Pending {
+        session: String,
+        turn: u64,
+        backend: Backend,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum RoleStored {
+    Pending {
+        turn: u64,
+        #[serde(default)]
+        boot: u64,
+    },
+    Done {
+        turn: u64,
+        result: Result<RoleAnswer, RoleFailure>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum StartKind<'a> {
+    Session(Option<&'a str>),
+    Role,
+}
+
+/// One owner-checked, read-only view for a direct attachment. The wrapper registers its
+/// watcher under the same order gate as this read, then sends replay and the current state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachSnapshot {
+    pub replay: Vec<String>,
+    pub through: u64,
+    pub turn: Turn,
+    pub queue: Value,
+    pub usage: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -561,6 +634,63 @@ pub struct SessionInfo {
     pub updated: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveIntent {
+    pub session: String,
+    pub turn: u64,
+    pub backend: Backend,
+    pub input: String,
+    pub launch: Option<String>,
+    pub request: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriveOutcome {
+    Completed,
+    Interrupted,
+    Limit(String),
+    Failed(String),
+    ProviderEnded { cause: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrivePermit {
+    Continue { deadline_at: Option<u64> },
+    Stopped(Stop),
+}
+
+/// A provider answer to deliver from the live Claude drive after the decision is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerIntent {
+    pub session: String,
+    pub turn: u64,
+    pub ask: String,
+    pub decision: AnswerDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerDecision {
+    Allow(Option<String>),
+    Deny(String),
+    None,
+}
+
+impl AnswerIntent {
+    fn pending(session: &str, turn: u64, ask: &str, p: &PendingAnswer) -> Self {
+        let decision = match p.outcome.as_str() {
+            "allow" => AnswerDecision::Allow(p.input.as_ref().map(Value::to_string)),
+            "none" => AnswerDecision::None,
+            _ => AnswerDecision::Deny(p.reason.clone().unwrap_or_default()),
+        };
+        Self {
+            session: session.into(),
+            turn,
+            ask: ask.into(),
+            decision,
+        }
+    }
+}
+
 pub struct Kernel<S: State, H: Host> {
     pub state: Metered<S>,
     pub host: H,
@@ -609,6 +739,9 @@ pub(crate) enum Effect {
 pub(crate) struct Work {
     pub(crate) pushes: Vec<Push>,
     pub(crate) requests: Vec<Request>,
+    /// Turn-local answers created while ingesting one Claude event. A quota denial cannot be
+    /// stored as an ask, so its intent leaves with this event rather than the record.
+    pub(crate) answer_intents: Vec<AnswerIntent>,
     /// The index of the `message` or `tool` entry the call stored last (9.4, "The wire").
     pub(crate) stored: Option<u64>,
     /// The live owner stream of the session an item call acted on, as its record ends the call.
@@ -982,13 +1115,17 @@ impl<S: State, H: Host> Kernel<S, H> {
     }
 
     /// Saves the record with `bytes` taking the change in its session keys so far.
-    fn seal(&mut self, rec: &mut Record) -> Result<(), KernelError> {
+    pub(crate) fn seal(&mut self, rec: &mut Record) -> Result<(), KernelError> {
         let c = self.state.change().session;
         rec.bytes = add_signed(rec.bytes, c - self.sealed);
         rec.save(&mut self.state)?;
         // Only a saved record holds the change (a failed restart step's is the firing's to keep).
         self.sealed = c;
         Ok(())
+    }
+
+    pub(crate) fn needs_seal(&self) -> bool {
+        self.state.change().session != self.sealed
     }
 
     /// Reads the owner's account and the kernel's (9.1).
@@ -1041,6 +1178,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(())
     }
 
+    fn drive_capacity(error: KernelError) -> KernelError {
+        match error {
+            KernelError::Busy(message) => KernelError::Capacity(message),
+            other => other,
+        }
+    }
+
     /// The session's live provider stream and whether it is `direct`: the first of its `streams`
     /// whose key says `provider`.
     fn live_target(&mut self, rec: &Record) -> Option<(String, bool)> {
@@ -1072,6 +1216,28 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     /// A request that needs the session's live provider stream (2.1); none is sent without one.
     fn send_answer(&mut self, rec: &Record, work: &mut Work, ask: &str, decision: Value) {
+        if rec.drive_active {
+            let d = if decision.get("allow") == Some(&Value::Bool(true)) {
+                AnswerDecision::Allow(decision.get("input").map(Value::to_string))
+            } else if decision.get("none") == Some(&Value::Bool(true)) {
+                AnswerDecision::None
+            } else {
+                AnswerDecision::Deny(
+                    decision
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .into(),
+                )
+            };
+            work.answer_intents.push(AnswerIntent {
+                session: rec.id.clone(),
+                turn: rec.drive_turn,
+                ask: ask.into(),
+                decision: d,
+            });
+            return;
+        }
         if let Some((stream, direct)) = self.target(rec) {
             work.requests.push(Request::Answer {
                 session: rec.id.clone(),
@@ -1438,7 +1604,7 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     /// Loads a session record for the caller: unknown, or another owner's, is an error. It does not
     /// step a stale record (`settle` does), so a call can check what it can before the step writes.
-    fn load_owned(&mut self, caller: &str, id: &str) -> Result<Record, KernelError> {
+    pub(crate) fn load_owned(&mut self, caller: &str, id: &str) -> Result<Record, KernelError> {
         let rec = Record::load(&mut self.state, id)
             .ok_or_else(|| KernelError::UnknownSession(id.to_string()))?;
         if rec.owner != caller {
@@ -1489,6 +1655,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         let past = a.past;
         let now = self.host.now();
+        let before_deadlines = rec.deadlines.clone();
         rec.boot = slots.boot;
         let stale_streams = std::mem::take(&mut rec.streams);
         rec.live = None;
@@ -1508,6 +1675,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         } else if let Some(p) = rec.active_page {
             active::set_boot(&mut self.state, p, &rec.id, slots.boot)?;
         }
+        if rec.backend == "claude" {
+            // A provider task and its claim belong to the previous boot.
+            rec.drive_active = false;
+            rec.claude_launching = false;
+            rec.claude_consent = None;
+            rec.deadlines.clear();
+            if self.sync_timer(rec, slots, a, &before_deadlines, now, false) {
+                slots.save(&mut self.state)?;
+            }
+        }
         for s in stale_streams {
             self.state.delete(&stream_key(&s));
             self.drop_adapter(&s);
@@ -1526,9 +1703,14 @@ impl<S: State, H: Host> Kernel<S, H> {
             && matches!(rec.turn, Turn::Paused { .. })
         {
             self.openai_restart_paused(rec, a, slots, work, now)?;
+            rec.drive_active = false;
             self.sync_active(rec, slots, true)?;
+        } else if rec.backend == "openai" && matches!(rec.turn, Turn::Paused { .. }) {
+            // A root's durable usage pause keeps its owner drive claim and reset time.
+            // The due owner timer only wakes that drive; it issues no request itself.
         } else if rec.backend == "openai" && rec.turn.is_active() {
             self.openai_restart(rec, a, slots, work, now)?;
+            rec.drive_active = false;
             if !rec.turn.is_active() {
                 self.sync_active(rec, slots, true)?;
             }
@@ -1656,8 +1838,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         Ok(None)
     }
 
-    /// An item not stored past its quota ends an active turn `stopped {limit: quota}` and sends
-    /// `Request::Interrupt` (9.3 "Any call when past").
+    /// An item not stored past its quota closes every ask and ends the active drive once.
     fn stop_at_quota(
         &mut self,
         rec: &mut Record,
@@ -1666,6 +1847,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         work: &mut Work,
     ) -> Result<(), KernelError> {
         if matches!(rec.turn, Turn::Running { .. } | Turn::Waiting { .. }) {
+            self.close_all_with(rec, past, "quota", at, work, false)?;
             let stopped = Turn::Idle {
                 stop: Stop::Stopped {
                     limit: "quota".to_string(),
@@ -1709,6 +1891,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 work.pushes.push(Push::of(&rec.id, turn_push(&t)));
             }
             return Ok(());
+        }
+        if rec.turn.is_active() && matches!(stored, Turn::Idle { .. }) {
+            rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
         }
         // Past its quota only a change that ends an active turn is written: one `turn` entry per
         // turn (9.3 Quota). The record and the push follow either way.
@@ -1808,6 +1993,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // Past its quota, or at the chunk cap, a session starts no queued input (9.3 Quota).
         if before
             && matches!(rec.turn, Turn::Idle { .. })
+            && !rec.drive_active
             && !past.is_past()
             && Self::room(rec).is_ok()
         {
@@ -2209,7 +2395,447 @@ impl<S: State, H: Host> Kernel<S, H> {
         overlay: &str,
         input: &str,
     ) -> Result<Called<String>, KernelError> {
-        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, None))
+        self.guarded(|k| {
+            k.start_call(
+                caller,
+                key,
+                profile,
+                overlay,
+                input,
+                StartKind::Session(None),
+            )
+        })
+    }
+
+    /// Commits the first, state-only role turn under its own durable key kind.
+    pub fn role_turn_begin(
+        &mut self,
+        owner: &str,
+        key: &str,
+        profile: &str,
+        text: &str,
+    ) -> Result<RoleBegin, RoleFailure> {
+        self.role_turn_begin_step(owner, key, profile, text)
+            .map_err(RoleFailure::from_kernel)?
+    }
+
+    /// Outer errors abort the call's buffered writes; inner typed refusals are returned to the
+    /// role caller. A replay or a pending claim commits as one step with its durable key.
+    pub fn role_turn_begin_step(
+        &mut self,
+        owner: &str,
+        key: &str,
+        profile: &str,
+        text: &str,
+    ) -> Result<Result<RoleBegin, RoleFailure>, KernelError> {
+        check_key(key)?;
+        if let Some((stored, session)) = self.key_get::<RoleStored>("role-turn", owner, key)? {
+            let mut slots = self.begin()?;
+            return match stored {
+                RoleStored::Done { result, .. } => Ok(Ok(RoleBegin::Replay(result))),
+                RoleStored::Pending { turn, boot } => {
+                    let Some(id) = session else {
+                        return Ok(Err(RoleFailure::Failed("role key has no session".into())));
+                    };
+                    let rec = Record::load(&mut self.state, &id);
+                    if rec.as_ref().is_none_or(|r| {
+                        boot != slots.boot || r.boot < slots.boot || r.owner != owner
+                    }) {
+                        let failure =
+                            RoleFailure::Failed("restart: pending role turn lost its drive".into());
+                        if let Some(mut rec) = rec.filter(|r| r.owner == owner) {
+                            let mut acct = self.accounts(owner);
+                            let mut work = Work::default();
+                            self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
+                            let now = self.host.now();
+                            self.turn_to(
+                                &mut rec,
+                                acct.past,
+                                Turn::Idle {
+                                    stop: Stop::Interrupted,
+                                    seconds: None,
+                                    tools: None,
+                                    tokens: None,
+                                },
+                                now,
+                                &mut work,
+                            )?;
+                            Queue::default().save(&mut self.state, &id)?;
+                            rec.updated = now;
+                            self.seal(&mut rec)?;
+                            self.key_put(
+                                "role-turn",
+                                owner,
+                                key,
+                                Some(&id),
+                                &RoleStored::Done {
+                                    turn,
+                                    result: Err(failure.clone()),
+                                },
+                            )?;
+                            self.finish(None, &mut acct)?;
+                            self.flush(work, None);
+                            return Ok(Ok(RoleBegin::Replay(Err(failure))));
+                        }
+                        self.key_put(
+                            "role-turn",
+                            owner,
+                            key,
+                            Some(&id),
+                            &RoleStored::Done {
+                                turn,
+                                result: Err(failure.clone()),
+                            },
+                        )?;
+                        let mut acct = self.accounts(owner);
+                        self.finish(None, &mut acct)?;
+                        return Ok(Ok(RoleBegin::Replay(Err(failure))));
+                    }
+                    let rec = rec.unwrap();
+                    // A finish that aborts on quota leaves its key Pending, while the drive's
+                    // terminal stop and empty queue have already committed. Settle that key
+                    // from the stored stop so a duplicate cannot wait for a drive that ended.
+                    if !rec.drive_active
+                        && rec.drive_turn == turn
+                        && Queue::load(&mut self.state, &id).inputs.is_empty()
+                    {
+                        if let Turn::Idle { stop, .. } = &rec.turn {
+                            let failure = match stop {
+                                Stop::AwaitingDrive => None,
+                                Stop::Completed => Some(RoleFailure::Failed(
+                                    "completed role turn has no durable answer".into(),
+                                )),
+                                Stop::Interrupted => {
+                                    Some(RoleFailure::Failed("interrupted".into()))
+                                }
+                                Stop::Stopped { limit } => {
+                                    Some(RoleFailure::Failed(format!("stopped: {limit}")))
+                                }
+                                Stop::Failed { error, cause } => {
+                                    let reason = cause.as_deref().unwrap_or(error);
+                                    Some(
+                                        if matches!(
+                                            reason,
+                                            "no-binary"
+                                                | "gone"
+                                                | "no-app"
+                                                | "no-account"
+                                                | "destination"
+                                                | "provider-unavailable"
+                                        ) {
+                                            RoleFailure::Unavailable(reason.into())
+                                        } else {
+                                            RoleFailure::Failed(reason.into())
+                                        },
+                                    )
+                                }
+                            };
+                            if let Some(failure) = failure {
+                                self.key_put(
+                                    "role-turn",
+                                    owner,
+                                    key,
+                                    Some(&id),
+                                    &RoleStored::Done {
+                                        turn,
+                                        result: Err(failure.clone()),
+                                    },
+                                )?;
+                                let mut acct = self.accounts(owner);
+                                // This is the terminal failure left by an already ended drive.
+                                // Charge its replay key through the same reserved cleanup path
+                                // as drive_end, even when the byte cap remains reached.
+                                self.finish_as(None, &mut acct, true)?;
+                                return Ok(Ok(RoleBegin::Replay(Err(failure))));
+                            }
+                        }
+                    }
+                    let Ok(backend) = rec.backend.parse::<Backend>() else {
+                        return Ok(Err(RoleFailure::Unavailable("unknown backend".into())));
+                    };
+                    Ok(Ok(RoleBegin::Pending {
+                        session: id,
+                        turn,
+                        backend,
+                    }))
+                }
+            };
+        }
+        if text.len() > crate::queue::INPUT_BYTES {
+            return Ok(Err(RoleFailure::Refused("text exceeds 256 KiB".into())));
+        }
+        if !self.may_use(owner, profile) {
+            let listed = access::entries(&mut self.state, owner)
+                .is_some_and(|entries| entries.iter().any(|entry| entry.profile == profile));
+            return Ok(Err(if listed {
+                RoleFailure::Refused("profile changed since allowance".into())
+            } else {
+                RoleFailure::NotAllowed("profile is not pinned for caller".into())
+            }));
+        }
+        let Some(json) = self.profile_json(profile) else {
+            return Ok(Err(RoleFailure::Refused("profile is missing".into())));
+        };
+        if self
+            .access_digest(owner, profile)
+            .as_deref()
+            .is_some_and(|d| access::digest(json.as_bytes()) != d)
+        {
+            return Ok(Err(RoleFailure::Refused(
+                "profile changed since allowance".into(),
+            )));
+        }
+        let (parsed, problems) = parse_profile(&json);
+        if !problems.is_empty() {
+            return Ok(Err(RoleFailure::Refused("profile is invalid".into())));
+        }
+        if !parsed.tools.is_empty()
+            || !parsed.toolsets.is_empty()
+            || !parsed.delegates.is_empty()
+            || !parsed.subagents.is_empty()
+            || !parsed.skills.is_empty()
+            || !parsed.allow.is_empty()
+            || parsed.ask == Some(true)
+            || parsed.pre_tool_check.is_some()
+        {
+            return Ok(Err(RoleFailure::Refused(
+                "role turn requires a tool-less profile".into(),
+            )));
+        }
+        let backend = match parsed
+            .backend
+            .as_deref()
+            .unwrap_or("claude")
+            .parse::<Backend>()
+        {
+            Ok(backend) => backend,
+            Err(error) => return Ok(Err(RoleFailure::Refused(error))),
+        };
+        // Encode the caller's text as one ACP text block. A JSON-looking prompt is still
+        // literal text, never an input block supplied by the caller.
+        let input = json!([{"type":"text","text":text}]).to_string();
+        let started = self.start_call(owner, key, profile, "{}", &input, StartKind::Role)?;
+        Ok(Ok(RoleBegin::Pending {
+            session: started.value,
+            turn: 1,
+            backend,
+        }))
+    }
+
+    /// Stores one typed role result. For a live drive, its terminal turn and key replay are
+    /// written by the same state transaction.
+    pub fn role_turn_finish(
+        &mut self,
+        owner: &str,
+        key: &str,
+        session: &str,
+        turn: u64,
+        result: Result<String, RoleFailure>,
+    ) -> Result<RoleAnswer, RoleFailure> {
+        self.role_turn_finish_step(owner, key, session, turn, result)
+            .map_err(RoleFailure::from_kernel)?
+    }
+
+    /// Outer quota and state errors abort all staged writes. An inner terminal typed failure is
+    /// deliberately stored as Done with the turn, so later calls replay the same result.
+    pub fn role_turn_finish_step(
+        &mut self,
+        owner: &str,
+        key: &str,
+        session: &str,
+        turn: u64,
+        result: Result<String, RoleFailure>,
+    ) -> Result<Result<RoleAnswer, RoleFailure>, KernelError> {
+        self.open_meter();
+        let Some((stored, kept_session)) = self.key_get::<RoleStored>("role-turn", owner, key)?
+        else {
+            return Ok(Err(RoleFailure::Refused("unknown role-turn key".into())));
+        };
+        if kept_session.as_deref() != Some(session) {
+            return Ok(Err(RoleFailure::Refused(
+                "role-turn key belongs to another session".into(),
+            )));
+        }
+        if let RoleStored::Done {
+            turn: done_turn,
+            result,
+        } = stored
+        {
+            return if done_turn == turn {
+                Ok(result)
+            } else {
+                Ok(Err(RoleFailure::Refused(
+                    "role-turn key belongs to another turn".into(),
+                )))
+            };
+        }
+        if !matches!(stored, RoleStored::Pending { turn: t, .. } if t == turn) {
+            return Ok(Err(RoleFailure::Refused(
+                "role-turn key belongs to another turn".into(),
+            )));
+        }
+        let rec = self.load_owned(owner, session)?;
+        if rec.drive_turn != turn && !(rec.drive_turn == 0 && turn == 1) {
+            return Ok(Err(RoleFailure::Refused(
+                "role turn is no longer current".into(),
+            )));
+        }
+        let result = if rec.drive_active
+            || matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Completed,
+                    ..
+                }
+            )
+            || matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ) && result.is_err()
+            || matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Failed { .. } | Stop::Interrupted | Stop::Stopped { .. },
+                    ..
+                }
+            ) && result.is_err()
+        {
+            result
+        } else {
+            Err(RoleFailure::Failed(
+                "role turn ended before its answer".into(),
+            ))
+        };
+        let result = result.and_then(|answer| {
+            if answer.trim().is_empty() {
+                Err(RoleFailure::Unreadable("no final agent text".into()))
+            } else {
+                Ok(RoleAnswer {
+                    session: session.into(),
+                    turn,
+                    answer,
+                })
+            }
+        });
+        let stored = RoleStored::Done {
+            turn,
+            result: result.clone(),
+        };
+        if rec.drive_active {
+            let outcome = match &result {
+                Ok(_) => DriveOutcome::Completed,
+                Err(RoleFailure::Failed(cause)) if cause.starts_with("cancelled:") => {
+                    DriveOutcome::Interrupted
+                }
+                Err(_) => DriveOutcome::Failed("role-turn".into()),
+            };
+            self.drive_end_call(owner, session, turn, outcome, Some((key, stored)))?;
+        } else {
+            let mut rec = rec;
+            if matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    ..
+                }
+            ) {
+                let mut acct = self.accounts(owner);
+                let mut work = Work::default();
+                let now = self.host.now();
+                self.turn_to(
+                    &mut rec,
+                    acct.past,
+                    Turn::Idle {
+                        stop: Stop::Interrupted,
+                        seconds: None,
+                        tools: None,
+                        tokens: None,
+                    },
+                    now,
+                    &mut work,
+                )?;
+                Queue::default().save(&mut self.state, session)?;
+                rec.updated = now;
+                self.seal(&mut rec)?;
+                self.key_put("role-turn", owner, key, Some(session), &stored)?;
+                self.finish(None, &mut acct)?;
+                self.flush(work, None);
+            } else {
+                self.key_put("role-turn", owner, key, Some(session), &stored)?;
+                let mut acct = self.accounts(owner);
+                self.finish(None, &mut acct)?;
+            }
+        }
+        Ok(result)
+    }
+
+    /// Reads the newest assistant message of this completed role turn. No earlier turn or
+    /// non-text content can stand in for its final plain-text answer.
+    pub fn role_turn_final_text(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<String, RoleFailure> {
+        let rec = self
+            .load_owned(owner, session)
+            .map_err(RoleFailure::from_kernel)?;
+        if rec.drive_turn != turn
+            || !matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Completed,
+                    ..
+                }
+            )
+        {
+            return Err(RoleFailure::Failed("role turn is not complete".into()));
+        }
+        let mut meta = rec.meta();
+        let mut before = meta.last.saturating_add(1);
+        let mut transcript = Transcript::new(&mut self.state, session, &mut meta);
+        while before > 1 {
+            let page = transcript
+                .read(0, Some(before), 128)
+                .map_err(RoleFailure::from_kernel)?;
+            if page.entries.is_empty() {
+                break;
+            }
+            for line in page.entries.iter().rev() {
+                let entry: Value = serde_json::from_str(line)
+                    .map_err(|_| RoleFailure::Unreadable("final entry is unreadable".into()))?;
+                if entry["kind"] == "message"
+                    && (entry["body"]["role"] == "assistant" || entry["body"]["role"] == "agent")
+                {
+                    let Some(content) = entry["body"]["content"].as_array() else {
+                        return Err(RoleFailure::Unreadable(
+                            "final agent text is missing".into(),
+                        ));
+                    };
+                    let text = content
+                        .iter()
+                        .filter(|item| item["type"] == "text" || item["type"] == "output_text")
+                        .filter_map(|item| item["text"].as_str())
+                        .collect::<String>();
+                    return if text.trim().is_empty() {
+                        Err(RoleFailure::Unreadable(
+                            "final agent text is missing".into(),
+                        ))
+                    } else {
+                        Ok(text)
+                    };
+                }
+            }
+            let first: Value = serde_json::from_str(&page.entries[0])
+                .map_err(|_| RoleFailure::Unreadable("final entry is unreadable".into()))?;
+            before = first["i"].as_u64().unwrap_or(1);
+        }
+        Err(RoleFailure::Unreadable(
+            "final agent text is missing".into(),
+        ))
     }
 
     pub fn start_in_folder(
@@ -2221,7 +2847,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         input: &str,
         folder: &str,
     ) -> Result<Called<String>, KernelError> {
-        self.guarded(|k| k.start_call(caller, key, profile, overlay, input, Some(folder)))
+        self.guarded(|k| {
+            k.start_call(
+                caller,
+                key,
+                profile,
+                overlay,
+                input,
+                StartKind::Session(Some(folder)),
+            )
+        })
     }
 
     fn start_call(
@@ -2231,17 +2866,26 @@ impl<S: State, H: Host> Kernel<S, H> {
         profile: &str,
         overlay: &str,
         input: &str,
-        folder: Option<&str>,
+        kind: StartKind<'_>,
     ) -> Result<Called<String>, KernelError> {
+        let role = matches!(kind, StartKind::Role);
+        let folder = match kind {
+            StartKind::Session(folder) => folder,
+            StartKind::Role => None,
+        };
         check_key(key)?;
-        let mut slots = self.begin()?;
-        if let Some((id, _)) = self.key_get::<String>("start", caller, key)? {
-            return Ok(Called {
-                value: id,
-                pushes: Vec::new(),
-            });
+        let _slots = self.begin()?;
+        if !role {
+            if let Some((id, _)) = self.key_get::<String>("start", caller, key)? {
+                return Ok(Called {
+                    value: id,
+                    pushes: Vec::new(),
+                });
+            }
         }
-        check_input(input)?;
+        if !role {
+            check_input(input)?;
+        }
         check_slash(input)?;
         // 9.1: the profiles this caller may use; absent or unreadable allows none.
         if !self.may_use(caller, profile) {
@@ -2293,7 +2937,6 @@ impl<S: State, H: Host> Kernel<S, H> {
         if !refusals.is_empty() {
             return Err(KernelError::Refused(refusals));
         }
-        active::check_room(&slots)?;
         let mut acct = self.accounts(caller);
         let past = acct.past;
         if acct.owner.sessions >= self.limits.owner_sessions {
@@ -2303,9 +2946,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             )));
         }
         self.refuse_past(&acct)?;
-        if backend == Backend::Claude {
-            self.check_provider(&slots, &acct)?;
-        }
         let (n, page_key, mut page) = self.owner_page(caller, &acct);
         let id = self.host.new_id();
         if id.len() > ID_BYTES {
@@ -2321,7 +2961,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             profile: profile.to_string(),
             profile_digest: self.access_digest(caller, profile),
             backend: backend.as_str().to_string(),
-            boot: slots.boot,
+            boot: _slots.boot,
             created: now,
             updated: now,
             owner_page: n as u32,
@@ -2331,61 +2971,8 @@ impl<S: State, H: Host> Kernel<S, H> {
         // A later launch narrows as this one does (9.2).
         let narrowing = parse_overlay(overlay).0;
         rec.overlay = (narrowing != Overlay::default()).then(|| narrowing.clone());
-        // The provider's `start` comes before the first write (2.1): none linked, nothing written.
-        let started = match backend {
-            Backend::Claude => {
-                let launch = Self::compile_launch(
-                    profile,
-                    &json,
-                    &narrowing,
-                    folder.unwrap_or(SCRATCH),
-                    None,
-                );
-                Some(self.start_provider(&launch, input)?)
-            }
-            _ => None,
-        };
-        // An OpenAI session's first request is sent, too, before the first write (9.5).
-        let openai = match backend {
-            Backend::Openai => {
-                let compiled = apply_overlay(&parsed, &narrowing).0;
-                Some(self.openai_start(&rec, input, &slots, &acct, compiled)?)
-            }
-            Backend::Claude => None,
-        };
         let mut work = Work::default();
-        let mut slots_dirty = false;
-        // The provider's `start` carries the first turn's input (10): no `Request::Turn`.
-        self.start_turn(
-            &mut rec,
-            past,
-            input.to_string(),
-            false,
-            None,
-            now,
-            &mut work,
-        )?;
-        if let Some(t) = started {
-            self.open_provider(t, &mut rec, &mut slots, &mut acct)?;
-        }
-        if let Some(p) = openai {
-            let mut cx = Cx {
-                slots: &mut slots,
-                a: &mut acct,
-                work: &mut work,
-                past,
-                now,
-                dirty: false,
-            };
-            self.openai_finish(&mut rec, p, &mut cx)?;
-            slots_dirty = cx.dirty;
-            slots_dirty |= self.sync_timer(&rec, &mut slots, &mut acct, &[], now, false);
-        }
-        // The first turn is active: this saves `slots` with the slot taken.
-        self.sync_active(&mut rec, &mut slots, false)?;
-        if slots_dirty {
-            slots.save(&mut self.state)?;
-        }
+        self.prepare_first_input(&mut rec, past, input, now, &mut work)?;
         page.push(id.clone());
         self.state
             .put(
@@ -2394,7 +2981,20 @@ impl<S: State, H: Host> Kernel<S, H> {
             )
             .map_err(|t| KernelError::TooLarge(t.0 as u64))?;
         self.seal(&mut rec)?;
-        self.key_put("start", caller, key, None, &id)?;
+        if role {
+            self.key_put(
+                "role-turn",
+                caller,
+                key,
+                Some(&id),
+                &RoleStored::Pending {
+                    turn: 1,
+                    boot: _slots.boot,
+                },
+            )?;
+        } else {
+            self.key_put("start", caller, key, None, &id)?;
+        }
         if acct.owner.pages.len() <= n {
             acct.owner.pages.resize(n + 1, 0);
         }
@@ -2406,6 +3006,43 @@ impl<S: State, H: Host> Kernel<S, H> {
             value: id,
             pushes: self.flush(work, None),
         })
+    }
+
+    /// State-only first input shared by a new root and a delegated child. The drive later
+    /// claims the queued input and opens the backend after this call commits.
+    pub(crate) fn prepare_first_input(
+        &mut self,
+        rec: &mut Record,
+        past: Past,
+        input: &str,
+        now: u64,
+        work: &mut Work,
+    ) -> Result<(), KernelError> {
+        let mut queue = Queue::default();
+        queue.push(input.to_string())?;
+        queue.save(&mut self.state, &rec.id)?;
+        self.append_live(
+            rec,
+            NewEntry {
+                kind: "message".into(),
+                uuid: None,
+                body: json!({"role": "user", "content": user_content(input)}),
+            },
+            now,
+            work,
+        )?;
+        self.turn_to(
+            rec,
+            past,
+            Turn::Idle {
+                stop: Stop::AwaitingDrive,
+                seconds: None,
+                tools: None,
+                tokens: None,
+            },
+            now,
+            work,
+        )
     }
 
     pub fn say(
@@ -2426,7 +3063,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         input: &str,
     ) -> Result<Called<u64>, KernelError> {
         check_key(key)?;
-        let mut slots = self.begin()?;
+        self.begin()?;
         if let Some(n) = self.replay_for::<u64>("say", caller, key, session)? {
             return Ok(Called {
                 value: n,
@@ -2440,113 +3077,38 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Err(self.work_access_error(caller, &rec));
         }
         let mut acct = self.accounts(caller);
-        let past = acct.past;
         self.refuse_past(&acct)?;
+        let mut q = Queue::load(&mut self.state, session);
+        let n = q.push(input.to_string())?;
+        q.save(&mut self.state, session)?;
+        let now = self.host.now();
         let mut work = Work::default();
-        self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
-        let before = rec.deadlines.clone();
-        // A pause with no time ends with the next `say` (9.3); one with a time queues until it
-        // resumes on its own.
-        let n = match rec.turn {
-            Turn::Idle { .. } | Turn::Unknown | Turn::ResumeLost | Turn::Paused { until: None } => {
-                let was = rec.turn.is_active();
-                Self::room(&rec)?;
-                if !was {
-                    active::check_room(&slots)?;
-                }
-                // R5: `unknown` resumes the Claude session; with inputs queued, this one joins
-                // the end and the oldest starts the turn. A turn with no live provider stream
-                // opens one (9.5), and resumes the Claude session it had (9.4).
-                let (open, resume) = self.plan_turn(&rec, &slots, &acct)?;
-                let mut q = Queue::load(&mut self.state, &rec.id);
-                // The oldest leaves before the new input joins, so 32 queued inputs never refuse; the 2 MiB of stored bytes still can (`queue-full`).
-                let queued = if q.is_empty() {
-                    None
-                } else {
-                    let oldest = q.take_oldest().expect("the queue holds inputs");
-                    Some((oldest, q.push(input.to_string())?))
-                };
-                let turn_input = match &queued {
-                    None => input,
-                    Some((oldest, _)) => oldest.input.as_str(),
-                };
-                // A stream the turn needs is opened before the call's first write, with the
-                // input the turn starts with (10).
-                let started = match open {
-                    true => {
-                        let launch = self.launch_of(&rec, resume)?;
-                        Some(self.start_provider(&launch, turn_input)?)
-                    }
-                    false => None,
-                };
-                let send = match started {
-                    Some(_) => None,
-                    None => self.target(&rec),
-                };
-                // An OpenAI turn sends its request before the first write (9.5).
-                let openai = match rec.backend.as_str() {
-                    "openai" => {
-                        Some(self.openai_prelaunch(&rec, Some(turn_input), &slots, &acct, false)?)
-                    }
-                    _ => None,
-                };
-                let now = self.host.now();
-                let n = match queued {
-                    None => self.start_turn(
-                        &mut rec,
-                        past,
-                        input.to_string(),
-                        resume,
-                        send,
-                        now,
-                        &mut work,
-                    )?,
-                    Some((oldest, n)) => {
-                        self.start_turn(
-                            &mut rec,
-                            past,
-                            oldest.input,
-                            resume,
-                            send,
-                            now,
-                            &mut work,
-                        )?;
-                        q.save(&mut self.state, &rec.id)?;
-                        work.pushes.push(Push::of(&rec.id, q.push_value()));
-                        n
-                    }
-                };
-                if let Some(t) = started {
-                    self.open_provider(t, &mut rec, &mut slots, &mut acct)?;
-                }
-                let mut sent = false;
-                if let Some(p) = openai {
-                    let mut cx = Cx {
-                        slots: &mut slots,
-                        a: &mut acct,
-                        work: &mut work,
-                        past,
-                        now,
-                        dirty: false,
-                    };
-                    self.openai_finish(&mut rec, p, &mut cx)?;
-                    sent = cx.dirty;
-                }
-                let timed = self.idle_after(&mut rec, &mut slots, &mut acct, was, &before, now);
-                if !self.sync_active(&mut rec, &mut slots, was)? && (open || timed || sent) {
-                    slots.save(&mut self.state)?;
-                }
-                rec.updated = now;
-                n
-            }
-            _ => {
-                let mut q = Queue::load(&mut self.state, &rec.id);
-                let n = q.push(input.to_string())?;
-                q.save(&mut self.state, &rec.id)?;
-                work.pushes.push(Push::of(&rec.id, q.push_value()));
-                n
-            }
-        };
+        self.append_live(
+            &mut rec,
+            NewEntry {
+                kind: "message".into(),
+                uuid: None,
+                body: json!({"role": "user", "content": user_content(input)}),
+            },
+            now,
+            &mut work,
+        )?;
+        if !rec.drive_active && matches!(rec.turn, Turn::Idle { .. }) {
+            self.turn_to(
+                &mut rec,
+                acct.past,
+                Turn::Idle {
+                    stop: Stop::AwaitingDrive,
+                    seconds: None,
+                    tools: None,
+                    tokens: None,
+                },
+                now,
+                &mut work,
+            )?;
+        }
+        rec.updated = now;
+        work.pushes.push(Push::of(session, q.push_value()));
         self.seal(&mut rec)?;
         self.key_put("say", caller, key, Some(session), &n)?;
         self.finish(None, &mut acct)?;
@@ -2554,6 +3116,359 @@ impl<S: State, H: Host> Kernel<S, H> {
             value: n,
             pushes: self.flush(work, rec.live.as_deref()),
         })
+    }
+
+    pub fn drive_begin(&mut self, caller: &str, session: &str) -> Result<DriveIntent, KernelError> {
+        self.guarded(|k| k.drive_begin_call(caller, session))
+            .map_err(|error| match error {
+                KernelError::Capacity(reason) => KernelError::Busy(reason),
+                other => other,
+            })
+    }
+
+    /// A role turn needs to distinguish an already claimed drive from unavailable capacity.
+    pub fn role_drive_begin(
+        &mut self,
+        caller: &str,
+        session: &str,
+    ) -> Result<DriveIntent, KernelError> {
+        self.guarded(|k| k.drive_begin_call(caller, session))
+    }
+
+    fn drive_begin_call(
+        &mut self,
+        caller: &str,
+        session: &str,
+    ) -> Result<DriveIntent, KernelError> {
+        let mut slots = self.begin()?;
+        let mut rec = self.load_owned(caller, session)?;
+        let mut acct = self.accounts(caller);
+        let mut work = Work::default();
+        self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
+        if !self.may_work(caller, &rec) {
+            return Err(self.work_access_error(caller, &rec));
+        }
+        if rec.drive_active {
+            return Err(KernelError::Busy("a drive already owns this turn".into()));
+        }
+        let mut q = Queue::load(&mut self.state, session);
+        let next = q
+            .inputs
+            .first()
+            .cloned()
+            .ok_or_else(|| KernelError::Busy("no pending input".into()))?;
+        let backend = rec
+            .backend
+            .parse::<Backend>()
+            .map_err(KernelError::Backend)?;
+        self.refuse_past(&acct)?;
+        Self::room(&rec).map_err(Self::drive_capacity)?;
+        active::check_room(&slots).map_err(Self::drive_capacity)?;
+        if backend == Backend::Claude {
+            self.check_provider(&slots, &acct)
+                .map_err(Self::drive_capacity)?;
+        } else if slots.request >= self.limits.request
+            || acct.owner.request_at(slots.boot) >= self.limits.owner_request
+        {
+            return Err(KernelError::Capacity(
+                "no OpenAI request slot is free".into(),
+            ));
+        }
+        if rec.deadlines.is_empty()
+            && (slots.timers >= self.limits.timers || acct.owner.timers >= self.limits.owner_timers)
+        {
+            return Err(KernelError::Capacity("no session timer is free".into()));
+        }
+        if rec.deadlines.len() >= crate::record::DEADLINES {
+            return Err(KernelError::Capacity("no session deadline is free".into()));
+        }
+        let launch = if backend == Backend::Claude {
+            let resume = rec.claude_uuid.is_some() && self.may_resume_provider(&rec);
+            Some(self.launch_of(&rec, resume)?)
+        } else {
+            None
+        };
+        let request =
+            if backend == Backend::Openai && self.loop_for(&rec).policy.toolsets.is_empty() {
+                match self.openai_drive_request(&rec, Some(&next.input)) {
+                    Ok(request) => Some(request),
+                    Err(KernelError::TooLarge(_)) => {
+                        q.take_oldest();
+                        q.save(&mut self.state, session)?;
+                        let now = self.host.now();
+                        rec.drive_turn += 1;
+                        rec.drive_active = true;
+                        self.openai_drive_start(&rec, &next.input, rec.drive_turn)?;
+                        self.start_turn(
+                            &mut rec,
+                            acct.past,
+                            next.input.clone(),
+                            false,
+                            None,
+                            now,
+                            &mut work,
+                        )?;
+                        let mut ls = self.loop_load(session).ok_or_else(|| {
+                            KernelError::Backend("OpenAI loop state is missing".into())
+                        })?;
+                        ls.too_large = true;
+                        let past = acct.past;
+                        let mut cx = Cx {
+                            slots: &mut slots,
+                            a: &mut acct,
+                            work: &mut work,
+                            past,
+                            now,
+                            dirty: false,
+                        };
+                        self.end_turn(
+                            &mut rec,
+                            &mut ls,
+                            &mut cx,
+                            Stop::Failed {
+                                error: "too-large".into(),
+                                cause: None,
+                            },
+                        )?;
+                        if cx.dirty {
+                            slots.save(&mut self.state)?;
+                        }
+                        self.loop_save(session, &ls)?;
+                        rec.updated = now;
+                        work.pushes.push(Push::of(session, q.push_value()));
+                        self.finish(Some(&mut rec), &mut acct)?;
+                        self.flush(work, rec.live.as_deref());
+                        return Ok(DriveIntent {
+                            session: session.into(),
+                            turn: rec.drive_turn,
+                            backend,
+                            input: next.input,
+                            launch: None,
+                            request: None,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+        q.take_oldest();
+        q.save(&mut self.state, session)?;
+        let now = self.host.now();
+        let before_deadlines = rec.deadlines.clone();
+        rec.add_deadline(Deadline {
+            what: TURN_DEADLINE.into(),
+            at: now.saturating_add(self.limits.turn_deadline_ms),
+        })?;
+        rec.drive_turn += 1;
+        rec.drive_active = true;
+        if backend == Backend::Claude {
+            rec.claude_launching = true;
+            rec.claude_consent = None;
+            slots.provider += 1;
+            acct.owner.open_provider(slots.boot);
+        } else {
+            self.openai_drive_start(&rec, &next.input, rec.drive_turn)?;
+            slots.request += 1;
+            acct.owner.open_request(slots.boot);
+        }
+        self.turn_to(
+            &mut rec,
+            acct.past,
+            Turn::Running {
+                since: now,
+                activity: None,
+            },
+            now,
+            &mut work,
+        )?;
+        let boot = slots.boot;
+        rec.active_page = Some(active::add_deferred(
+            &mut self.state,
+            &mut slots,
+            &rec.id,
+            boot,
+        )?);
+        self.sync_timer(&rec, &mut slots, &mut acct, &before_deadlines, now, false);
+        slots.save(&mut self.state)?;
+        rec.updated = now;
+        work.pushes.push(Push::of(session, q.push_value()));
+        self.seal(&mut rec)?;
+        self.finish(None, &mut acct)?;
+        self.flush(work, rec.live.as_deref());
+        Ok(DriveIntent {
+            session: session.into(),
+            turn: rec.drive_turn,
+            backend,
+            input: next.input,
+            launch,
+            request,
+        })
+    }
+
+    pub fn drive_end(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        outcome: DriveOutcome,
+    ) -> Result<(), KernelError> {
+        self.guarded(|k| k.drive_end_call(caller, session, turn, outcome, None))
+    }
+
+    pub fn drive_checkpoint(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<DrivePermit, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        if rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        if !rec.drive_active {
+            return match rec.turn {
+                Turn::Idle { stop, .. } => Ok(DrivePermit::Stopped(stop)),
+                _ => Err(KernelError::Busy(
+                    "the drive no longer owns this turn".into(),
+                )),
+            };
+        }
+        if !self.may_work(caller, &rec) {
+            return Err(self.work_access_error(caller, &rec));
+        }
+        let at = rec
+            .deadlines
+            .iter()
+            .find(|d| d.what == TURN_DEADLINE)
+            .map(|d| d.at);
+        if at.is_some_and(|at| self.host.now() >= at) {
+            self.drive_end(
+                caller,
+                session,
+                turn,
+                DriveOutcome::Limit(TURN_DEADLINE.into()),
+            )?;
+            return Ok(DrivePermit::Stopped(Stop::Stopped {
+                limit: TURN_DEADLINE.into(),
+            }));
+        }
+        Ok(DrivePermit::Continue { deadline_at: at })
+    }
+
+    fn drive_end_call(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        outcome: DriveOutcome,
+        role_result: Option<(&str, RoleStored)>,
+    ) -> Result<(), KernelError> {
+        let mut slots = self.begin()?;
+        let mut rec = self.load_owned(caller, session)?;
+        if !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        let stop = match outcome {
+            DriveOutcome::Completed => Stop::Completed,
+            DriveOutcome::Interrupted => Stop::Interrupted,
+            DriveOutcome::Limit(limit) => Stop::Stopped { limit },
+            DriveOutcome::Failed(error) => Stop::Failed { error, cause: None },
+            DriveOutcome::ProviderEnded { cause } => Stop::Failed {
+                error: "provider-ended".into(),
+                cause,
+            },
+        };
+        let mut acct = self.accounts(caller);
+        let now = self.host.now();
+        let mut work = Work::default();
+        let before_deadlines = rec.deadlines.clone();
+        let close_reason = match &stop {
+            Stop::Stopped { limit } => limit.as_str(),
+            Stop::Failed { .. } => "failed",
+            _ => "cancel",
+        };
+        self.close_all_with(&mut rec, acct.past, close_reason, now, &mut work, false)?;
+        if rec.backend == "openai" {
+            if let Some(mut ls) = self.loop_load(session) {
+                let past = acct.past;
+                let mut cx = Cx {
+                    slots: &mut slots,
+                    a: &mut acct,
+                    work: &mut work,
+                    past,
+                    now,
+                    dirty: false,
+                };
+                self.openai_stop(&mut rec, &mut ls, &mut cx)?;
+                self.loop_save(session, &ls)?;
+            }
+        }
+        rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
+        self.turn_to(
+            &mut rec,
+            acct.past,
+            Turn::Idle {
+                stop,
+                seconds: None,
+                tools: None,
+                tokens: None,
+            },
+            now,
+            &mut work,
+        )?;
+        // A driven child can stop here before the ordinary OpenAI completion
+        // path runs (for example when its next request has no owner slot).
+        // Resolve its root's task call from the durable terminal turn.
+        if rec.task_call.is_some() {
+            let past = acct.past;
+            let mut cx = Cx {
+                slots: &mut slots,
+                a: &mut acct,
+                work: &mut work,
+                past,
+                now,
+                dirty: false,
+            };
+            self.end_task(&mut rec, &mut cx, None)?;
+            if cx.dirty {
+                slots.save(&mut self.state)?;
+            }
+        }
+        rec.drive_active = false;
+        if rec.backend == "claude" && rec.boot == slots.boot {
+            slots.provider = slots.provider.saturating_sub(1);
+            acct.owner.close_provider(slots.boot);
+            slots.save(&mut self.state)?;
+        } else if rec.backend == "openai" {
+            if let Some(mut ls) = self.loop_load(session) {
+                if matches!(ls.phase, crate::openai::run::Phase::Driving { .. }) {
+                    slots.request = slots.request.saturating_sub(1);
+                    acct.owner.close_request(slots.boot);
+                    slots.save(&mut self.state)?;
+                }
+                ls.phase = crate::openai::run::Phase::Idle;
+                self.loop_save(session, &ls)?;
+            }
+        }
+        self.sync_active(&mut rec, &mut slots, true)?;
+        if self.sync_timer(&rec, &mut slots, &mut acct, &before_deadlines, now, false) {
+            slots.save(&mut self.state)?;
+        }
+        rec.updated = now;
+        self.seal(&mut rec)?;
+        if let Some((key, result)) = role_result {
+            self.key_put("role-turn", caller, key, Some(session), &result)?;
+        }
+        // A terminal drive must charge its decisions and stop even when the owner is
+        // already at the byte ceiling; the reserved cleanup cannot be refused.
+        self.finish_as(None, &mut acct, true)?;
+        self.flush(work, rec.live.as_deref());
+        Ok(())
     }
 
     /// The whole ask entry's body at index `i`, joined when it is stored in parts.
@@ -2584,6 +3499,21 @@ impl<S: State, H: Host> Kernel<S, H> {
         ask: &str,
         decision: &str,
     ) -> Result<Called<()>, KernelError> {
+        let called = self.answer_begin(caller, session, key, ask, decision)?;
+        Ok(Called {
+            value: (),
+            pushes: called.pushes,
+        })
+    }
+
+    pub fn answer_begin(
+        &mut self,
+        caller: &str,
+        session: &str,
+        key: &str,
+        ask: &str,
+        decision: &str,
+    ) -> Result<Called<Option<AnswerIntent>>, KernelError> {
         check_key(key)?;
         let mut slots = self.begin()?;
         if self
@@ -2591,7 +3521,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             .is_some()
         {
             return Ok(Called {
-                value: (),
+                value: None,
                 pushes: Vec::new(),
             });
         }
@@ -2615,7 +3545,17 @@ impl<S: State, H: Host> Kernel<S, H> {
             .cloned()
             .ok_or_else(|| refused("ask", "no open ask with this id"))?;
         if rec.backend == "openai" {
-            return self.openai_answer(caller, session, key, ask, d, rec, acct, slots, work);
+            let called =
+                self.openai_answer(caller, session, key, ask, d, rec, acct, slots, work)?;
+            return Ok(Called {
+                value: None,
+                pushes: called.pushes,
+            });
+        }
+        if !rec.drive_active || !rec.turn.is_active() {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
         }
         let unreadable = || refused("ask", "the ask entry is unreadable");
         let body = self.ask_body(&rec, open.i).ok_or_else(unreadable)?;
@@ -2670,20 +3610,36 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         self.close_ask(&mut rec, past, ask, now, &mut work)?;
         rec.pending_answers.insert(ask.to_string(), pending);
-        let mut decision = d.value;
-        if let Some(o) = decision.as_object_mut() {
-            // The host never gets `for`: `claude` would keep a rule the kernel cannot take back.
-            o.remove("for");
-        }
-        self.send_answer(&rec, &mut work, ask, decision);
+        let intent = AnswerIntent::pending(session, rec.drive_turn, ask, &rec.pending_answers[ask]);
         rec.updated = now;
         self.seal(&mut rec)?;
         self.key_put("answer", caller, key, Some(session), &())?;
         self.finish(None, &mut acct)?;
         Ok(Called {
-            value: (),
+            value: Some(intent),
             pushes: self.flush(work, rec.live.as_deref()),
         })
+    }
+
+    /// Durable Claude answers (owner or kernel) waiting for the current live drive to deliver.
+    /// The drive deduplicates ask ids in memory and checks this map again before provider answer.
+    pub fn pending_answer_intents(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+    ) -> Result<Vec<AnswerIntent>, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        if !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        Ok(rec
+            .pending_answers
+            .iter()
+            .map(|(ask, p)| AnswerIntent::pending(session, turn, ask, p))
+            .collect())
     }
 
     /// `answer` on an OpenAI ask (9.6): the kernel's own ask, so the owner's answer is its
@@ -2857,7 +3813,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         .unwrap_or_else(|| key.last == 0 && key.consent.is_none())
                 });
         let mut plan = (false, false);
-        if replacement.is_some() {
+        if replacement.is_some() && rec.backend != "claude" {
             Self::room(&rec)?;
             if !was {
                 active::check_room(&slots)?;
@@ -2879,7 +3835,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         // An OpenAI replacement sends its request before the first write; with no replacement the
         // session's loop is stopped below (9.5).
         let mut openai = match rec.backend.as_str() {
-            "openai" => Some(self.openai_prelaunch(&rec, replacement, &slots, &acct, true)?),
+            "openai" => Some(self.openai_prelaunch(&rec, None, &slots, &acct, true)?),
             _ => None,
         };
         let now = self.host.now();
@@ -2901,10 +3857,16 @@ impl<S: State, H: Host> Kernel<S, H> {
                 self.openai_stop(&mut rec, &mut p.ls, &mut cx)?;
                 sent = cx.dirty;
             }
-            if launching {
-                self.close_all_with(&mut rec, past, "cancel", now, &mut work, false)?;
-            }
+            // Stop closes both unanswered asks and committed owner decisions before a
+            // late provider resolution can race the replacement turn.
+            self.close_all_with(&mut rec, past, "cancel", now, &mut work, false)?;
             self.end_interrupted(&mut rec, past, now, &mut work)?;
+            if rec.backend == "claude" && rec.drive_active && rec.boot == slots.boot {
+                slots.provider = slots.provider.saturating_sub(1);
+                acct.owner.close_provider(slots.boot);
+                sent = true;
+            }
+            rec.drive_active = false;
             // 9.7: the owner interrupting a child's first turn resolves the root's call.
             if rec.task_call.is_some() {
                 let mut cx = Cx {
@@ -2936,21 +3898,74 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             }
         }
+        let discard_awaiting_reissue = !was
+            && replacement.is_some()
+            && openai.as_ref().is_some_and(|p| {
+                p.ls.calls
+                    .iter()
+                    .any(|call| call.st == crate::openai::tools::CallState::Reissue)
+            });
+        if discard_awaiting_reissue {
+            if let Some(p) = openai.as_mut() {
+                let mut cx = Cx {
+                    slots: &mut slots,
+                    a: &mut acct,
+                    work: &mut work,
+                    past,
+                    now,
+                    dirty: false,
+                };
+                self.openai_stop(&mut rec, &mut p.ls, &mut cx)?;
+                sent |= cx.dirty;
+            }
+        }
         let (open, resume) = plan;
         if let Some(input) = replacement {
-            let send = match started {
-                Some(_) => None,
-                None => live,
-            };
-            self.start_turn(
-                &mut rec,
-                past,
-                input.to_string(),
-                resume,
-                send,
-                now,
-                &mut work,
-            )?;
+            if rec.backend == "openai" || rec.backend == "claude" {
+                let mut q = Queue::load(&mut self.state, session);
+                if discard_awaiting_reissue {
+                    q.take_oldest();
+                }
+                q.push(input.to_string())?;
+                q.save(&mut self.state, session)?;
+                self.append_live(
+                    &mut rec,
+                    NewEntry {
+                        kind: "message".into(),
+                        uuid: None,
+                        body: json!({"role":"user","content":user_content(input)}),
+                    },
+                    now,
+                    &mut work,
+                )?;
+                self.turn_to(
+                    &mut rec,
+                    past,
+                    Turn::Idle {
+                        stop: Stop::AwaitingDrive,
+                        seconds: None,
+                        tools: None,
+                        tokens: None,
+                    },
+                    now,
+                    &mut work,
+                )?;
+                work.pushes.push(Push::of(session, q.push_value()));
+            } else {
+                let send = match started {
+                    Some(_) => None,
+                    None => live,
+                };
+                self.start_turn(
+                    &mut rec,
+                    past,
+                    input.to_string(),
+                    resume,
+                    send,
+                    now,
+                    &mut work,
+                )?;
+            }
         }
         if let Some(t) = started {
             self.open_provider(t, &mut rec, &mut slots, &mut acct)?;
@@ -3038,6 +4053,13 @@ impl<S: State, H: Host> Kernel<S, H> {
     pub(crate) fn cancel_rec(&mut self, rec: &mut Record, cx: &mut Cx) -> Result<(), KernelError> {
         let (past, now) = (cx.past, cx.now);
         let was = rec.turn.is_active();
+        let before_deadlines = rec.deadlines.clone();
+        if rec.backend == "claude" && rec.drive_active && rec.boot == cx.slots.boot {
+            cx.slots.provider = cx.slots.provider.saturating_sub(1);
+            cx.a.owner.close_provider(cx.slots.boot);
+            cx.dirty = true;
+        }
+        rec.drive_active = false;
         let closed = self.close_all_with(rec, past, "cancel", now, cx.work, false)?;
         // An OpenAI session's request streams and jobs end the same way, its calls get `aborted`
         // and its handle closes (9.5).
@@ -3067,15 +4089,17 @@ impl<S: State, H: Host> Kernel<S, H> {
                 None => false,
             };
         // 9.3: no deadline outlives a cancel; its timer goes with them.
-        let before = std::mem::take(&mut rec.deadlines);
-        freed |= self.sync_timer(rec, cx.slots, cx.a, &before, now, false);
+        rec.deadlines.clear();
+        freed |= self.sync_timer(rec, cx.slots, cx.a, &before_deadlines, now, false);
         if !self.sync_active(rec, cx.slots, was)? && freed {
             cx.slots.save(&mut self.state)?;
         }
-        cx.work.requests.push(Request::Cancel {
-            session: rec.id.clone(),
-            stream: provider.unwrap_or_default(),
-        });
+        if let Some(stream) = provider {
+            cx.work.requests.push(Request::Cancel {
+                session: rec.id.clone(),
+                stream,
+            });
+        }
         if was || closed {
             rec.updated = now;
         }
@@ -3199,6 +4223,34 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut jobs = Vec::new();
         let mut provider = String::new();
         if rec.boot == slots.boot {
+            if rec.backend == "claude" && rec.drive_active && self.live_provider(&rec).is_none() {
+                slots.provider = slots.provider.saturating_sub(1);
+                acct.owner.close_provider(slots.boot);
+                slot_freed = true;
+            }
+            if rec.backend == "openai"
+                && rec.drive_active
+                && self
+                    .loop_load(&rec.id)
+                    .is_some_and(|ls| matches!(ls.phase, crate::openai::run::Phase::Driving { .. }))
+            {
+                slots.request = slots.request.saturating_sub(1);
+                acct.owner.close_request(slots.boot);
+                slot_freed = true;
+            }
+            if rec.backend == "openai" {
+                if let Some(ls) = self.loop_load(&rec.id) {
+                    for call in &ls.calls {
+                        if matches!(call.st, crate::openai::tools::CallState::Running { boot, .. }
+                            if boot == slots.boot)
+                        {
+                            slots.job = slots.job.saturating_sub(1);
+                            acct.owner.close_job(slots.boot);
+                            slot_freed = true;
+                        }
+                    }
+                }
+            }
             for s in &rec.streams {
                 let bytes = self.state.get(&stream_key(s));
                 let kind = bytes.and_then(|b| serde_json::from_slice::<StreamKey>(&b).ok());
@@ -3430,7 +4482,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         };
         let rec = Record::load(&mut self.state, &key.session)
             .ok_or_else(|| KernelError::UnknownSession(key.session.clone()))?;
-        let work = self.provider_work(rec, Some(stream), ProviderEvent::Ended, cause)?;
+        let work = self.provider_work(rec, Some(stream), ProviderEvent::Ended, cause, None)?;
         let live = work.live.clone();
         Ok(Called {
             value: (),
@@ -3734,7 +4786,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             _ => {
                 let rec = Record::load(&mut self.state, session)
                     .ok_or_else(|| KernelError::UnknownSession(session.to_string()))?;
-                let work = self.provider_work(rec, Some(stream), event, None)?;
+                let work = self.provider_work(rec, Some(stream), event, None, None)?;
                 (work.pushes, work.requests, work.live)
             }
         };
@@ -3765,11 +4817,100 @@ impl<S: State, H: Host> Kernel<S, H> {
         let rec = Record::load(&mut self.state, session)
             .ok_or_else(|| KernelError::UnknownSession(session.to_string()))?;
         let stream = self.live_provider(&rec);
-        let work = self.provider_work(rec, stream.as_deref(), event, None)?;
+        let work = self.provider_work(rec, stream.as_deref(), event, None, None)?;
         let live = work.live.clone();
         Ok(Called {
             value: (),
             pushes: self.flush(work, live.as_deref()),
+        })
+    }
+
+    /// Ingests a Claude event and returns immediate automatic answers to the live drive.
+    /// The caller checks the turn and pending map before sending any answer to the provider.
+    pub fn drive_claude_event(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        event: ProviderEvent,
+    ) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
+        // Compatibility with old host-stream fixtures until the direct writer is installed.
+        let legacy_attached =
+            Record::load(&mut self.state, session).is_some_and(|rec| rec.live.is_some());
+        self.drive_claude_event_with_owner(caller, session, turn, event, legacy_attached)
+    }
+
+    /// Direct-drive ingestion with verified, volatile owner-watcher presence. A reader drop
+    /// clears this bit before the next event; no watcher handle enters the durable record.
+    pub fn drive_claude_event_with_owner(
+        &mut self,
+        caller: &str,
+        session: &str,
+        turn: u64,
+        event: ProviderEvent,
+        owner_attached: bool,
+    ) -> Result<Called<Vec<AnswerIntent>>, KernelError> {
+        self.open_meter();
+        let rec = self.load_owned(caller, session)?;
+        if rec.backend != "claude" || !rec.drive_active || rec.drive_turn != turn {
+            return Err(KernelError::Busy(
+                "the drive no longer owns this turn".into(),
+            ));
+        }
+        let stream = self.live_provider(&rec);
+        let work = self.provider_work(rec, stream.as_deref(), event, None, Some(owner_attached))?;
+        let live = work.live.clone();
+        let intents = work.answer_intents.clone();
+        Ok(Called {
+            value: intents,
+            pushes: self.flush(work, live.as_deref()),
+        })
+    }
+
+    /// An owner-checked snapshot for a direct attachment. It opens no host stream and writes no
+    /// session state. The wrapper's order gate must cover this read and watcher registration.
+    pub fn attach_snapshot(
+        &mut self,
+        caller: &str,
+        session: &str,
+        after: u64,
+    ) -> Result<AttachSnapshot, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        let mut meta = rec.meta();
+        let replay = match Transcript::new(&mut self.state, &rec.id, &mut meta).replay(after) {
+            Replay::Entries(lines) => lines,
+            Replay::Behind { through } => return Err(KernelError::Behind(through)),
+        };
+        let queue = Queue::load(&mut self.state, &rec.id).push_value();
+        let mut turn = rec.turn.clone();
+        if rec.backend == "openai" {
+            if let Turn::Running { activity, .. } = &mut turn {
+                *activity = self.openai_activity(&rec);
+            }
+        }
+        if rec.requested_folder.is_some() {
+            if let Turn::Running { activity, .. } = &mut turn {
+                *activity = self
+                    .live_provider(&rec)
+                    .and_then(|stream| self.provider_key(&stream))
+                    .and_then(|key| key.consent)
+                    .map(|what| crate::record::Activity::Consent { what });
+            }
+        }
+        if rec.backend == "claude" && rec.drive_active {
+            if let Turn::Running { activity, .. } = &mut turn {
+                *activity = rec
+                    .claude_consent
+                    .clone()
+                    .map(|what| crate::record::Activity::Consent { what });
+            }
+        }
+        Ok(AttachSnapshot {
+            replay,
+            through: meta.last,
+            turn,
+            queue,
+            usage: rec.usage,
         })
     }
 
@@ -3974,6 +5115,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         stream: Option<&str>,
         event: ProviderEvent,
         cause: Option<String>,
+        owner_attached: Option<bool>,
     ) -> Result<Work, KernelError> {
         let mut acct = self.accounts(&rec.owner);
         let past = acct.past;
@@ -3994,23 +5136,45 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut work = Work::default();
         match event {
             ProviderEvent::Consent(what) => {
+                let late = stream.is_none() && what.is_some() && !rec.claude_launching;
+                if stream.is_none() && !late {
+                    rec.claude_consent = what.clone();
+                }
                 if let Turn::Running { since, .. } = rec.turn {
-                    let activity = what.map(|what| crate::record::Activity::Consent { what });
-                    work.pushes.push(Push::of(
-                        &rec.id,
-                        turn_push(&Turn::Running { since, activity }),
-                    ));
+                    if !late {
+                        let activity = what.map(|what| crate::record::Activity::Consent { what });
+                        work.pushes.push(Push::of(
+                            &rec.id,
+                            turn_push(&Turn::Running { since, activity }),
+                        ));
+                    }
                 }
             }
             ProviderEvent::Turn(t) => self.change_turn(&mut rec, past, t, now, &mut work)?,
-            ProviderEvent::Workspace(id) => match rec.workspace.as_deref() {
-                None => rec.workspace = Some(id),
-                Some(kept) if kept == id => {}
-                Some(_) => {
-                    let raw = json!({"type": "initialized", "workspace": id});
-                    self.unknown_entry(&mut rec, past, raw, now, &mut work)?;
+            ProviderEvent::Workspace(id) => {
+                if stream.is_none() {
+                    rec.claude_launching = false;
+                    if rec.claude_consent.take().is_some() {
+                        if let Turn::Running { since, .. } = rec.turn {
+                            work.pushes.push(Push::of(
+                                &rec.id,
+                                turn_push(&Turn::Running {
+                                    since,
+                                    activity: None,
+                                }),
+                            ));
+                        }
+                    }
                 }
-            },
+                match rec.workspace.as_deref() {
+                    None => rec.workspace = Some(id),
+                    Some(kept) if kept == id => {}
+                    Some(_) => {
+                        let raw = json!({"type": "initialized", "workspace": id});
+                        self.unknown_entry(&mut rec, past, raw, now, &mut work)?;
+                    }
+                }
+            }
             ProviderEvent::ClaudeSession(uuid) => rec.claude_uuid = Some(uuid),
             ProviderEvent::Folder(cwd) => {
                 if !rec.init_seen {
@@ -4052,7 +5216,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         judged = self.verdict_entry(&rec, &mut e.body);
                     }
                     let verdict = e.kind == Kind::Verdict;
-                    self.out_entry(&mut rec, past, e, now, &mut work)?;
+                    self.out_entry_with_owner(&mut rec, past, e, now, &mut work, owner_attached)?;
                     if let (Some(terminal), true) = (judged, rec.turn.is_active()) {
                         let failed = Turn::Idle {
                             stop: Stop::Failed {
@@ -4103,7 +5267,10 @@ impl<S: State, H: Host> Kernel<S, H> {
                     let idle = Turn::Idle {
                         stop: match out.limit {
                             Some(limit) => Stop::Stopped { limit },
-                            None => Stop::Completed,
+                            None => match out.failure {
+                                Some(error) => Stop::Failed { error, cause: None },
+                                None => Stop::Completed,
+                            },
                         },
                         seconds: None,
                         tools: None,
@@ -4132,6 +5299,16 @@ impl<S: State, H: Host> Kernel<S, H> {
             slots = Some(s);
         }
         let mut saved = false;
+        if rec.backend == "claude" && rec.drive_active && !rec.turn.is_active() {
+            let mut s = slots.take().unwrap_or_else(|| Slots::load(&mut self.state));
+            if rec.boot == s.boot {
+                s.provider = s.provider.saturating_sub(1);
+                acct.owner.close_provider(s.boot);
+                freed = true;
+            }
+            slots = Some(s);
+            rec.drive_active = false;
+        }
         if was != rec.turn.is_active() {
             let mut s = match slots.take() {
                 Some(s) => s,
@@ -4263,9 +5440,21 @@ impl<S: State, H: Host> Kernel<S, H> {
         &mut self,
         rec: &mut Record,
         past: Past,
+        e: adapters::Entry,
+        now: u64,
+        work: &mut Work,
+    ) -> Result<(), KernelError> {
+        self.out_entry_with_owner(rec, past, e, now, work, None)
+    }
+
+    fn out_entry_with_owner(
+        &mut self,
+        rec: &mut Record,
+        past: Past,
         mut e: adapters::Entry,
         now: u64,
         work: &mut Work,
+        owner_attached: Option<bool>,
     ) -> Result<(), KernelError> {
         let kind = e.kind;
         let is_ask = kind == Kind::Ask;
@@ -4278,6 +5467,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             return self.unknown_entry(rec, past, body, now, work);
         }
         let id = body.get("id").and_then(Value::as_str);
+        let driven_turn = rec.drive_active.then_some(rec.drive_turn);
         // An ask decision is stored as ever; any other entry is not past the quota (9.3).
         let stored = if decided {
             // The decision is stored when the ask is open or pending, else not; past its quota
@@ -4320,7 +5510,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         let Some(i) = stored else {
             // A new ask that is not stored is denied at once.
             if let (true, Some(id)) = (is_ask, id) {
-                self.send_answer(rec, work, id, json!({"deny": true, "reason": "quota"}));
+                if let Some(turn) = driven_turn {
+                    work.answer_intents.push(AnswerIntent {
+                        session: rec.id.clone(),
+                        turn,
+                        ask: id.to_string(),
+                        decision: AnswerDecision::Deny("quota".into()),
+                    });
+                } else {
+                    self.send_answer(rec, work, id, json!({"deny": true, "reason": "quota"}));
+                }
             }
             return Ok(());
         };
@@ -4341,7 +5540,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Ok(());
         }
         if kind == "ask" {
-            if let Some((pending, decision)) = self.kernel_answer(rec, &body) {
+            if let Some((pending, decision)) =
+                self.kernel_answer(rec, &body, owner_attached.unwrap_or(rec.live.is_some()))
+            {
                 rec.pending_answers.insert(
                     id.to_string(),
                     PendingAnswer {
@@ -4395,13 +5596,14 @@ impl<S: State, H: Host> Kernel<S, H> {
         &mut self,
         rec: &Record,
         body: &Value,
+        owner_attached: bool,
     ) -> Option<((&'static str, &'static str, Option<&'static str>), Value)> {
         let held = Self::ask_scope(rec, body)
             .is_some_and(|(t, k)| rec.allows.iter().any(|a| a.tool == t && a.key == k));
         if held && self.may_work(&rec.owner.clone(), rec) {
             return Some((("allow", "session-allow", None), json!({"allow": true})));
         }
-        if rec.owner.starts_with("agent:") || rec.live.is_none() {
+        if rec.owner.starts_with("agent:") || !owner_attached {
             return Some((
                 ("deny", "kernel", Some("no-owner")),
                 json!({"deny": true, "reason": "no-owner"}),
@@ -4505,8 +5707,55 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
             rec.deadlines.retain(|d| !(d.at <= now && d.what == IDLE));
         }
+        let due_turn = rec.drive_active
+            && rec
+                .deadlines
+                .iter()
+                .any(|d| d.at <= now && d.what == TURN_DEADLINE);
+        if due_turn {
+            let was = rec.turn.is_active();
+            self.close_all_with(&mut rec, acct.past, TURN_DEADLINE, now, work, false)?;
+            if rec.backend == "openai" {
+                if let Some(mut ls) = self.loop_load(id) {
+                    let past = acct.past;
+                    let mut cx = Cx {
+                        slots,
+                        a: &mut acct,
+                        work,
+                        past,
+                        now,
+                        dirty: false,
+                    };
+                    self.openai_stop(&mut rec, &mut ls, &mut cx)?;
+                    self.loop_save(id, &ls)?;
+                }
+            }
+            rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
+            self.turn_to(
+                &mut rec,
+                acct.past,
+                Turn::Idle {
+                    stop: Stop::Stopped {
+                        limit: TURN_DEADLINE.into(),
+                    },
+                    seconds: None,
+                    tools: None,
+                    tokens: None,
+                },
+                now,
+                work,
+            )?;
+            if rec.backend == "claude" && rec.boot == slots.boot {
+                slots.provider = slots.provider.saturating_sub(1);
+                acct.owner.close_provider(slots.boot);
+            }
+            rec.drive_active = false;
+            self.sync_active(&mut rec, slots, was)?;
+        }
         // 9.5: a `retry` or a `resume` that came due sends the request again.
-        if denied {
+        if due_turn {
+            // A terminal deadline never resumes a request or runs a tool in the timer call.
+        } else if denied {
             let was = rec.turn.is_active();
             self.openai_deny_timer(&mut rec, slots, &mut acct, work, now)?;
             self.sync_active(&mut rec, slots, was)?;
@@ -4514,12 +5763,21 @@ impl<S: State, H: Host> Kernel<S, H> {
             let due = |what: &str| rec.deadlines.iter().any(|d| d.at <= now && d.what == what);
             let (retry, resume) = (due("retry"), due("resume"));
             if retry || resume {
-                let was = rec.turn.is_active();
-                rec.deadlines
-                    .retain(|d| !(d.at <= now && (d.what == "retry" || d.what == "resume")));
-                // A firing cannot fail (9.3): what the loop could not do stays undone.
-                let _ = self.openai_fire(&mut rec, slots, &mut acct, work, now, (retry, resume));
-                self.sync_active(&mut rec, slots, was)?;
+                // A driven response keeps its due time for the owner drive. Timer firings
+                // must never issue a model request outside that drive.
+                if rec.drive_active && resume && !self.may_work(&rec.owner.clone(), &rec) {
+                    rec.deadlines.retain(|d| d.what != "resume");
+                    self.turn_to(&mut rec, acct.past, Turn::Paused { until: None }, now, work)?;
+                    rec.drive_active = false;
+                } else if !rec.drive_active {
+                    let was = rec.turn.is_active();
+                    rec.deadlines
+                        .retain(|d| !(d.at <= now && (d.what == "retry" || d.what == "resume")));
+                    // A firing cannot fail (9.3): what the loop could not do stays undone.
+                    let _ =
+                        self.openai_fire(&mut rec, slots, &mut acct, work, now, (retry, resume));
+                    self.sync_active(&mut rec, slots, was)?;
+                }
             }
         }
         // 9.6: an `ask <id>` that came due denies the ask, reason `expired`. (A denied firing
