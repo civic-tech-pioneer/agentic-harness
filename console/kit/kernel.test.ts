@@ -74,8 +74,9 @@ describe("AC6 behind", () => {
     expect(k.calls.map((c) => c.name)).toEqual(["attach", "read", "read", "attach"]);
     expect(k.calls[3]!.args).toEqual(["s1", 300]);
     expect(a.views.some((v) => v.rows.length === 256 && (v.rows[255] as { text: string }).text === "m300")).toBe(true);
+    await vi.waitFor(() => expect(a.last().rows).toHaveLength(pre.length), { timeout: 2_000 });
     const texts = a.last().rows.map((r) => (r as { text: string }).text);
-    expect(texts).toEqual(pre.map((_, n) => `m${n + 1}`));
+    expect(texts).toEqual(pre.map((_, n) => `m${n + 1}`)); // AGT-F-8 F-AGENT-6 every stored entry reaches its client
     expect(a.last().synced).toBe(true);
   });
 });
