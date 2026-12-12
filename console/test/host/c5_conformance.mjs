@@ -104,6 +104,8 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
     });
     assert.deepEqual(replay.filter((item) => item.type === "entry").map((item) => item.entry.i), entries.map((entry) => entry.i), `${label}: replay exactly once`);
     assert.equal(replay.find((item) => item.type === "synced")?.through, entries.at(-1).i, `${label}: synced after replay`);
+    await until(`${label}: replay snapshot closes`, async () =>
+      (await streamItems(client, first)).some((item) => item.type === "stream-end"));
 
     const deniedRead = await call(ownerPage, "sessions.read", { session: answer.session, after: 0, before: null, max: 10 });
     assert.equal(errorKind(deniedRead), "not-owner", `${label}: another identity cannot read`);
