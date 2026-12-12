@@ -729,6 +729,14 @@ async fn drive_claude(
                     Either::Left((bytes, _)) => break bytes,
                     Either::Right((false, _)) => {
                         role_live_beat(session)?;
+                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                            return match stop {
+                                Stop::Completed => Ok(()),
+                                other => Err(sessions::Error::Backend(format!(
+                                    "turn stopped: {other:?}"
+                                ))),
+                            };
+                        }
                         deliver_claude_answers(
                             owner,
                             session,
@@ -738,14 +746,6 @@ async fn drive_claude(
                             &mut delivered,
                         )
                         .await?;
-                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
-                            return match stop {
-                                Stop::Completed => Ok(()),
-                                other => Err(sessions::Error::Backend(format!(
-                                    "turn stopped: {other:?}"
-                                ))),
-                            };
-                        }
                     }
                     Either::Right((true, _)) => {
                         finish_drive(owner, session, turn, DriveOutcome::Interrupted);
