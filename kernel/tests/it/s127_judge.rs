@@ -119,6 +119,78 @@ fn ac1_checking_is_the_live_activity_only() {
 }
 
 #[test]
+fn agt_f_10_checked_activity_reaches_a_direct_attachment_snapshot() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    assert!(k.state.get(&format!("live-check/{id}")).is_some());
+    let snapshot = k.attach_snapshot("alice", &id, 0).unwrap();
+    assert_eq!(
+        snapshot.turn.to_json()["activity"],
+        json!({"kind":"checking","on":"input"})
+    );
+    assert_eq!(
+        k.attach_snapshot("bob", &id, 0).unwrap_err(),
+        KernelError::NotOwner
+    ); // F-AGENT-6
+    feed(
+        &mut k,
+        &stream,
+        r#"{"type":"verdict","on":"input/2","outcome":"safe","reasons":[]}"#,
+    );
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+    assert!(k.state.get(&format!("live-check/{id}")).is_none());
+}
+
+#[test]
+fn agt_f_10_stale_checked_activity_is_not_shown_after_a_boot_change() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    let mut slots = Slots::load(&mut k.state);
+    slots.boot += 1;
+    slots.save(&mut k.state).unwrap();
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+    slots.boot -= 1;
+    slots.save(&mut k.state).unwrap();
+    let mut rec = Record::load(&mut k.state, &id).unwrap();
+    rec.drive_turn += 1;
+    rec.save(&mut k.state).unwrap();
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+}
+
+#[test]
+fn agt_f_10_checked_activity_is_cleared_on_provider_end_and_delete() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    let turn = Record::load(&mut k.state, &id).unwrap().drive_turn;
+    k.drive_claude_event_with_owner("alice", &id, turn, ProviderEvent::Ended, true)
+        .unwrap();
+    assert!(k.state.get(&format!("live-check/{id}")).is_none());
+
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    k.delete("alice", &id).unwrap();
+    assert!(k.state.get(&format!("live-check/{id}")).is_none());
+}
+
+#[test]
 fn ac1_checking_when_not_running_pushes_nothing() {
     let (mut k, _id, t) = session(false);
     feed(&mut k, &t, ASK);
