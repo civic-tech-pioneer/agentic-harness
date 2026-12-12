@@ -28,6 +28,15 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S471 agentic-harness: the checked provider and the participant's consents, proven by id
+Sketched 2026-12-12 by Deputy Paper. Trace lane (*core*): the first trace lists these ids as untraced or claimed although S355-era code holds most of them; the main line (M2's answered ask) waits on watane S460 and #294. Builder Codex, reviewer Claude. Size exempt: a pin slice, plus any gap it finds.
+1. The checked provider asks its judge before a session's first input, before each input, each tool call and each permission ask, and denies on unsafe, unsure, unreadable or unreachable; no judge request leaves before the workspace consent (AGT-F-32, F-AGENT-9).
+2. After 3 denials in a row, or 10 of the last 50, the turn stops and says why; the client sees each verdict with the questions scored and their scores (AGT-F-33, AGT-F-34, F-AGENT-6).
+3. The participant decides, sees and withdraws per client mod the folders, plan and toolsets its agents use; an agent reaches only the approved toolsets, each tool call its own call with its own budget (F-AGENT-5, F-AGENT-7, F-AGENT-8, AGT-F-26, AGT-F-36).
+4. Each id above is named by a test that checks it; an id found with no behaviour behind it is built here if it is inside agentic-harness, else reported on its issue with what is missing.
+- Touches: `provider-checked/`, `kernel/tests/`, `console/test/host/`, `design/TECHNICAL.md` (known limits only). Interfaces: none.
+- Constraints: no owner-present ask path (waits watane S460, #294). Fixes #300, #301, #311 for the ids fully built; Refs with the open ids commented otherwise.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
