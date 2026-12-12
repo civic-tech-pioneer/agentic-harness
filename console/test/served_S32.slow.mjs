@@ -11,7 +11,7 @@ const fake = `(() => {
     on(h) { hs.push(h); return () => {}; },
     async call(fn, args) {
       if (fn === "sessions.list") return { ok: [{ id: "p1", title: "Items", profile: "scratch", backend: "claude-code", turn: "idle", updated: 1 }] };
-      if (fn === "sessions.attach") {
+      if (fn === "sessions.attach" || fn === "owner-reader.attach") {
         setTimeout(() => hs.forEach((h) => h({ type: "stream", stream: "st1", items: entries.map((body, k) => ({ seq: k + 1, body })).concat([{ seq: 4, body: JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } }) }]) })), 100);
         return { ok: "st1" };
       }

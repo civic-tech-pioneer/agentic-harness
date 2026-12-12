@@ -8,7 +8,7 @@ function fixture() {
     on(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     async call(fn) {
       if (fn === "sessions.list") return { ok: [{ id: "s1", title: "Notes", backend: "claude", profile: "scratch" }] };
-      if (fn === "sessions.attach") {
+      if (fn === "sessions.attach" || fn === "owner-reader.attach") {
         const events = [
           { type: "synced", through: 0 },
           { type: "turn", state: { state: "running", since: Date.now() } },
