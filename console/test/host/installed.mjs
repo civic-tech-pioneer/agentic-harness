@@ -316,43 +316,49 @@ try {
   await alice.eval(main, "document.querySelector('#claude-choose').click(); null");
   await until("Claude Code setting to show the selected binary", () => alice.eval(main, "document.querySelector('#claude-status').textContent === 'Claude Code 2.1.295'"));
   console.log("PASS AC1 one consent installs the agent and provider and Settings shows the selected Claude Code binary");
-  await alice.request("menu", { item: "mods" });
-  await openConsole(alice);
-  await until("scratch session composer", () => includes(alice, "A new scratch folder"));
-  await send(alice, "hello from the installed console");
-  try {
-    await until("streamed delta before the finished reply", async () => await includes(alice, "A live fragment") && !await idle(alice));
-  } catch (error) {
-    const page = await alice.eval(consolePage, "document.body.innerText");
-    const log = await readFile(join(work, "fake-claude.log"), "utf8").catch(() => "Fake Claude did not log a launch");
-    throw new Error(`${error.message}\n${page}\n${log.slice(-3000)}`, { cause: error });
-  }
-  const allowOnce = "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Allow once')";
-  await until("tool ask", () => alice.eval(consolePage, `!!(${allowOnce})`));
-  const askView = await alice.eval(consolePage, `({
-    diff: !!document.querySelector('[role="group"][aria-label="Changes to s39.txt"] [data-diff="add"]'),
-    timeLeft: document.querySelector('.wa-status')?.textContent?.includes('denied in') ?? false,
-    input: document.body.textContent.includes('old_string') && document.body.textContent.includes('new_string'),
-  })`);
-  assert(askView.diff && askView.timeLeft && askView.input, `AGT-F-14/15/42/49: the ask shows its diff, input and time left: ${JSON.stringify(askView)}`);
-  await alice.eval(consolePage, `(${allowOnce}).click(); null`);
-  await until("reply after tool approval", async () => await includes(alice, "The tool answer arrived.") && await idle(alice));
-  await send(alice, "start the long turn");
-  await until("first part of the long turn", () => includes(alice, "entry 1 "));
-  await alice.eval(consolePage, "document.querySelector('.wa-stop').click(); null");
-  await until("interrupted turn back at Idle", () => idle(alice));
-  const wire = await readFile(join(work, "fake-claude.log"), "utf8");
-  const received = wire.trim().split("\n").map(JSON.parse)
-    .filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin));
-  assert(received.some(({ request }) => request?.subtype === "interrupt"), "Claude must receive Stop");
-  assert(received.some(({ response }) => response?.response?.behavior === "allow"), "Claude must receive the tool approval");
+  // S425 deputy ruling C: the answered-ask journey waits on watane#626's verified
+  // reader presence and drop notice. Keep it runnable explicitly for that later slice.
+  if (process.env.INSTALLED_OWNER_PRESENCE === "1") {
+    await alice.request("menu", { item: "mods" });
+    await openConsole(alice);
+    await until("scratch session composer", () => includes(alice, "A new scratch folder"));
+    await send(alice, "hello from the installed console");
+    try {
+      await until("streamed delta before the finished reply", async () => await includes(alice, "A live fragment") && !await idle(alice));
+    } catch (error) {
+      const page = await alice.eval(consolePage, "document.body.innerText");
+      const log = await readFile(join(work, "fake-claude.log"), "utf8").catch(() => "Fake Claude did not log a launch");
+      throw new Error(`${error.message}\n${page}\n${log.slice(-3000)}`, { cause: error });
+    }
+    const allowOnce = "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Allow once')";
+    await until("tool ask", () => alice.eval(consolePage, `!!(${allowOnce})`));
+    const askView = await alice.eval(consolePage, `({
+      diff: !!document.querySelector('[role="group"][aria-label="Changes to s39.txt"] [data-diff="add"]'),
+      timeLeft: document.querySelector('.wa-status')?.textContent?.includes('denied in') ?? false,
+      input: document.body.textContent.includes('old_string') && document.body.textContent.includes('new_string'),
+    })`);
+    assert(askView.diff && askView.timeLeft && askView.input, `AGT-F-14/15/42/49: the ask shows its diff, input and time left: ${JSON.stringify(askView)}`);
+    await alice.eval(consolePage, `(${allowOnce}).click(); null`);
+    await until("reply after tool approval", async () => await includes(alice, "The tool answer arrived.") && await idle(alice));
+    await send(alice, "start the long turn");
+    await until("first part of the long turn", () => includes(alice, "entry 1 "));
+    await alice.eval(consolePage, "document.querySelector('.wa-stop').click(); null");
+    await until("interrupted turn back at Idle", () => idle(alice));
+    const wire = await readFile(join(work, "fake-claude.log"), "utf8");
+    const received = wire.trim().split("\n").map(JSON.parse)
+      .filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin));
+    assert(received.some(({ request }) => request?.subtype === "interrupt"), "Claude must receive Stop");
+    assert(received.some(({ response }) => response?.response?.behavior === "allow"), "Claude must receive the tool approval");
 
-  await alice.quit();
-  alice = startApp(aliceHome);
-  await alice.ready;
-  await openConsole(alice);
-  await until("restored transcript after app restart", () => includes(alice, "The tool answer arrived."));
-  console.log("PASS AC2 launcher, live reply, tool ask, Stop, and transcript after restart");
+    await alice.quit();
+    alice = startApp(aliceHome);
+    await alice.ready;
+    await openConsole(alice);
+    await until("restored transcript after app restart", () => includes(alice, "The tool answer arrived."));
+    console.log("PASS AC2 launcher, live reply, tool ask, Stop, and transcript after restart");
+  } else {
+    console.log("SKIP AGT-J6 AGT-F-8 AGT-F-10 AGT-F-14 AGT-F-15 AGT-F-42 AGT-F-47 AGT-F-49: waits on watane#626, owner presence (agentic-harness#294)");
+  }
   if (runC5) {
     // A2-AC5: C5 runs in the app host with both signed releases installed.
     await writeFile(join(work, "fake-claude.json"), JSON.stringify({ steps: [

@@ -4,6 +4,7 @@
 # It runs `npm run test:installed` in console/ with INSTALLED_C5=1: the release command publishes
 # both mods with a test identity on a 127.0.0.1 channel, a fresh app installs them, and the C5
 # client, installed in that app, runs the shared assertions with fake Claude answering.
+# The console answered-ask journey is explicit-only until watane#626 supplies owner presence.
 # No network beyond loopback, no real provider. Exit 0 on pass, non-zero on fail (2: not run);
 # the last line printed is the one-line result.
 #

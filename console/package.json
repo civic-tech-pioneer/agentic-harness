@@ -13,6 +13,7 @@
     "test:host:e": "node test/host/stage_e.mjs",
     "test:host:f": "node test/host/stage_f.mjs",
     "test:installed": "node test/host/installed.mjs",
+    "test:installed:owner": "INSTALLED_OWNER_PRESENCE=1 node test/host/installed.mjs",
     "test:load:d": "node test/host/stage_d.mjs --load",
     "test:load:d:cut": "node test/host/stage_d.mjs --load --controlled-cut",
     "test:load": "node test/host/load_b.mjs",
