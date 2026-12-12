@@ -31,7 +31,7 @@ const fake = `(() => {
         localStorage.setItem("fake", "1"); localStorage.setItem("input", args.input);
         return { ok: "n1" };
       }
-      if (fn === "sessions.attach") {
+      if (fn === "sessions.attach" || fn === "owner-reader.attach") {
         const live = localStorage.getItem("input") !== null && !localStorage.getItem("done");
         const queue = ${J(meta({ type: "queue", inputs: [] }))};
         if (live) {
