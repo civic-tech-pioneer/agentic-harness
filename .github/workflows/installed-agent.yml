@@ -21,8 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          # Watane v0.1.5-rc.5 supplies host 0.2.0 and watane-dev 0.2.0.
-          ref: 9a079907875ba54ebc81c80e6dc3d985b6c884e1 # Watane v0.1.5-rc.5
+          # Watane v0.1.5-rc.6 supplies host 0.2.0 and watane-dev 0.2.0.
+          ref: 9463e83821677e12b37a4643f487032971d2f1af # Watane v0.1.5-rc.6
           path: work/watane
           persist-credentials: false
       - name: Install desktop libraries for the release app
@@ -52,15 +52,19 @@ jobs:
         run: |
           rustup target add wasm32-wasip2
           xvfb-run -a dbus-run-session -- npm --prefix console run test:host:c5
+      - name: Test served owner-present console ask
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: xvfb-run -a dbus-run-session -- npm --prefix console run test:host:console
       - name: Test scripted backend turns
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: xvfb-run -a dbus-run-session -- npm --prefix console run test:host:backend
-      - name: Test installed release setup (owner-present ask deferred)
+      - name: Test installed owner-present console ask
         env:
           WATANE_BIN_DIR: ${{ github.workspace }}/work/watane/target/debug
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: xvfb-run -a dbus-run-session -- npm --prefix console run test:installed
+        run: xvfb-run -a dbus-run-session -- npm --prefix console run test:installed:owner
       - name: Test timer origin on the Harness and production scheduler
         if: success() || failure()
         env:
