@@ -71,6 +71,31 @@ fn effects(k: &K) -> usize {
 }
 
 #[test]
+fn s467_role_checkpoint_ends_silent_turn_at_deadline() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    k.limits.turn_deadline_ms = 25;
+    let RoleBegin::Pending { session, turn, .. } = k
+        .role_turn_begin("alice", "deadline", "p", "hello")
+        .unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.role_drive_begin("alice", &session).unwrap();
+    assert!(matches!(
+        k.drive_checkpoint("alice", &session, turn).unwrap(),
+        DrivePermit::Continue { .. }
+    ));
+    k.host.now += 25;
+    assert_eq!(
+        k.drive_checkpoint("alice", &session, turn).unwrap(),
+        DrivePermit::Stopped(Stop::Stopped {
+            limit: "turn-deadline".into()
+        })
+    );
+    assert_eq!(Slots::load(&mut k.state).provider, 0);
+}
+
+#[test]
 fn review_r2_failed_finish_leaves_no_retry_that_never_resolves() {
     let mut state = MemState::new();
     state
