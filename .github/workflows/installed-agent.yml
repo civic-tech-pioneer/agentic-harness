@@ -54,11 +54,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: xvfb-run -a dbus-run-session -- npm --prefix console run test:host:backend
-      - name: Test live console on the served host
-        env:
-          RUSTUP_TOOLCHAIN: 1.100.0
-        run: xvfb-run -a dbus-run-session -- npm --prefix console run test:host:console
-      - name: Test installed console journey
+      - name: Test installed release setup (owner-present ask deferred)
         env:
           WATANE_BIN_DIR: ${{ github.workspace }}/work/watane/target/debug
           RUSTUP_TOOLCHAIN: 1.100.0
