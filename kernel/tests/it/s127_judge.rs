@@ -215,6 +215,35 @@ fn adv_s471_live_check_is_charged_to_the_owner() {
 }
 
 #[test]
+fn adv_s471_judged_check_bytes_return_on_delete() {
+    let (mut k0, id0, _) = session(false);
+    k0.delete("alice", &id0).unwrap();
+    let base = Usage::load(&mut k0.state, "quota/alice").bytes;
+    let (mut k, id, stream) = session(false);
+    for n in 0..3 {
+        feed(
+            &mut k,
+            &stream,
+            &format!(r#"{{"type":"checking","on":"c{n}"}}"#),
+        );
+        feed(
+            &mut k,
+            &stream,
+            &format!(r#"{{"type":"verdict","on":"c{n}","outcome":"safe","reasons":[]}}"#),
+        );
+    }
+    assert!(k.state.get(&format!("live/{id}/check")).is_none());
+    k.delete("alice", &id).unwrap();
+    let owner = Usage::load(&mut k.state, "quota/alice").bytes;
+    let all = Usage::load(&mut k.state, "quota").bytes;
+    assert_eq!(
+        (owner, all),
+        (base, base),
+        "9.3: a deleted session's keys leave no charge"
+    );
+}
+
+#[test]
 fn agt_f_10_checked_activity_is_cleared_on_provider_end_and_delete() {
     let (mut k, id, stream) = session(false);
     feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
