@@ -391,6 +391,19 @@ Known limit (S425 R1.3): a racing duplicate `role-turn` can store a successful
 answer before the original records a later drive failure; the first stored
 result wins for that owner and key.
 
+S424 A3.1 is fixed by S425: a duplicate arriving after a completed role
+turn's Stop commit, but before the original's finish, returns the completed
+answer instead of storing a permanent `failed`. The answer stays in the
+transcript.
+
+Known limit (S424 A3.2, accepted): if finishing a role turn is refused at the
+full state byte cap, an owner `say` into that role session before the retry
+can let the retry claim the next turn or poll `busy` until its caller gives
+up. It requires both the full-cap refusal and a later input from the same
+owner; another owner cannot reach the session. A later fix must settle when
+no drive is active and `drive_turn >= turn`, and distinguish `busy` with no
+pending input from `busy` because a drive owns the turn.
+
 `role-turn` is one awaited C5-async call. It checks pinned access and rejects
 any profile with tools, shell, web, delegates or other interactive asks. The
 caller sends plain text, at most 256 KiB, and supplies its idempotency key.
