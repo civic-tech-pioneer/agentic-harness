@@ -304,7 +304,7 @@ try {
     { do: "sleep", ms: 1500 },
     { do: "delta", text: "A live fragment" },
     { do: "sleep", ms: 2000 },
-    { do: "ask", tool: "Read", input: { file_path: "s39.txt" }, await: true },
+    { do: "ask", tool: "Edit", input: { file_path: "s39.txt", old_string: "before", new_string: "after" }, await: true },
     { do: "message", text: "The tool answer arrived." },
     { do: "result" },
     { do: "idle" },
@@ -329,6 +329,12 @@ try {
   }
   const allowOnce = "Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Allow once')";
   await until("tool ask", () => alice.eval(consolePage, `!!(${allowOnce})`));
+  const askView = await alice.eval(consolePage, `({
+    diff: !!document.querySelector('[role="group"][aria-label="Changes to s39.txt"] [data-diff="add"]'),
+    timeLeft: document.querySelector('.wa-status')?.textContent?.includes('denied in') ?? false,
+    input: document.body.textContent.includes('old_string') && document.body.textContent.includes('new_string'),
+  })`);
+  assert(askView.diff && askView.timeLeft && askView.input, `AGT-F-14/15/42/49: the ask shows its diff, input and time left: ${JSON.stringify(askView)}`);
   await alice.eval(consolePage, `(${allowOnce}).click(); null`);
   await until("reply after tool approval", async () => await includes(alice, "The tool answer arrived.") && await idle(alice));
   await send(alice, "start the long turn");
