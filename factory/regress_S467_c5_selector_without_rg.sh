@@ -1,0 +1,15 @@
+#!/bin/sh
+# S467: mock-ci's c5_changes must select c5_repeats for a PR that touches kernel/,
+# on a runner image without ripgrep (ubuntu-latest has none; PR #299 at 4f8043d logged
+# "rg: command not found" and skipped the 19 served repeats).
+root=${1:-$(cd "$(dirname "$0")/.." && pwd)}
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+python3 -I -c 'import sys,yaml; w=yaml.safe_load(open(sys.argv[1])); print(w["jobs"]["c5_changes"]["steps"][0]["run"])' \
+  "$root/.github/workflows/mock-ci.yml" > "$tmp/select.sh" || exit 2
+mkdir "$tmp/bin"
+for t in bash cat echo grep sed; do ln -s "$(command -v $t)" "$tmp/bin/$t"; done   # a PATH with no rg
+printf '#!/bin/sh\necho kernel/wasm/src/component.rs\n' > "$tmp/bin/gh"; chmod +x "$tmp/bin/gh"
+PATH="$tmp/bin" GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=o/r PR_NUMBER=1 \
+  RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/out" "$tmp/bin/bash" -e "$tmp/select.sh"
+grep -qx 'run=true' "$tmp/out" || { echo "c5_changes selected $(cat "$tmp/out") for a kernel/ PR without rg" >&2; exit 1; }
+echo "c5_changes selects the repeats for a kernel/ PR"
