@@ -1316,3 +1316,13 @@ Sketched 2026-12-12 by Deputy Paper. Main line: async-first M2's last open piece
 - Constraints: pin watane exactly to v0.1.5-rc.6 (the deputy tags it before dispatch); no page heartbeat lease in place of the host's presence signal (S425 ruling C); no host polling or host time limit.
 
 Done 2026-12-13 (PR #318, 91993221 rebase). Digest: Alice watches a Claude session live in the console, sees its ask with input, diff and time left, answers once and sees the finished turn after a reload; an ask reaches her only while she is attached, else the profile decides or denies it. Builder Codex (thread 6b1dc7ae), reviewer Claude; r1 3/9, r2 1/10, r3 0/5 approve; adversary HELD, user-sim ACCEPTED (rc.6). About 1.5 days in flight. Leftovers: #319 (core), #320, #321.
+
+### S503 agentic-harness upkeep: S480 and earlier follow-ups (#319 #300 core; #321 #320 #316 #296 #291 polish)
+Sketched 2026-12-13 by Deputy Paper. Upkeep lane: no agentic-harness slice is in flight, and seven upkeep issues are open. Builder Codex, reviewer Claude. Exempt from the size rule (upkeep).
+1. #319 (core): `page_drive_finish` reads the claim after a commit, so a stale snapshot never deletes a newer drive's record; a red test first shows the stale delete.
+2. #300 (core): a test names each AGT-F-26 id it checks; an id with no behaviour behind it is reported on the issue.
+3. Each item of #321, #320, #316, #296 and #291 holds as its issue states it, or the PR says which item it leaves and why (`Refs`, with a comment of what is left).
+- Touches: `kernel/` and the page drive code, `tests/`, the console page (#296), `design/TECHNICAL.md` 14 (Not protected lines). Interfaces: none.
+- Constraints: the async-first hold binds; no change to C5-async or any callable function. `deputy compares` for #296's console page against design/.
+- spec-check: not run; TECHNICAL edits are the known-limit lines the issues list.
+Done 2026-12-13 (PR #323, 49a8b639 rebase; builder Codex, reviewer Claude, 1 round: 0/8; ~2 h in flight). Digest: a stale page-drive snapshot no longer deletes a newer drive's record (#319); a refused or replaced console session says so and turns its composer off (#296); AGT-F-26 ids named in tests (#300). Follow-ups and R1.1 R1.2 lines: #324.
