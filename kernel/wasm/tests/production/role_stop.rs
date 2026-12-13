@@ -197,6 +197,152 @@ fn main() {
     assert_eq!(stop["body"]["stop"]["cause"], "failed", "{stop}");
     println!("F1.7 provider failure cause survived the wrapper");
 
+    // F0.ci5: the 0.2 drive opens a new provider resource for a later turn. Stop must
+    // interrupt that resumed resource, not just commit idle in the kernel record.
+    let uuid = "5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b12";
+    fs::write(
+        fixture.join("fake-claude.json"),
+        json!({"init":{"session_id":uuid},"steps":[
+            {"do":"expect-user","contains":"resume setup"},
+            {"do":"message","text":"setup done"}, {"do":"result"}, {"do":"idle"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let session = call(
+        &host,
+        "sessions.start",
+        json!({"key":"resume-stop","profile":"fixture","overlay":"{}","input":"resume setup"}),
+    )["ok"]
+        .as_str()
+        .expect("new Claude session")
+        .to_owned();
+    let driven_host = host.clone();
+    let first_session = session.clone();
+    let first = thread::spawn(move || {
+        call(
+            &driven_host,
+            "sessions.drive",
+            json!({"session":first_session}),
+        )
+    });
+    assert!(
+        first.join().unwrap().get("err").is_none(),
+        "setup drive failed"
+    );
+    fs::write(
+        fixture.join("fake-claude.json"),
+        json!({"init":{"session_id":uuid},"steps":[
+            {"do":"expect-user","contains":"stop resumed turn"},
+            {"do":"long-turn","entries":1200,"every-ms":100}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let mark = fs::metadata(fixture.join("fake-claude.log")).unwrap().len() as usize;
+    assert!(
+        call(
+            &host,
+            "sessions.say",
+            json!({"session":session,"key":"resume-stop-2","input":"stop resumed turn"}),
+        )
+        .get("err")
+        .is_none()
+    );
+    let driven_host = host.clone();
+    let second_session = session.clone();
+    let second = thread::spawn(move || {
+        call(
+            &driven_host,
+            "sessions.drive",
+            json!({"session":second_session}),
+        )
+    });
+    let entries = || {
+        call(
+            &host,
+            "sessions.read",
+            json!({"session":session,"after":0,"before":null,"max":256}),
+        )["ok"]["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
+            .collect::<Vec<_>>()
+    };
+    until("resumed fake's first entry", || {
+        entries()
+            .iter()
+            .any(|e| {
+                e["kind"] == "message"
+                    && e["body"]["content"][0]["text"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("entry 1 "))
+            })
+            .then_some(())
+    });
+    assert!(
+        call(
+            &host,
+            "sessions.interrupt",
+            json!({"session":session,"replacement":null})
+        )
+        .get("err")
+        .is_none(),
+        "Stop was refused"
+    );
+    until("resumed turn interrupted", || {
+        entries()
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == "turn")
+            .filter(|e| e["body"]["stop"]["kind"] == "interrupted")
+            .map(|_| ())
+    });
+    let fake_lines = || {
+        fs::read_to_string(fixture.join("fake-claude.log"))
+            .unwrap_or_default()
+            .get(mark..)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect::<Vec<_>>()
+    };
+    until("interrupt on the resumed provider", || {
+        fake_lines()
+            .iter()
+            .any(|row| {
+                row["stdin"]
+                    .as_str()
+                    .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                    .is_some_and(|line| line["request"]["subtype"] == "interrupt")
+            })
+            .then_some(())
+    });
+    let log = fake_lines();
+    assert!(
+        log.iter().any(|row| row["args"]
+            .as_array()
+            .is_some_and(|args| args.iter().any(|arg| arg == &format!("--resume={uuid}")))),
+        "second launch did not resume {uuid}"
+    );
+    let interrupts = log
+        .iter()
+        .filter(|row| {
+            row["stdin"]
+                .as_str()
+                .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                .is_some_and(|line| line["request"]["subtype"] == "interrupt")
+        })
+        .count();
+    assert_eq!(
+        interrupts, 1,
+        "Stop must interrupt the resumed provider exactly once: {log:?}"
+    );
+    let _ = second.join();
+    println!("F0.ci5 Stop reached the resumed provider exactly once");
+
     // F1.2: a provider stand-in reports failure and its interrupt never
     // returns. The role caller must settle without cancelling that cleanup.
     let stalled_home = tempfile::tempdir().unwrap();
