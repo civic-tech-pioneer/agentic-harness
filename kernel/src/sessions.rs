@@ -3774,6 +3774,31 @@ impl<S: State, H: Host> Kernel<S, H> {
         self.guarded(|k| k.interrupt_call(caller, session, replacement))
     }
 
+    /// Validate Stop before the 0.2 wrapper writes to its live Claude resource. The wrapper
+    /// sends the interrupt first, then calls `interrupt` to commit idle {interrupted}; an
+    /// invalid replacement or a foreign caller must never reach the provider (9.3, 4.5).
+    pub fn interrupt_preflight(
+        &mut self,
+        caller: &str,
+        session: &str,
+        replacement: Option<&str>,
+    ) -> Result<Option<u64>, KernelError> {
+        let rec = self.load_owned(caller, session)?;
+        if let Some(input) = replacement {
+            check_input(input)?;
+            check_slash(input)?;
+            if !self.may_work(caller, &rec) {
+                return Err(self.work_access_error(caller, &rec));
+            }
+            let acct = self.accounts(caller);
+            self.refuse_past(&acct)?;
+        }
+        Ok(
+            (rec.backend == "claude" && rec.turn.is_active() && rec.drive_active)
+                .then_some(rec.drive_turn),
+        )
+    }
+
     fn interrupt_call(
         &mut self,
         caller: &str,
