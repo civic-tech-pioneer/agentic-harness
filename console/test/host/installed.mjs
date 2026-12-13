@@ -341,8 +341,48 @@ try {
     assert(askView.diff && askView.timeLeft && askView.input, `AGT-F-14/15/42/49: the ask shows its diff, input and time left: ${JSON.stringify(askView)}`);
     await alice.eval(consolePage, `(${allowOnce}).click(); null`);
     await until("reply after tool approval", async () => await includes(alice, "The tool answer arrived.") && await idle(alice));
+    // The transcript windows old rows out of the DOM. Observe the first entry before it can scroll away.
+    await alice.eval(consolePage, `window.__s480FirstEntrySeen = false;
+      window.__s480FirstEntryObserver?.disconnect();
+      window.__s480FirstEntryObserver = new MutationObserver(() => {
+        if (document.body.textContent.includes("entry 1 ")) window.__s480FirstEntrySeen = true;
+      });
+      window.__s480FirstEntryObserver.observe(document.body, { childList: true, subtree: true, characterData: true }); null`);
     await send(alice, "start the long turn");
-    await until("first part of the long turn", () => includes(alice, "entry 1 "));
+    try {
+      await until("first part of the long turn", () => alice.eval(consolePage,
+        'window.__s480FirstEntrySeen || document.body.textContent.includes("entry 1 ")'));
+      await alice.eval(consolePage, "window.__s480FirstEntryObserver.disconnect(); null");
+    } catch (error) {
+      const page = await alice.eval(consolePage, "document.body.innerText").catch((e) => `page unavailable: ${e}`);
+      const firstSeen = await alice.eval(consolePage, "window.__s480FirstEntrySeen").catch((e) => `observer unavailable: ${e}`);
+      // The app driver evaluates JavaScript synchronously. Store the async calls' result for a later probe.
+      await alice.eval(consolePage, `window.__s480diagnostic = null;
+        (async () => {
+          const call = (fn, args) => window.watane.call(fn, args).catch(e => ({ error: String(e) }));
+          const listed = await call("sessions.list", { after: null, max: 64 });
+          const sessions = Array.isArray(listed?.ok) ? listed.ok : Array.isArray(listed) ? listed : [];
+          const session = sessions.find(s => s.title?.includes("hello from the installed console"))?.id ?? sessions[0]?.id;
+          return { listed, session,
+            read: session ? await call("sessions.read", { session, after: 0, before: null, max: 32 }) : null,
+            queued: session ? await call("sessions.queued", { session }) : null };
+        })().then(value => { window.__s480diagnostic = { value }; },
+          e => { window.__s480diagnostic = { error: String(e) }; }); null`)
+        .catch(() => {});
+      const state = await until("diagnostic reads", () => alice.eval(consolePage, "window.__s480diagnostic"), 3000)
+        .catch((e) => ({ error: String(e) }));
+      const wire = await readFile(join(work, "fake-claude.log"), "utf8").catch(() => "");
+      const log = wire.split("\n").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+      const fakeInput = log.flatMap(({ stdin }) => {
+        if (!stdin) return [];
+        try {
+          const item = JSON.parse(stdin);
+          return [{ type: item.type, user: item.type === "user" ? item.message?.content : undefined,
+            control: item.request?.subtype, decision: item.response?.response?.behavior }];
+        } catch { return [{ type: "unreadable stdin" }]; }
+      }).slice(-16);
+      throw new Error(`${error.message}\nFIRST ENTRY OBSERVED ${firstSeen}\nPAGE ${page}\nSTATE ${JSON.stringify(state)?.slice(-8000)}\nFAKE launches=${log.filter((row) => row.args).length} errors=${JSON.stringify(log.filter((row) => row.error).map((row) => row.error))} stdin=${JSON.stringify(fakeInput)}`, { cause: error });
+    }
     await alice.eval(consolePage, "document.querySelector('.wa-stop').click(); null");
     await until("interrupted turn back at Idle", () => idle(alice));
     const wire = await readFile(join(work, "fake-claude.log"), "utf8");
