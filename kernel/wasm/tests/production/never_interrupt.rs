@@ -9,6 +9,8 @@ use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
 struct Mod;
 static INTERRUPT_STARTED: AtomicBool = AtomicBool::new(false);
 static INTERRUPT_DROPPED: AtomicBool = AtomicBool::new(false);
+static HOLD: AtomicBool = AtomicBool::new(false);
+static HOLD_READY: AtomicBool = AtomicBool::new(false);
 
 struct InterruptGuard;
 impl Drop for InterruptGuard {
@@ -21,8 +23,9 @@ impl Guest for Mod {
     async fn start(
         _request: String,
         _launch: String,
-        _input: String,
+        input: String,
     ) -> Result<Started, StartError> {
+        HOLD.store(input.contains("hold-interrupt"), Ordering::SeqCst);
         Ok(Started {
             session: "stalled".into(),
             direct: true,
@@ -36,9 +39,15 @@ impl Guest for Mod {
     async fn events(_session: String) -> StreamReader<Vec<u8>> {
         let (mut writer, reader) = wit_stream::new();
         drop(spawn_local(async move {
-            let _ = writer
-                .write_one(br#"{"type":"error","code":"forced"}"#.to_vec())
-                .await;
+            if HOLD.load(Ordering::SeqCst) {
+                let _ = writer.write_one(br#"{"type":"system","subtype":"init","session_id":"5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b12"}"#.to_vec()).await;
+                HOLD_READY.store(true, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            } else {
+                let _ = writer
+                    .write_one(br#"{"type":"error","code":"forced"}"#.to_vec())
+                    .await;
+            }
         }));
         reader
     }
@@ -55,7 +64,13 @@ impl Guest for Mod {
         std::future::pending().await
     }
     // Test probe: success means the pending interrupt was started and survives.
-    async fn compact(_session: String) -> Result<(), SessionError> {
+    async fn compact(session: String) -> Result<(), SessionError> {
+        if session == "hold-ready" {
+            return HOLD_READY
+                .load(Ordering::SeqCst)
+                .then_some(())
+                .ok_or(SessionError::NotYours);
+        }
         if INTERRUPT_STARTED.load(Ordering::SeqCst) && !INTERRUPT_DROPPED.load(Ordering::SeqCst) {
             Ok(())
         } else {

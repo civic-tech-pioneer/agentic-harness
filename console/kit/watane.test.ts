@@ -122,6 +122,21 @@ describe("S425-17 direct async attachment", () => {
 });
 
 describe("S425-18 async turns", () => {
+  it("s480_r1_first_ask_waits_for_the_page_reader_before_drive", async () => {
+    const f = fakeWatane({
+      "sessions.start": () => ({ ok: "s1" }),
+      "owner-reader.attach": () => ({ reader: 1, body: { stream: "st" } }),
+      "sessions.drive": () => ({ ok: null }),
+    });
+    const k = wataneKernel(f.w);
+    expect(await k.start("k", "p", "{}", "hello")).toBe("s1");
+    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start"]);
+    const opening = k.attach("s1", 0, noop, noop);
+    await Promise.resolve();
+    f.push(direct("st", 1, synced(1)));
+    expect(await opening).toEqual({ ok: true });
+    await vi.waitFor(() => expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start", "owner-reader.attach", "sessions.drive"]));
+  });
   it("ac1_drives_the_first_turn_after_start", async () => {
     const f = fakeWatane({ "sessions.start": () => ({ ok: "s1" }), "sessions.drive": () => ({ ok: null }) });
     const id = await wataneKernel(f.w).start("k", "p", "{}", "hello");

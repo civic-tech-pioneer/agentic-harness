@@ -8,6 +8,15 @@ use agent_kernel::offers::OfferInfo;
 use agent_kernel::{Host, Kernel, KernelError, Outcome, Refusal, SinkOutcome, State, StreamError};
 use serde_json::Value;
 
+/// Host channel and durable claim used by owner-reader.attach. Kept in this
+/// host-independent module so owner isolation is checked without a page shim.
+pub fn attachment_key(_owner: &str) -> String {
+    "sessions/owner".into()
+}
+pub fn attachment_state_key(_owner: &str) -> String {
+    "reader/owner".into()
+}
+
 /// One pending provider-start poll and its heartbeat/Stop checkpoint hook.
 pub async fn start_tick<R, E>(
     ready: impl std::future::Future<Output = R> + Unpin,
@@ -654,6 +663,17 @@ mod s170_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn s480_f1_1_owner_reader_channels_do_not_cross_owners() {
+        assert_ne!(
+            super::attachment_key("page"),
+            super::attachment_key("local/c5client")
+        );
+        assert_ne!(
+            super::attachment_state_key("page"),
+            super::attachment_state_key("local/c5client")
+        );
+    }
     use super::*;
 
     #[test]
