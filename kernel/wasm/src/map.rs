@@ -17,6 +17,23 @@ pub fn attachment_state_key(owner: &str) -> String {
     format!("reader/{owner}")
 }
 
+/// Finish only the durable page drive owned by this claim. Refresh the host snapshot
+/// before comparing it: another invocation may have committed a replacement.
+pub fn finish_page_drive_claim(
+    claim: &str,
+    clear_local: impl FnOnce(),
+    commit: impl FnOnce() -> bool,
+    stored_claim: impl FnOnce() -> Option<String>,
+    delete: impl FnOnce(),
+) -> bool {
+    clear_local();
+    if !commit() || stored_claim().as_deref() != Some(claim) {
+        return false;
+    }
+    delete();
+    true
+}
+
 /// One pending provider-start poll and its heartbeat/Stop checkpoint hook.
 pub async fn start_tick<R, E>(
     ready: impl std::future::Future<Output = R> + Unpin,
@@ -663,6 +680,49 @@ mod s170_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn s503_ac1_stale_page_drive_snapshot_never_deletes_new_claim() {
+        use std::cell::{Cell, RefCell};
+        let durable = RefCell::new(Some("new".to_string()));
+        let snapshot = RefCell::new(Some("old".to_string()));
+        let local = Cell::new(true);
+        let deleted = Cell::new(false);
+        let cancelled = super::finish_page_drive_claim(
+            "old",
+            || local.set(false),
+            || {
+                *snapshot.borrow_mut() = durable.borrow().clone();
+                true
+            },
+            || snapshot.borrow().clone(),
+            || {
+                deleted.set(true);
+                *durable.borrow_mut() = None
+            },
+        );
+        assert!(!local.get());
+        assert!(
+            !deleted.get(),
+            "a stale snapshot must not delete the newer drive"
+        );
+        assert!(!cancelled, "the newer drive keeps its timer");
+        assert_eq!(durable.borrow().as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn s503_ac2_finishing_after_watch_removes_local_claim() {
+        use std::cell::Cell;
+        let local = Cell::new(true);
+        let cancelled = super::finish_page_drive_claim(
+            "old",
+            || local.set(false),
+            || true,
+            || None,
+            || panic!("no delete"),
+        );
+        assert!(!local.get());
+        assert!(!cancelled);
+    }
     #[test]
     fn s480_f1_1_owner_reader_channels_do_not_cross_owners() {
         assert_ne!(
