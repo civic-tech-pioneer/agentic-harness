@@ -35,6 +35,7 @@ export function wataneKernel(w: Watane): Kernel {
   const held = new Map<string, Held>();
   const readers = new Map<string, number>();
   const driving = new Map<string, { running: boolean; queued: boolean }>();
+  const pendingStarts = new Set<string>();
   let pending = 0;
 
   // A queued say belongs to the next turn. Keep one waiter for it until the current drive
@@ -190,8 +191,20 @@ export function wataneKernel(w: Watane): Kernel {
         const direct = typeof value === "object" && value !== null && typeof (value as { stream?: unknown }).stream === "string";
         const stream = direct ? (value as { stream: string }).stream : value;
         if (typeof stream !== "string") throw fail("unreadable", "sessions.attach: the stream id is not a string");
-        return await new Promise<{ ok: true } | { behind: number }>((resolve, reject) => {
-          const s: Live = { last: 0, onMessage, onEnd, direct, hosted: typeof id === "object" && id !== null && "reader" in id && (id as {reader: unknown}).reader !== 0, ...(direct ? { first: resolve } : {}) };
+        const opened = await new Promise<{ ok: true } | { behind: number }>((resolve, reject) => {
+          const received = (json: string) => {
+            onMessage(json);
+            // A reloaded page can inherit an awaiting first turn. This current
+            // state is delivered only after the host accepts the reader record.
+            try {
+              const state = JSON.parse(json)?._meta?.watane;
+              if (state?.type === "turn" && state.state?.state === "idle" && state.state?.stop?.kind === "awaiting-drive" && !driving.has(session)) {
+                pendingStarts.delete(session);
+                scheduleDrive(session);
+              }
+            } catch { /* the reducer handles unreadable items */ }
+          };
+          const s: Live = { last: 0, onMessage: received, onEnd, direct, hosted: typeof id === "object" && id !== null && "reader" in id && (id as {reader: unknown}).reader !== 0, ...(direct ? { first: resolve } : {}) };
           live.set(stream, s); ended.delete(stream);
           if (direct) s.firstTimer = setTimeout(() => {
             if (live.get(stream) !== s || !s.first) return;
@@ -207,6 +220,8 @@ export function wataneKernel(w: Watane): Kernel {
           }
           if (!direct) resolve({ ok: true });
         });
+        if ("ok" in opened && pendingStarts.delete(session) && !driving.has(session)) scheduleDrive(session);
+        return opened;
       } finally {
         if (--pending === 0) held.clear();
       }
@@ -225,7 +240,7 @@ export function wataneKernel(w: Watane): Kernel {
       const fn = folder === undefined ? "sessions.start" : "sessions.start-in-folder";
       const r = await call(fn, { key, profile, overlay, input, ...(folder === undefined ? {} : { folder }) });
       if (typeof r !== "string") throw fail("unreadable", `${fn}: the session id is not a string`);
-      scheduleDrive(r);
+      pendingStarts.add(r);
       return r;
     },
     async profiles() {

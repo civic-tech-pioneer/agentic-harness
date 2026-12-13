@@ -138,20 +138,25 @@ describe("S425-18 async turns", () => {
     await vi.waitFor(() => expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start", "owner-reader.attach", "sessions.drive"]));
   });
   it("ac1_drives_the_first_turn_after_start", async () => {
-    const f = fakeWatane({ "sessions.start": () => ({ ok: "s1" }), "sessions.drive": () => ({ ok: null }) });
-    const id = await wataneKernel(f.w).start("k", "p", "{}", "hello");
+    const f = fakeWatane({ "sessions.start": () => ({ ok: "s1" }), "owner-reader.attach": () => ({ ok: "st" }), "sessions.drive": () => ({ ok: null }) });
+    const k = wataneKernel(f.w);
+    const id = await k.start("k", "p", "{}", "hello");
     expect(id).toBe("s1");
-    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start", "sessions.drive"]);
+    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start"]);
+    await k.attach(id, 0, noop, noop);
+    expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start", "owner-reader.attach", "sessions.drive"]);
   });
   it("ac1_a_queued_say_drives_after_the_current_turn", async () => {
     let finish!: (value: unknown) => void;
     const f = fakeWatane({
       "sessions.start": () => ({ ok: "s1" }),
+      "owner-reader.attach": () => ({ ok: "st" }),
       "sessions.say": () => ({ ok: 2 }),
       "sessions.drive": () => new Promise((resolve) => { finish = resolve; }),
     });
     const k = wataneKernel(f.w);
     await k.start("k", "p", "{}", "first");
+    await k.attach("s1", 0, noop, noop);
     await k.say("s1", "k2", "second");
     expect(f.calls.filter((c) => c.fn === "sessions.drive")).toHaveLength(1);
     finish({ ok: null });

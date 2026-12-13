@@ -35,6 +35,7 @@ struct Export;
 thread_local! {
     static ACCESS_LEASES: RefCell<HashMap<String, AbortHandle>> = RefCell::new(HashMap::new());
     static ACTIVE_ROLES: RefCell<HashMap<String, (String, u64)>> = RefCell::new(HashMap::new());
+    static ACTIVE_PAGE_DRIVES: RefCell<HashMap<String, (String, u64)>> = RefCell::new(HashMap::new());
     // The async drive owns the provider id. A concurrent Stop must address this launch's id,
     // not the Claude UUID (or a provider id from an earlier turn).
     static LIVE_CLAUDE: RefCell<HashMap<String, LiveClaude>> = RefCell::new(HashMap::new());
@@ -86,6 +87,24 @@ fn live_claude_end(session: &str, turn: u64, provider: &str) -> bool {
     })
 }
 
+/// Clear the Stop fence even when the caller drops the interrupt future.
+struct StopPending {
+    session: String,
+    provider: String,
+}
+
+impl Drop for StopPending {
+    fn drop(&mut self) {
+        LIVE_CLAUDE.with(|live| {
+            if let Some(p) = live.borrow_mut().get_mut(&self.session) {
+                if p.provider == self.provider {
+                    p.stopping = false;
+                }
+            }
+        });
+    }
+}
+
 async fn claude_checkpoint(
     owner: &str,
     session: &str,
@@ -114,6 +133,16 @@ static NEXT_ROLE_CLAIM: AtomicU64 = AtomicU64::new(1);
 struct RoleLive {
     owner: String,
     key: String,
+    session: String,
+    turn: u64,
+    generation: u64,
+    claim: String,
+    beat_ms: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PageDriveLive {
+    owner: String,
     session: String,
     turn: u64,
     generation: u64,
@@ -172,6 +201,7 @@ fn role_live_begin(
 }
 
 fn role_live_beat(session: &str) -> Result<(), sessions::Error> {
+    page_drive_beat(session)?;
     let active = ACTIVE_ROLES.with(|roles| roles.borrow().get(session).cloned());
     let Some((claim, last_beat)) = active else {
         return Ok(());
@@ -247,6 +277,119 @@ fn role_timer_fired(id: &str) {
     let _ =
         run(|k| k.role_turn_finish_step(&live.owner, &live.key, session, live.turn, Err(failure)));
     let _ = state::delete(&role_live_key(session));
+    let _ = state::commit();
+}
+
+fn page_drive_key(session: &str) -> String {
+    format!("page-drive/{session}")
+}
+fn page_drive_timer(session: &str, claim: &str) -> String {
+    format!("page-drive-watch/{session}/{claim}")
+}
+
+fn page_drive_begin(owner: &str, session: &str, turn: u64) -> Result<(), sessions::Error> {
+    let generation = host_info::generation()
+        .map_err(|e| sessions::Error::Backend(format!("drive generation: {e:?}")))?;
+    let claim = format!(
+        "{generation}-{}",
+        NEXT_ROLE_CLAIM.fetch_add(1, Ordering::Relaxed)
+    );
+    let live = PageDriveLive {
+        owner: owner.into(),
+        session: session.into(),
+        turn,
+        generation,
+        claim: claim.clone(),
+        beat_ms: clock_ms(),
+    };
+    let bytes = serde_json::to_vec(&live)
+        .map_err(|e| sessions::Error::Backend(format!("drive claim: {e}")))?;
+    state::put(&page_drive_key(session), &bytes)
+        .map_err(|e| sessions::Error::Backend(format!("drive claim: {e:?}")))?;
+    state::commit().map_err(|e| sessions::Error::Backend(format!("drive claim: {e:?}")))?;
+    timers::after(&page_drive_timer(session, &claim), 1_000)
+        .map_err(|e| sessions::Error::Backend(format!("drive timer: {e:?}")))?;
+    ACTIVE_PAGE_DRIVES.with(|drives| {
+        drives
+            .borrow_mut()
+            .insert(session.into(), (claim, clock_ms()));
+    });
+    Ok(())
+}
+
+fn page_drive_beat(session: &str) -> Result<(), sessions::Error> {
+    let active = ACTIVE_PAGE_DRIVES.with(|drives| drives.borrow().get(session).cloned());
+    let Some((claim, last_beat)) = active else {
+        return Ok(());
+    };
+    if clock_ms().saturating_sub(last_beat) < 500 {
+        return Ok(());
+    }
+    state::commit().map_err(|e| sessions::Error::Backend(format!("drive heartbeat: {e:?}")))?;
+    let Some(bytes) = state::get(&page_drive_key(session))
+        .map_err(|e| sessions::Error::Backend(format!("drive heartbeat: {e:?}")))?
+    else {
+        return Ok(());
+    };
+    let mut live: PageDriveLive = serde_json::from_slice(&bytes)
+        .map_err(|e| sessions::Error::Backend(format!("drive heartbeat: {e}")))?;
+    if live.claim != claim {
+        return Ok(());
+    }
+    live.beat_ms = clock_ms();
+    let bytes = serde_json::to_vec(&live)
+        .map_err(|e| sessions::Error::Backend(format!("drive heartbeat: {e}")))?;
+    state::put(&page_drive_key(session), &bytes)
+        .map_err(|e| sessions::Error::Backend(format!("drive heartbeat: {e:?}")))?;
+    state::commit().map_err(|e| sessions::Error::Backend(format!("drive heartbeat: {e:?}")))?;
+    ACTIVE_PAGE_DRIVES.with(|drives| {
+        if let Some((current, last)) = drives.borrow_mut().get_mut(session) {
+            if current == &claim {
+                *last = live.beat_ms;
+            }
+        }
+    });
+    Ok(())
+}
+
+fn page_drive_finish(session: &str) {
+    let claim = ACTIVE_PAGE_DRIVES
+        .with(|drives| drives.borrow_mut().remove(session).map(|(claim, _)| claim));
+    let _ = state::delete(&page_drive_key(session));
+    let _ = state::commit();
+    if let Some(claim) = claim {
+        let _ = timers::cancel(&page_drive_timer(session, &claim));
+    }
+}
+
+fn page_drive_timer_fired(id: &str) {
+    let Some((session, claim)) = id
+        .strip_prefix("page-drive-watch/")
+        .and_then(|part| part.split_once('/'))
+    else {
+        return;
+    };
+    if state::commit().is_err() {
+        return;
+    }
+    let Ok(Some(bytes)) = state::get(&page_drive_key(session)) else {
+        return;
+    };
+    let Ok(live) = serde_json::from_slice::<PageDriveLive>(&bytes) else {
+        return;
+    };
+    if live.session != session
+        || live.claim != claim
+        || host_info::generation().ok() != Some(live.generation)
+    {
+        return;
+    }
+    if clock_ms().saturating_sub(live.beat_ms) < 2_000 {
+        let _ = timers::after(id, 1_000);
+        return;
+    }
+    finish_drive(&live.owner, session, live.turn, DriveOutcome::Interrupted);
+    let _ = state::delete(&page_drive_key(session));
     let _ = state::commit();
 }
 
@@ -645,6 +788,29 @@ fn finish_drive(owner: &str, session: &str, turn: u64, outcome: DriveOutcome) {
     let _ = run_client(|k| k.drive_end(owner, session, turn, outcome));
 }
 
+/// A host may drop the drive future when its page connection closes, without
+/// polling `caller.on-cancel` again. Release the durable turn and provider slot
+/// at that boundary as well as on the ordinary cancellation path.
+struct DriveDrop {
+    owner: String,
+    session: String,
+    turn: u64,
+    finished: bool,
+}
+
+impl Drop for DriveDrop {
+    fn drop(&mut self) {
+        if !self.finished {
+            finish_drive(
+                &self.owner,
+                &self.session,
+                self.turn,
+                DriveOutcome::Interrupted,
+            );
+        }
+    }
+}
+
 /// Keep an awaited host operation fenced by cancellation and the native Stop.
 async fn await_step<T>(
     operation: impl Future<Output = T>,
@@ -741,8 +907,8 @@ fn attachment_claim(session: &str, reader: u64) -> String {
 
 /// The host accepts a reader only after the page receives its attachment record.
 /// A zero-byte nonblocking write verifies its current generation at the ask itself.
-async fn owner_reader_present(session: &str) -> bool {
-    let Ok(Some(bytes)) = state::get(&attachment_state_key(session)) else {
+async fn owner_reader_present(owner: &str, session: &str) -> bool {
+    let Ok(Some(bytes)) = state::get(&attachment_state_key(owner)) else {
         return false;
     };
     let claim = std::str::from_utf8(&bytes).unwrap_or("");
@@ -752,7 +918,7 @@ async fn owner_reader_present(session: &str) -> bool {
     else {
         return false;
     };
-    reader_stream::write(attachment_key(session), reader, Vec::new(), 0)
+    reader_stream::write(attachment_key(owner), reader, Vec::new(), 0)
         .await
         .is_ok()
 }
@@ -1030,7 +1196,7 @@ async fn drive_claude(
                     };
                 }
                 let present = if matches!(&event, ProviderEvent::Out(out) if out.entry.as_ref().is_some_and(|e| e.kind == Kind::Ask)) {
-                    owner_reader_present(session).await
+                    owner_reader_present(owner, session).await
                 } else { false };
                 let called = run_client(|k| {
                     k.drive_claude_event_with_owner(owner, session, turn, event, present)
@@ -1491,6 +1657,23 @@ async fn drive_intent(
     intent: &agent_kernel::DriveIntent,
 ) -> Result<(), sessions::Error> {
     let session = &intent.session;
+    let mut drop_guard = DriveDrop {
+        owner: owner.into(),
+        session: session.clone(),
+        turn: intent.turn,
+        finished: false,
+    };
+    if owner == "page" {
+        if let Err(error) = page_drive_begin(owner, session, intent.turn) {
+            finish_drive(
+                owner,
+                session,
+                intent.turn,
+                DriveOutcome::Failed(format!("{error:?}")),
+            );
+            return Err(error);
+        }
+    }
     let result = match intent.backend {
         Backend::Claude => drive_claude(owner, intent).await,
         Backend::Openai => drive_openai(owner, intent).await,
@@ -1502,6 +1685,10 @@ async fn drive_intent(
             intent.turn,
             DriveOutcome::Failed(map::drive_error_cause(error)),
         );
+    }
+    drop_guard.finished = true;
+    if owner == "page" {
+        page_drive_finish(session);
     }
     result
 }
@@ -1527,20 +1714,20 @@ async fn attach_owner(session: String, after: u64, caps: String) -> sessions::At
         .ok()
         .and_then(|value| value["detach"].as_u64());
     if let (Ok(_), Some(reader)) = (&snapshot, detach) {
-        let current = state::get(&attachment_state_key(&session)).ok().flatten();
+        let current = state::get(&attachment_state_key(&owner)).ok().flatten();
         if current.as_deref() == Some(attachment_claim(&session, reader).as_bytes()) {
-            let _ = reader_stream::close(&attachment_key(&session));
+            let _ = reader_stream::close(&attachment_key(&owner));
         }
         let (writer, body) = crate::wit_stream::new();
         drop(writer);
         return sessions::Attachment { reader: 0, body };
     }
-    let hosted = if snapshot.is_ok() && !snapshot_only && detach.is_none() {
-        let key = attachment_key(&session);
+    let hosted = if owner == "page" && snapshot.is_ok() && !snapshot_only && detach.is_none() {
+        let key = attachment_key(&owner);
         if reader_stream::open(&key).is_ok() {
             reader_stream::attach(&key).ok().and_then(|attachment| {
                 let bytes = attachment_claim(&session, attachment.reader);
-                state::put(&attachment_state_key(&session), bytes.as_bytes()).ok()?;
+                state::put(&attachment_state_key(&owner), bytes.as_bytes()).ok()?;
                 state::commit().ok()?;
                 Some(attachment)
             })
@@ -1551,7 +1738,7 @@ async fn attach_owner(session: String, after: u64, caps: String) -> sessions::At
         None
     };
     let hosted_reader = hosted.as_ref().map(|a| a.reader);
-    let hosted_key = attachment_key(&session);
+    let hosted_key = attachment_key(&owner);
     let (mut writer, reader) = crate::wit_stream::new();
     drop(spawn_local(async move {
         let reader_active = Cell::new(false);
@@ -1562,7 +1749,7 @@ async fn attach_owner(session: String, after: u64, caps: String) -> sessions::At
                     let failed =
                         write_attachment_item(&hosted_key, reader, bytes, &reader_active).await;
                     if failed {
-                        let current = state::get(&attachment_state_key(&session)).ok().flatten();
+                        let current = state::get(&attachment_state_key(&owner)).ok().flatten();
                         if current.as_deref() == Some(attachment_claim(&session, reader).as_bytes())
                         {
                             let _ = reader_stream::close(&hosted_key);
@@ -1620,7 +1807,7 @@ async fn attach_owner(session: String, after: u64, caps: String) -> sessions::At
                 pin_mut!(tick);
                 if let Either::Right((result, _)) = select(tick, waiting.as_mut()).await {
                     if matches!(result, Ok(reader_stream::End::ReaderGone)) {
-                        let current = state::get(&attachment_state_key(&session)).ok().flatten();
+                        let current = state::get(&attachment_state_key(&owner)).ok().flatten();
                         if current.as_deref()
                             == hosted_reader
                                 .map(|n| attachment_claim(&session, n))
@@ -1904,22 +2091,19 @@ impl sessions::Guest for Export {
         } else {
             None
         };
+        let _pending = provider.as_ref().map(|id| StopPending {
+            session: session.clone(),
+            provider: id.clone(),
+        });
         if let Some(id) = provider.as_ref() {
             // Host 19.3 writes the control request in this awaited operation. Do it while
             // the drive still owns its event reader; committing Idle first can close that
-            // resource before a detached interrupt reaches Claude.
-            if let Err(error) = provider::interrupt(id.clone()).await {
-                LIVE_CLAUDE.with(|live| {
-                    if let Some(p) = live.borrow_mut().get_mut(&session) {
-                        if p.provider == *id {
-                            p.stopping = false;
-                        }
-                    }
-                });
-                return Err(sessions::Error::Backend(format!(
-                    "Claude interrupt: {error:?}"
-                )));
-            }
+            // resource before a detached interrupt reaches Claude. An unacknowledged or
+            // failed write cannot hold Stop past its two-second budget (17, AGT-F-60).
+            let write = provider::interrupt(id.clone());
+            let limit = monotonic_clock::wait_for(1_500_000_000);
+            pin_mut!(write, limit);
+            let _ = select(write, limit).await;
             LIVE_CLAUDE.with(|live| {
                 if let Some(p) = live.borrow_mut().get_mut(&session) {
                     if p.provider == *id {
@@ -1928,19 +2112,9 @@ impl sessions::Guest for Export {
                 }
             });
         }
-        let result = run_client(|k| k.interrupt(&owner, &session, replacement.as_deref()))
+        run_client(|k| k.interrupt(&owner, &session, replacement.as_deref()))
             .map(|_| ())
-            .map_err(map::error);
-        if let Some(id) = provider.as_ref() {
-            LIVE_CLAUDE.with(|live| {
-                if let Some(p) = live.borrow_mut().get_mut(&session) {
-                    if p.provider == *id {
-                        p.stopping = false;
-                    }
-                }
-            });
-        }
-        result
+            .map_err(map::error)
     }
     async fn cancel(session: String) {
         let _ = run_client(|k| k.cancel(&me(), &session));
@@ -2061,6 +2235,10 @@ impl manage::Guest for Export {
 
 impl timer_sink::Guest for Export {
     async fn fired(id: String) {
+        if id.starts_with("page-drive-watch/") {
+            page_drive_timer_fired(&id);
+            return;
+        }
         if id.starts_with("role-watch/") {
             role_timer_fired(&id);
             return;
