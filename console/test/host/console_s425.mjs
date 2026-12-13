@@ -65,6 +65,7 @@ try {
   await page.goto(url);
   await page.locator("textarea[aria-label=Message]").fill("S425 console question");
   await page.locator(".wa-send:enabled").click();
+  await page.locator(".wa-user").filter({ hasText: "S425 console question" }).waitFor(); // F2.1: Alice's seq-0 message shows live
   await until("live fragment before completion", async () =>
     await page.getByText("A live fragment", { exact: false }).count() &&
     await page.locator(".wa-status-word").textContent() !== "Idle"); // AGT-F-8, AGT-F-47
@@ -77,6 +78,7 @@ try {
   await page.getByText("S425 answer complete", { exact: false }).waitFor();
   await until("completed turn", async () => await page.locator(".wa-status-word").textContent() === "Idle");
   await page.reload();
+  await page.locator(".wa-user").filter({ hasText: "S425 console question" }).waitFor(); // F2.1: and after a reload
   await page.getByText("S425 answer complete", { exact: false }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Allow once" }).count(), 0, "AGT-F-15: the answered ask cannot be answered twice after reload");
   const log = readFileSync(join(dirname(preview.home), "claude", "fake-claude.log"), "utf8");

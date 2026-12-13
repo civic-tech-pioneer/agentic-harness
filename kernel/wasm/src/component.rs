@@ -114,6 +114,7 @@ async fn claude_checkpoint(
     // A result/idle emitted in response to that write must not finish the turn before Stop's
     // own call commits idle {interrupted}.
     while live_claude_pending(session, turn) {
+        role_live_beat(session)?;
         let cancelled = caller::on_cancel();
         let tick = monotonic_clock::wait_for(50_000_000);
         pin_mut!(cancelled, tick);
@@ -287,7 +288,7 @@ fn page_drive_timer(session: &str, claim: &str) -> String {
     format!("page-drive-watch/{session}/{claim}")
 }
 
-fn page_drive_begin(owner: &str, session: &str, turn: u64) -> Result<(), sessions::Error> {
+fn page_drive_begin(owner: &str, session: &str, turn: u64) -> Result<String, sessions::Error> {
     let generation = host_info::generation()
         .map_err(|e| sessions::Error::Backend(format!("drive generation: {e:?}")))?;
     let claim = format!(
@@ -312,9 +313,9 @@ fn page_drive_begin(owner: &str, session: &str, turn: u64) -> Result<(), session
     ACTIVE_PAGE_DRIVES.with(|drives| {
         drives
             .borrow_mut()
-            .insert(session.into(), (claim, clock_ms()));
+            .insert(session.into(), (claim.clone(), clock_ms()));
     });
-    Ok(())
+    Ok(claim)
 }
 
 fn page_drive_beat(session: &str) -> Result<(), sessions::Error> {
@@ -352,14 +353,24 @@ fn page_drive_beat(session: &str) -> Result<(), sessions::Error> {
     Ok(())
 }
 
-fn page_drive_finish(session: &str) {
-    let claim = ACTIVE_PAGE_DRIVES
-        .with(|drives| drives.borrow_mut().remove(session).map(|(claim, _)| claim));
+fn page_drive_finish(session: &str, claim: &str) {
+    let active = ACTIVE_PAGE_DRIVES.with(|drives| drives.borrow().get(session).cloned());
+    if !active.as_ref().is_some_and(|(current, _)| current == claim) {
+        return;
+    }
+    let stored = state::get(&page_drive_key(session))
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<PageDriveLive>(&bytes).ok());
+    if !stored.as_ref().is_some_and(|live| live.claim == claim) {
+        return;
+    }
+    ACTIVE_PAGE_DRIVES.with(|drives| {
+        drives.borrow_mut().remove(session);
+    });
     let _ = state::delete(&page_drive_key(session));
     let _ = state::commit();
-    if let Some(claim) = claim {
-        let _ = timers::cancel(&page_drive_timer(session, &claim));
-    }
+    let _ = timers::cancel(&page_drive_timer(session, claim));
 }
 
 fn page_drive_timer_fired(id: &str) {
@@ -1663,17 +1674,22 @@ async fn drive_intent(
         turn: intent.turn,
         finished: false,
     };
-    if owner == "page" {
-        if let Err(error) = page_drive_begin(owner, session, intent.turn) {
-            finish_drive(
-                owner,
-                session,
-                intent.turn,
-                DriveOutcome::Failed(format!("{error:?}")),
-            );
-            return Err(error);
+    let page_claim = if owner == "page" {
+        match page_drive_begin(owner, session, intent.turn) {
+            Ok(claim) => Some(claim),
+            Err(error) => {
+                finish_drive(
+                    owner,
+                    session,
+                    intent.turn,
+                    DriveOutcome::Failed(format!("{error:?}")),
+                );
+                return Err(error);
+            }
         }
-    }
+    } else {
+        None
+    };
     let result = match intent.backend {
         Backend::Claude => drive_claude(owner, intent).await,
         Backend::Openai => drive_openai(owner, intent).await,
@@ -1687,8 +1703,8 @@ async fn drive_intent(
         );
     }
     drop_guard.finished = true;
-    if owner == "page" {
-        page_drive_finish(session);
+    if let Some(claim) = page_claim {
+        page_drive_finish(session, &claim);
     }
     result
 }
@@ -2100,10 +2116,14 @@ impl sessions::Guest for Export {
             // the drive still owns its event reader; committing Idle first can close that
             // resource before a detached interrupt reaches Claude. An unacknowledged or
             // failed write cannot hold Stop past its two-second budget (17, AGT-F-60).
-            let write = provider::interrupt(id.clone());
+            let write = Box::pin(provider::interrupt(id.clone()));
             let limit = monotonic_clock::wait_for(1_500_000_000);
-            pin_mut!(write, limit);
-            let _ = select(write, limit).await;
+            pin_mut!(limit);
+            if let Either::Right((_, pending_write)) = select(write, limit).await {
+                drop(spawn_local(async move {
+                    let _ = pending_write.await;
+                }));
+            }
             LIVE_CLAUDE.with(|live| {
                 if let Some(p) = live.borrow_mut().get_mut(&session) {
                     if p.provider == *id {
