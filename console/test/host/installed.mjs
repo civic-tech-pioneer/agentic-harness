@@ -303,6 +303,8 @@ try {
     { do: "expect-user", contains: "hello from the installed console" },
     { do: "sleep", ms: 1500 },
     { do: "delta", text: "A live fragment" },
+    // A reader may attach after the delta; the completed message makes the fragment durable before the ask.
+    { do: "message", text: "A live fragment" },
     { do: "sleep", ms: 2000 },
     { do: "ask", tool: "Edit", input: { file_path: "s39.txt", old_string: "before", new_string: "after" }, await: true },
     { do: "message", text: "The tool answer arrived." },
