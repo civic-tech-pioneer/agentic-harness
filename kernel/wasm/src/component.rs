@@ -729,11 +729,11 @@ async fn deliver_claude_answers(
     Ok(())
 }
 
-fn attachment_key(_session: &str) -> String {
-    "sessions/owner".into()
+fn attachment_key(owner: &str) -> String {
+    map::attachment_key(owner)
 }
-fn attachment_state_key(_session: &str) -> String {
-    "reader/owner".into()
+fn attachment_state_key(owner: &str) -> String {
+    map::attachment_state_key(owner)
 }
 fn attachment_claim(session: &str, reader: u64) -> String {
     format!("{session}/{reader}")

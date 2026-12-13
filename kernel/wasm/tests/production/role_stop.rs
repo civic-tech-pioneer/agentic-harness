@@ -309,17 +309,19 @@ fn main() {
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .collect::<Vec<_>>()
     };
-    until("interrupt on the resumed provider", || {
-        fake_lines()
-            .iter()
-            .any(|row| {
-                row["stdin"]
-                    .as_str()
-                    .and_then(|line| serde_json::from_str::<Value>(line).ok())
-                    .is_some_and(|line| line["request"]["subtype"] == "interrupt")
-            })
-            .then_some(())
-    });
+    let delivery_deadline = Instant::now() + Duration::from_millis(500);
+    while !fake_lines().iter().any(|row| {
+        row["stdin"]
+            .as_str()
+            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+            .is_some_and(|line| line["request"]["subtype"] == "interrupt")
+    }) {
+        assert!(Instant::now() < delivery_deadline, "Stop returned before Claude received interrupt");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let driven = second.join().expect("resumed drive thread");
+    assert!(driven.get("err").is_some(), "interrupted drive should settle: {driven}");
+    thread::sleep(Duration::from_millis(300)); // catch late duplicate cleanup writes
     let log = fake_lines();
     assert!(
         log.iter().any(|row| row["args"]
@@ -340,7 +342,6 @@ fn main() {
         interrupts, 1,
         "Stop must interrupt the resumed provider exactly once: {log:?}"
     );
-    let _ = second.join();
     println!("F0.ci5 Stop reached the resumed provider exactly once");
 
     // F1.2: a provider stand-in reports failure and its interrupt never
@@ -382,4 +383,67 @@ fn main() {
         probe.get("ok").map(|_| ())
     });
     println!("F1.2 failed role settled without interrupt acknowledgement");
+
+    // F1.3: an active owner's Stop must settle even if the provider never
+    // acknowledges interrupt. The turn and provider slot must be released.
+    let session = call(
+        &stalled_host,
+        "sessions.start",
+        json!({
+            "key":"hold-stop", "profile":"fixture", "overlay":"{}", "input":"hold-interrupt"
+        }),
+    )["ok"]
+        .as_str()
+        .expect("held session")
+        .to_owned();
+    let driven_host = stalled_host.clone();
+    let held_session = session.clone();
+    thread::spawn(move || {
+        let _ = call(
+            &driven_host,
+            "sessions.drive",
+            json!({"session":held_session}),
+        );
+    });
+    until("held provider events", || {
+        stalled_host
+            .call(
+                &Caller::Mod(LocalName::parse("agent").unwrap()),
+                &LocalName::parse("claude-code").unwrap(),
+                "sessions.compact",
+                json!({"session":"hold-ready"}),
+            )
+            .ok()
+            .and_then(|v| v.get("ok").map(|_| ()))
+    });
+    let stop_host = stalled_host.clone();
+    let stop_session = session.clone();
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let result = call(
+            &stop_host,
+            "sessions.interrupt",
+            json!({"session":stop_session,"replacement":null}),
+        );
+        let _ = send.send(result);
+    });
+    let stopped = receive
+        .recv_timeout(Duration::from_secs(3))
+        .expect("AGT-F-60: Stop must not wait on an unacknowledged provider interrupt");
+    assert!(stopped.get("err").is_none(), "{stopped}");
+    let page = call(
+        &stalled_host,
+        "sessions.read",
+        json!({"session":session,"after":0,"before":null,"max":256}),
+    );
+    assert!(
+        page["ok"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
+            .any(|entry| entry["kind"] == "turn" && entry["body"]["stop"]["kind"] == "interrupted"),
+        "Stop did not commit idle interrupted: {page}"
+    );
+    println!("F1.3 Stop settled without provider interrupt acknowledgement");
 }
