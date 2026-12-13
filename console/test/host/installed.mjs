@@ -304,7 +304,8 @@ try {
   const fakeSession = "5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b11";
   const longTurn = [
     { do: "expect-user", contains: "start the long turn" },
-    { do: "long-turn", entries: 200, "every-ms": 100 },
+    // A generous finite cap keeps the fake alive for Stop even on a slow installed runner.
+    { do: "long-turn", entries: 1200, "every-ms": 100 },
   ];
   await writeFile(join(work, "fake-claude.json"), JSON.stringify({ init: { session_id: fakeSession }, steps: [
     { do: "expect-user", contains: "hello from the installed console" },
@@ -397,14 +398,44 @@ try {
     for (const args of launches.slice(1)) {
       assert(args.includes(`--resume=${fakeSession}`), `later Claude launch must resume the first session: ${JSON.stringify(args)}`);
     }
-    await alice.eval(consolePage, "document.querySelector('.wa-stop').click(); null");
-    await until("interrupted turn back at Idle", () => idle(alice));
-    const wire = await readFile(join(work, "fake-claude.log"), "utf8");
-    const received = wire.trim().split("\n").map(JSON.parse)
-      .filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin));
-    assert(received.some(({ request }) => request?.subtype === "interrupt"), "Claude must receive Stop");
-    assert.equal(received.filter(({ response }) => response?.response?.behavior === "allow").length, 1,
-      "AGT-F-15: Claude must receive exactly one tool approval");
+    // The page can show Idle before the live drive has sent Claude's interrupt. Check that
+    // Stop was clicked during a running turn, then await the separate provider-side effect.
+    const beforeStop = await alice.eval(consolePage, `(() => {
+      const state = document.querySelector('.wa-status')?.dataset.state;
+      const button = document.querySelector('.wa-stop');
+      if (state !== 'running' || !button || button.disabled) return { state, clicked: false };
+      button.click(); return { state, clicked: true };
+    })()`);
+    const fakeRows = async () => (await readFile(join(work, "fake-claude.log"), "utf8").catch(() => ""))
+      .split("\n").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+    try {
+      assert.deepEqual(beforeStop, { state: "running", clicked: true }, "Stop must be clicked during the long turn");
+      await until("interrupted turn back at Idle", () => idle(alice));
+      await until("Claude to receive Stop", async () => (await fakeRows()).some(({ stdin }) => {
+        if (!stdin) return false;
+        try { return JSON.parse(stdin).request?.subtype === "interrupt"; } catch { return false; }
+      }));
+      const received = (await fakeRows()).filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin));
+      assert(received.some(({ request }) => request?.subtype === "interrupt"), "Claude must receive Stop");
+      assert.equal(received.filter(({ response }) => response?.response?.behavior === "allow").length, 1,
+        "AGT-F-15: Claude must receive exactly one tool approval");
+    } catch (error) {
+      const log = (await fakeRows()).filter(({ args, stdin, error }) => args || stdin || error);
+      await alice.eval(consolePage, `window.__s480StopDiagnostic = null;
+        (async () => {
+          const call = (fn, args) => window.watane.call(fn, args).catch(e => ({ error: String(e) }));
+          const listed = await call('sessions.list', { after: null, max: 64 });
+          const session = listed?.ok?.[0]?.id;
+          if (!session) return { listed };
+          const first = await call('sessions.read', { session, after: 0, before: null, max: 1 });
+          const last = first?.ok?.last ?? 0;
+          return { session, last, tail: await call('sessions.read', { session, after: Math.max(0, last - 20), before: null, max: 20 }) };
+        })().then(value => { window.__s480StopDiagnostic = { value }; },
+          e => { window.__s480StopDiagnostic = { error: String(e) }; }); null`).catch(() => {});
+      const session = await until("Stop diagnostic reads", () => alice.eval(consolePage, "window.__s480StopDiagnostic"), 3000)
+        .catch((e) => ({ error: String(e) }));
+      throw new Error(`${error.message}\nBEFORE STOP ${JSON.stringify(beforeStop)}\nFAKE LAUNCH AND FULL STDIN LOG ${JSON.stringify(log)}\nSESSION LAST ENTRIES ${JSON.stringify(session)}`, { cause: error });
+    }
 
     await alice.quit();
     alice = startApp(aliceHome);
