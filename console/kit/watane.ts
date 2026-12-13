@@ -97,7 +97,7 @@ export function wataneKernel(w: Watane): Kernel {
       const body = directValue(m.value);
       if (body !== undefined) {
         if (s) deliverDirect(id, s, { seq: Number.isSafeInteger(m.seq) ? m.seq : s.last + 1, body });
-        else hold(id, (h) => { if (h.end === undefined && h.items.length < HOLD_MAX) h.items.push({ seq: Number.isSafeInteger(m.seq) ? m.seq : (h.items.at(-1)?.seq ?? 0) + 1, body }); });
+        else hold(id, (h) => { if (h.end === undefined && h.items.length < HOLD_MAX) h.items.push({ seq: Number.isSafeInteger(m.seq) ? m.seq : (h.items.at(-1)?.seq ?? -1) + 1, body }); });
       } else if (Array.isArray(m.items)) {
         if (s) deliver(id, s, m.items);
         else hold(id, (h) => { if (h.end === undefined) for (const it of m.items) if (h.items.length < HOLD_MAX) h.items.push(it); });
@@ -204,7 +204,7 @@ export function wataneKernel(w: Watane): Kernel {
               }
             } catch { /* the reducer handles unreadable items */ }
           };
-          const s: Live = { last: 0, onMessage: received, onEnd, direct, hosted: typeof id === "object" && id !== null && "reader" in id && (id as {reader: unknown}).reader !== 0, ...(direct ? { first: resolve } : {}) };
+          const s: Live = { last: direct ? -1 : 0, onMessage: received, onEnd, direct, hosted: typeof id === "object" && id !== null && "reader" in id && (id as {reader: unknown}).reader !== 0, ...(direct ? { first: resolve } : {}) };
           live.set(stream, s); ended.delete(stream);
           if (direct) s.firstTimer = setTimeout(() => {
             if (live.get(stream) !== s || !s.first) return;

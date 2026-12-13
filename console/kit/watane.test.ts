@@ -17,7 +17,7 @@ describe("in-band errors as the kernel writes them", () => {
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
-    f.push(direct("st", 1, kernelError({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
+    f.push(direct("st", 0, kernelError({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
     f.push({ type: "stream-end", stream: "st" });
     expect(await opened).toEqual({ behind: 300 });
     expect(got).toEqual([]);
@@ -27,7 +27,7 @@ describe("in-band errors as the kernel writes them", () => {
     const got: string[] = []; const ends: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), (r) => ends.push(r));
     await Promise.resolve();
-    f.push(direct("st", 1, kernelError({ type: "error", code: "not-owner", message: "not-owner: the caller does not own this session" })));
+    f.push(direct("st", 0, kernelError({ type: "error", code: "not-owner", message: "not-owner: the caller does not own this session" })));
     await opened;
     expect(got).toEqual([]);
     expect(ends[0]).toMatch(/^not-owner/);
@@ -40,9 +40,9 @@ describe("S425-17 direct async attachment", () => {
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
-    f.push(direct("st", 1, entry(1, "one")));
-    f.push(direct("st", 1, entry(1, "one")));
-    f.push(direct("st", 2, synced(1)));
+    f.push(direct("st", 0, entry(1, "one")));
+    f.push(direct("st", 0, entry(1, "one")));
+    f.push(direct("st", 1, synced(1)));
     expect(await opened).toEqual({ ok: true });
     expect(got).toEqual([entry(1, "one"), synced(1)]);
   });
@@ -51,7 +51,7 @@ describe("S425-17 direct async attachment", () => {
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
-    f.push(direct("st", 1, kernelError({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
+    f.push(direct("st", 0, kernelError({ type: "error", code: "behind", message: "Read pages before attaching", through: 300 })));
     expect(await opened).toEqual({ behind: 300 });
     expect(got).toEqual([]);
   });
@@ -60,9 +60,9 @@ describe("S425-17 direct async attachment", () => {
     const ends: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, noop, (reason) => ends.push(reason));
     await Promise.resolve();
-    f.push(direct("st", 1, synced(0)));
+    f.push(direct("st", 0, synced(0)));
     await opened;
-    f.push(direct("st", 2, kernelError({ type: "error", code: "consent-refused", message: "workspace consent withdrawn" })));
+    f.push(direct("st", 1, kernelError({ type: "error", code: "consent-refused", message: "workspace consent withdrawn" })));
     expect(ends).toEqual(["consent-refused: workspace consent withdrawn"]);
   });
   it("ac1_reattaches_after_a_replaced_page_connection", async () => {
@@ -70,7 +70,7 @@ describe("S425-17 direct async attachment", () => {
     const ends: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, noop, (reason) => ends.push(reason));
     await Promise.resolve();
-    f.push(direct("st", 1, synced(0)));
+    f.push(direct("st", 0, synced(0)));
     await opened;
     f.push({ type: "connection", id: "new", previous: "old" });
     expect(ends).toEqual(["gone"]);
@@ -114,14 +114,24 @@ describe("S425-17 direct async attachment", () => {
     let view = emptyView;
     const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
     await vi.waitFor(() => expect(f.calls.some((c) => c.fn === "owner-reader.attach")).toBe(true));
-    f.push(direct("st", 1, synced(0)));
-    f.push(direct("st", 2, JSON.stringify({ _meta: { watane: { type: "turn", state: { state: "idle", stop: { kind: "failed", error: "provider-ended", cause: "consent-refused" } } } } })));
+    f.push(direct("st", 0, synced(0)));
+    f.push(direct("st", 1, JSON.stringify({ _meta: { watane: { type: "turn", state: { state: "idle", stop: { kind: "failed", error: "provider-ended", cause: "consent-refused" } } } } })));
     await vi.waitFor(() => expect(view.turn).toMatchObject({ state: "idle", stop: { cause: "consent-refused" } })); // AGT-F-29
     opened.close();
   });
 });
 
 describe("S425-18 async turns", () => {
+  it("s480_r1_reloaded_page_drives_an_inherited_awaiting_turn_once", async () => {
+    const f = fakeWatane({ "owner-reader.attach": () => ({ reader: 2, body: { stream: "st" } }), "sessions.drive": () => new Promise(() => {}) });
+    const k = wataneKernel(f.w);
+    const opening = k.attach("s1", 0, noop, noop);
+    await Promise.resolve();
+    f.push(direct("st", 0, JSON.stringify({ _meta: { watane: { type: "turn", state: { state: "idle", stop: { kind: "awaiting-drive" } } } } })));
+    f.push(direct("st", 1, synced(1)));
+    expect(await opening).toEqual({ ok: true });
+    await vi.waitFor(() => expect(f.calls.filter((c) => c.fn === "sessions.drive")).toEqual([{ fn: "sessions.drive", args: { session: "s1" } }]));
+  });
   it("s480_r1_first_ask_waits_for_the_page_reader_before_drive", async () => {
     const f = fakeWatane({
       "sessions.start": () => ({ ok: "s1" }),
@@ -133,7 +143,7 @@ describe("S425-18 async turns", () => {
     expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start"]);
     const opening = k.attach("s1", 0, noop, noop);
     await Promise.resolve();
-    f.push(direct("st", 1, synced(1)));
+    f.push(direct("st", 0, synced(1)));
     expect(await opening).toEqual({ ok: true });
     await vi.waitFor(() => expect(f.calls.map((c) => c.fn)).toEqual(["sessions.start", "owner-reader.attach", "sessions.drive"]));
   });
@@ -343,13 +353,13 @@ describe("S480 rc.6 host attachment record", () => {
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
-    f.push(direct("reader-7", 1, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    f.push(direct("reader-7", 0, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
     expect(await opened).toEqual({ ok: true });
     expect(got).toHaveLength(1);
     const ended: string[] = [];
     const again = wataneKernel(f.w).attach("s", 0, noop, (reason) => ended.push(reason));
     await Promise.resolve();
-    f.push(direct("reader-7", 2, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    f.push(direct("reader-7", 1, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
     await again;
     f.push({ type: "stream-end", stream: "reader-7" });
     expect(ended).toEqual(["replaced"]);
@@ -363,9 +373,9 @@ describe("S480 rc.6 host attachment record", () => {
     const hex = [...new TextEncoder().encode(body)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     const half = hex.length / 2;
     const part = (n: number, value: string) => JSON.stringify({ _meta: { watane: { type: "wire-part", n, m: 2, hex: value } } });
-    f.push(direct("reader-8", 1, part(1, hex.slice(0, half))));
+    f.push(direct("reader-8", 0, part(1, hex.slice(0, half))));
     expect(got).toEqual([]);
-    f.push(direct("reader-8", 2, part(2, hex.slice(half))));
+    f.push(direct("reader-8", 1, part(2, hex.slice(half))));
     expect(await opened).toEqual({ ok: true });
     expect(got).toEqual([body]);
   });
@@ -374,7 +384,7 @@ describe("S480 rc.6 host attachment record", () => {
     const kernel = wataneKernel(f.w);
     const opened = kernel.attach("s", 0, noop, noop);
     await Promise.resolve();
-    f.push(direct("reader-7", 1, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    f.push(direct("reader-7", 0, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
     await opened;
     kernel.detach?.("s");
     const detach = f.calls.find((call) => JSON.parse(call.args.caps).detach === 7);
@@ -385,8 +395,8 @@ describe("S480 rc.6 host attachment record", () => {
     const got: string[] = [];
     const opened = wataneKernel(f.w).attach("s", 0, (j) => got.push(j), noop);
     await Promise.resolve();
-    f.push(direct("reader-7", 1, ""));
-    f.push(direct("reader-7", 2, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    f.push(direct("reader-7", 0, ""));
+    f.push(direct("reader-7", 1, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
     expect(await opened).toEqual({ ok: true });
     expect(got).toHaveLength(1);
   });

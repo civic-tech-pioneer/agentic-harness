@@ -13,7 +13,7 @@ describe("regress_S425", () => {
       let n = 0;
       const f = fakeWatane({ "sessions.attach": () => {
         const st = `st${++n}`;
-        setTimeout(() => { f.push(direct(st, 1, notOwner)); f.push({ type: "stream-end", stream: st }); }, 0);
+        setTimeout(() => { f.push(direct(st, 0, notOwner)); f.push({ type: "stream-end", stream: st }); }, 0);
         return { stream: st };
       } });
       let view = emptyView;
@@ -35,7 +35,7 @@ describe("regress_S425", () => {
       let view = emptyView;
       const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
       for (let i = 0; i < 5; i++) await Promise.resolve();
-      f.push(direct("st", 1, JSON.stringify({ _meta: { watane: { type: "error", code: "unknown-session", message: "unknown-session: no session s" } } })));
+      f.push(direct("st", 0, JSON.stringify({ _meta: { watane: { type: "error", code: "unknown-session", message: "unknown-session: no session s" } } })));
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.calls.filter((c) => c.fn === "sessions.attach")).toHaveLength(1);
       expect(view.attachRefusal).toBe("unknown-session: no session s");

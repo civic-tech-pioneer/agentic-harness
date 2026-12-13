@@ -969,7 +969,8 @@ then writes 4.5's `control_request interrupt` to that turn's live provider resou
 commits `idle {interrupted}`. A resumed turn uses its new provider routing id, not the earlier
 resource or the Claude session UUID. The drive keeps its event reader while that write is in
 flight and does not send a second interrupt in cleanup. A failed or unacknowledged
-write is bounded within the 2 s Stop budget of 17; Stop still commits
+write is bounded within the 2 s Stop budget of 17; a timed-out write continues
+as a detached task. Stop still commits
 `idle {interrupted}` and closes the turn (AGT-F-60).
 
 
@@ -1582,6 +1583,8 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   fact to `drive_claude_event_with_owner`. A reader that dropped or was
   replaced cannot authorize the ask. A failed presence probe takes the
   profile's decision or `no-owner` deny; no durable attached bit is trusted.
+  An ask already open when the reader detaches waits for reattach or the host's
+  deadline while its drive lives (AGT-F-59); detach alone ends only that reader.
 - For Claude, rules went in as flags; the broker sees only asks. The kernel's own answer to a Claude ask (the owner's, a session allow, the "no owner attachment" deny above) is kept as a pending answer; its decision entry is written when the ask closes (9.8 rule 4). A session holds at most 64 open asks and checks with the pending answers counted in (9.3); an ask past that is denied at once, `by: kernel`, reason `busy`.
 - **Session allows: scope keys** (the human, 2026-11-21: "Session allows
   use a scope key per tool: a pure scope function turns a call's input into
@@ -2407,6 +2410,7 @@ stage E).
 
 Not protected (S467 R2.2): an unacknowledged detached interrupt may name a reused provider session id after a provider restart; provider ids start again at `p1`.
 Not protected (S467 R2.3): a broken or hostile trusted provider can leave one pending interrupt subtask per failed turn; the kernel does not cap them.
+Not protected (S480 R2.1): after Stop's bounded write times out, a provider that never acknowledges can leave the detached interrupt pending and keep working outside the released slot.
 Not protected (S480 R1.2): a close-time detach racing a fast re-open of the same session can close the newer reader, failing closed until the page attaches again.
 Not protected (S480 R1.3): reader generations rely on host uniqueness across close/open and restarts; each attach rewrites the claim before the page can answer.
 
@@ -3412,7 +3416,9 @@ say (layout, spacing, words).
   folder path stays. The first Send calls `start` for a blank path or
   `start-in-folder` for a picked path. Both take a fresh key. The page accepts its owner-reader attachment before calling `drive(session)`, so an immediate first ask can reach it; Stop
   calls `interrupt` or `cancel`, and dropping the page drive call interrupts
-  that turn. It invokes a new drive after a later `say`. The page
+  that turn. Any owner page connection that opens a session with an inherited
+  `idle {awaiting-drive}` turn starts that provider run once after its reader
+  attaches. It invokes a new drive after a later `say`. The page
   opens the session and displays the picked path from `list`. Without `window.watane` (the
   component tests, `npm run dev`) it opens the scripted fake kernel
   (`console/fake/`), which the page never ships as its kernel when served.

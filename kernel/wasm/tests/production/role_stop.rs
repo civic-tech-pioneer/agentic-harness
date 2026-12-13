@@ -50,6 +50,25 @@ fn seed(home: &Path) {
     txn.commit().unwrap();
 }
 
+fn reserve_other_provider_slots(home: &Path) {
+    let db = Database::open(home.join("state/state.redb")).unwrap();
+    let txn = db.begin_write().unwrap();
+    {
+        let id = blake3::hash(b"local/agent").to_hex()[..32].to_owned();
+        let mut state = txn
+            .open_table(TableDefinition::<&str, &[u8]>::new(
+                format!("s/{id}").as_str(),
+            ))
+            .unwrap();
+        // Seven synthetic streams leave exactly one global slot for the held turn.
+        // Its Stop must release that slot before the next drive can run.
+        state
+            .insert("slots", br#"{"boot":2,"provider":7}"#.as_slice())
+            .unwrap();
+    }
+    txn.commit().unwrap();
+}
+
 fn call(host: &Host, function: &str, args: Value) -> Value {
     host.call(
         &Caller::Mod(LocalName::parse("echo").unwrap()),
@@ -316,11 +335,17 @@ fn main() {
             .and_then(|line| serde_json::from_str::<Value>(line).ok())
             .is_some_and(|line| line["request"]["subtype"] == "interrupt")
     }) {
-        assert!(Instant::now() < delivery_deadline, "Stop returned before Claude received interrupt");
+        assert!(
+            Instant::now() < delivery_deadline,
+            "Stop returned before Claude received interrupt"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     let driven = second.join().expect("resumed drive thread");
-    assert!(driven.get("err").is_some(), "interrupted drive should settle: {driven}");
+    assert!(
+        driven.get("err").is_some(),
+        "interrupted drive should settle: {driven}"
+    );
     thread::sleep(Duration::from_millis(300)); // catch late duplicate cleanup writes
     let log = fake_lines();
     assert!(
@@ -353,6 +378,7 @@ fn main() {
         .unwrap();
     drop(installer);
     seed(stalled_home.path());
+    reserve_other_provider_slots(stalled_home.path());
     let stalled_host =
         Arc::new(Host::open(stalled_home.path(), Mode::Preview, Limits::default()).unwrap());
     let driven_host = stalled_host.clone();
@@ -428,7 +454,7 @@ fn main() {
         let _ = send.send(result);
     });
     let stopped = receive
-        .recv_timeout(Duration::from_secs(3))
+        .recv_timeout(Duration::from_secs(2))
         .expect("AGT-F-60: Stop must not wait on an unacknowledged provider interrupt");
     assert!(stopped.get("err").is_none(), "{stopped}");
     let page = call(
@@ -445,5 +471,36 @@ fn main() {
             .any(|entry| entry["kind"] == "turn" && entry["body"]["stop"]["kind"] == "interrupted"),
         "Stop did not commit idle interrupted: {page}"
     );
+    let next = call(
+        &stalled_host,
+        "sessions.start",
+        json!({"key":"after-hold-stop","profile":"fixture","overlay":"{}","input":"hold-interrupt again"}),
+    );
+    let next_session = next["ok"]
+        .as_str()
+        .expect("Stop released the session slot")
+        .to_owned();
+    let driven_host = stalled_host.clone();
+    let next_for_drive = next_session.clone();
+    thread::spawn(move || {
+        let _ = call(
+            &driven_host,
+            "sessions.drive",
+            json!({"session":next_for_drive}),
+        );
+    });
+    until("provider slot available after Stop", || {
+        let page = call(
+            &stalled_host,
+            "sessions.read",
+            json!({"session":next_session,"after":0,"before":null,"max":256}),
+        );
+        page["ok"]["entries"]
+            .as_array()?
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
+            .find(|entry| entry["kind"] == "turn" && entry["body"]["state"] == "running")
+            .map(|_| ())
+    });
     println!("F1.3 Stop settled without provider interrupt acknowledgement");
 }
