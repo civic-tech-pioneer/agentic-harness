@@ -560,7 +560,7 @@ async function main() {
           const listed = await ok("sessions.list", { after: null, max: 256 });
           ensure(listed.length === 1 && listed[0].backend === "openai", `listed: ${JSON.stringify(listed)}`);
         });
-        await check("tool: the fixture tool completes through the preview toolset", async () => {
+        await check("AGT-F-26: the approved fixture tool completes through the preview toolset", async () => {
           const [session] = await ok("sessions.list", { after: null, max: 256 });
           const entries = await transcript(session.id);
           ensure(entries.some((entry) => entry.kind === "tool" &&
