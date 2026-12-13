@@ -24,10 +24,14 @@ const ATTACHED = 5, DELTA = 6, FINISHED = 7, IDLE = 8;
 
 describe("S35-4 AC1", () => {
   it("ac1_wataneKernel_start_calls_sessions_start_and_resolves_the_id", async () => {
-    const f = fakeWatane({ "sessions.start": () => ({ ok: "sess1" }), "sessions.drive": () => ({ ok: null }) });
-    expect(await wataneKernel(f.w).start("k1", "scratch", "{}", "hi")).toBe("sess1");
+    const f = fakeWatane({ "sessions.start": () => ({ ok: "sess1" }), "owner-reader.attach": () => ({ ok: "st" }), "sessions.drive": () => ({ ok: null }) });
+    const k = wataneKernel(f.w);
+    expect(await k.start("k1", "scratch", "{}", "hi")).toBe("sess1");
+    expect(f.calls).toEqual([{ fn: "sessions.start", args: { key: "k1", profile: "scratch", overlay: "{}", input: "hi" } }]);
+    await k.attach("sess1", 0, () => {}, () => {});
     expect(f.calls).toEqual([
       { fn: "sessions.start", args: { key: "k1", profile: "scratch", overlay: "{}", input: "hi" } },
+      { fn: "owner-reader.attach", args: { session: "sess1", after: 0, caps: "{}" } },
       { fn: "sessions.drive", args: { session: "sess1" } },
     ]);
   });

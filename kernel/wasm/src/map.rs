@@ -10,11 +10,11 @@ use serde_json::Value;
 
 /// Host channel and durable claim used by owner-reader.attach. Kept in this
 /// host-independent module so owner isolation is checked without a page shim.
-pub fn attachment_key(_owner: &str) -> String {
-    "sessions/owner".into()
+pub fn attachment_key(owner: &str) -> String {
+    format!("sessions/owner/{owner}")
 }
-pub fn attachment_state_key(_owner: &str) -> String {
-    "reader/owner".into()
+pub fn attachment_state_key(owner: &str) -> String {
+    format!("reader/{owner}")
 }
 
 /// One pending provider-start poll and its heartbeat/Stop checkpoint hook.

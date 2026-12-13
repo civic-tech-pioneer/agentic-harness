@@ -968,8 +968,9 @@ For `interrupt` of an active Claude drive, the 0.2 wrapper validates the owner a
 then writes 4.5's `control_request interrupt` to that turn's live provider resource before it
 commits `idle {interrupted}`. A resumed turn uses its new provider routing id, not the earlier
 resource or the Claude session UUID. The drive keeps its event reader while that write is in
-flight and does not send a second interrupt in cleanup; a failed write cannot report a
-successful Stop.
+flight and does not send a second interrupt in cleanup. A failed or unacknowledged
+write is bounded within the 2 s Stop budget of 17; Stop still commits
+`idle {interrupted}` and closes the turn (AGT-F-60).
 
 
 Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `backend`, `title`,
@@ -1386,11 +1387,18 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   adapters (9.8) or the kernel itself, under a session id the kernel made;
   never a kind or id a caller names.
 - `owner-reader.attach(session, after, caps)` returns `{reader, body: stream<list<u8>>}` to the page. Watane marks the reader present only after the page adapter accepts this record; `reader` is the host-issued generation, never a page-supplied claim. `sessions.attach` returns a bare stream for nested callers, which Watane rc.6 does not permit to import a wrapped stream result.
+  A `caps` value `{"detach":<reader>}` closes that reader only if it is still
+  the current generation claimed for this session; it opens no new reader.
   In M2 the kernel reads a bounded snapshot of entries with `i > after`,
   sends the snapshot and `synced`, then polls committed entries for live
   delivery. An owner error is the first in-band
   `{"_meta":{"watane":{"type":"error","code":...,"message":...}}}` item followed by closure.
-  An attachment does not own or cancel the session or its drive.
+  An attachment does not own or cancel the session or its drive. Dropping the
+  page's separate driving call ends that turn `idle {interrupted}`, closes its
+  open asks and releases its provider slot, even if the host drops the future
+  without polling `caller.on-cancel` again. The page drive keeps a durable
+  claim, beats it at most every 500 ms, and a 1 s timer ends the turn when its
+  beat has been absent for 2 s; the reader's own detach does not end a drive.
 - **Replay bound.** `attach` sends at most 128 entries or 2 MiB. If more are
   behind, its first item is `{"_meta":{"watane":{"type":"error","code":"behind",
   "message":"Read pages before attaching","through":<last>}}}` and it closes.
@@ -1404,7 +1412,7 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
 - **Live backpressure and presence (Watane v0.1.5-rc.6).** The page receives
   the host's `{reader, body}` record. One host channel per owner makes
   the next attachment replace the previous one, even across sessions. The
-  kernel stores the generation with its session id and writes only through `reader-stream.write` to that
+  kernel stores the generation at `reader/<owner>` with its session id and writes only through `reader-stream.write` to that
   generation. A second attach ends the first; `reader-ended` wakes promptly
   on replacement or drop. The writer polls committed state every 50 ms,
   after the replay and `synced`, and uses a bounded host write. A slow or
@@ -1413,6 +1421,9 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   and later reads avoid a gap between replay and live updates. At a Claude
   ask, a zero-byte, nonblocking host write verifies that the reader is still
   accepted on the page connection; a refused or full write counts as absent.
+  The channel key is `sessions/owner/<owner>`; nested `sessions.attach` callers
+  do not open or attach a host reader, so another owner's stream cannot replace
+  the page's accepted reader.
   The probe has no authority itself and the page ignores its empty item.
   A JSON item over 60 KiB is split into at most 16 KiB raw chunks, sent
   as bounded `wire-part` hex frames, and rejoined by the page adapter before
@@ -2396,6 +2407,8 @@ stage E).
 
 Not protected (S467 R2.2): an unacknowledged detached interrupt may name a reused provider session id after a provider restart; provider ids start again at `p1`.
 Not protected (S467 R2.3): a broken or hostile trusted provider can leave one pending interrupt subtask per failed turn; the kernel does not cap them.
+Not protected (S480 R1.2): a close-time detach racing a fast re-open of the same session can close the newer reader, failing closed until the page attaches again.
+Not protected (S480 R1.3): reader generations rely on host uniqueness across close/open and restarts; each attach rewrites the claim before the page can answer.
 
 Not protected (S424 r1 A1.2): if a host `state.put` refuses after an earlier
 put in the same async state step, that earlier write may remain staged; a
@@ -3397,7 +3410,7 @@ say (layout, spacing, words).
   A `start` refused `refused(list)` shows each refusal's `field: reason` in
   the line above the composer and puts the text back. An optional absolute
   folder path stays. The first Send calls `start` for a blank path or
-  `start-in-folder` for a picked path. Both take a fresh key. The page calls `drive(session)` without blocking its attach reader; Stop
+  `start-in-folder` for a picked path. Both take a fresh key. The page accepts its owner-reader attachment before calling `drive(session)`, so an immediate first ask can reach it; Stop
   calls `interrupt` or `cancel`, and dropping the page drive call interrupts
   that turn. It invokes a new drive after a later `say`. The page
   opens the session and displays the picked path from `list`. Without `window.watane` (the

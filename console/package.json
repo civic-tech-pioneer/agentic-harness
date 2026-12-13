@@ -22,7 +22,8 @@
     "test:host:shell": "node test/host/shell_s221.mjs",
     "test:host:c5": "node test/host/c5_s239.mjs",
     "test:host:backend": "node test/host/backend_s424.mjs",
-    "test:host:console": "node test/host/console_s425.mjs"
+    "test:host:console": "node test/host/console_s425.mjs",
+    "test:host:dropped-tab": "node test/host/regress_S480_dropped_tab.mjs"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "6.6.3",

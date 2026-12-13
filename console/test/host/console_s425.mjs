@@ -89,6 +89,55 @@ try {
   await page.locator(".wa-replaced").waitFor(); // AGT-F-8, AGT-F-59: the second owner attach ends the first
   assert(await page.getByRole("button", { name: "Use here" }).count(), "AGT-F-14: the old tab cannot answer while replaced");
   await peer.close();
+  const same = await page.evaluate(async () => (await window.watane.call("sessions.list", { after: null, max: 8 })).ok[0].id);
+  writeFileSync(fake, JSON.stringify({ steps: [
+    { do: "expect-user", contains: "S480 replaced ask" },
+    { do: "ask", tool: "Edit", input: { file_path: "replaced.txt", old_string: "a", new_string: "b" }, await: true },
+    { do: "result" }, { do: "idle" },
+  ] }));
+  const denied = await page.evaluate(async (session) => {
+    await window.watane.call("sessions.say", { session, key: `s480-replaced-${Date.now()}`, input: "S480 replaced ask" });
+    return window.watane.call("sessions.drive", { session });
+  }, same);
+  assert.ok(denied.ok === null, `replaced turn settled: ${JSON.stringify(denied)}`);
+  const deniedLog = readFileSync(join(dirname(preview.home), "claude", "fake-claude.log"), "utf8");
+  assert.ok(deniedLog.trim().split("\n").map(JSON.parse).filter(({ stdin }) => stdin)
+    .map(({ stdin }) => JSON.parse(stdin)).some(({ response }) => response?.response?.behavior === "deny"),
+  "AGT-F-14: a new ask is denied after the peer reader drops");
+  await page.getByRole("button", { name: "Use here" }).click();
+  await page.locator(".wa-replaced").waitFor({ state: "detached" });
+  writeFileSync(fake, JSON.stringify({ steps: [
+    { do: "expect-user", contains: "S480 used here" },
+    { do: "ask", tool: "Edit", input: { file_path: "returned.txt", old_string: "a", new_string: "b" }, await: true },
+    { do: "message", text: "S480 used here approved" }, { do: "result" }, { do: "idle" },
+  ] }));
+  await page.locator("textarea[aria-label=Message]").fill("S480 used here");
+  await page.locator(".wa-send:enabled").click();
+  await page.getByRole("button", { name: "Allow once" }).waitFor();
+  await page.getByRole("button", { name: "Allow once" }).click();
+  await page.getByText("S480 used here approved", { exact: false }).waitFor();
+  await until("reattached answer completed", async () => await page.locator(".wa-status-word").textContent() === "Idle");
+  // R1.1: no fixture delay between input and the first ask. The page must
+  // attach its owner reader before it starts driving this new session.
+  writeFileSync(fake, JSON.stringify({ steps: [
+    { do: "expect-user", contains: "S480 immediate ask" },
+    { do: "ask", tool: "Edit", input: { file_path: "fast.txt", old_string: "a", new_string: "b" }, await: true },
+    { do: "message", text: "S480 immediate ask approved" }, { do: "result" }, { do: "idle" },
+  ] }));
+  const fast = await browser.newPage(); await fast.goto(url);
+  await fast.locator(".wa-newbtn").click();
+  await fast.locator("textarea[aria-label=Message]").fill("S480 immediate ask");
+  await fast.locator(".wa-send:enabled").click();
+  await fast.getByRole("button", { name: "Allow once" }).waitFor({ timeout: 10_000 });
+  await fast.getByRole("button", { name: "Allow once" }).click();
+  await fast.getByText("S480 immediate ask approved", { exact: false }).waitFor();
+  await until("immediate ask completed", async () => await fast.locator(".wa-status-word").textContent() === "Idle");
+  await fast.close();
+  writeFileSync(fake, JSON.stringify({ steps: [
+    { do: "expect-user", contains: "S425 console question" },
+    { do: "ask", tool: "Edit", input: { file_path: "unattended.txt", old_string: "a", new_string: "b" }, await: true },
+    { do: "result" }, { do: "idle" },
+  ] }));
   const unattended = await page.evaluate(async () => window.watane.call("sessions.start", {
     key: `s480-no-reader-${Date.now()}`, profile: "scratch", overlay: "{}", input: "S425 console question",
   }));
