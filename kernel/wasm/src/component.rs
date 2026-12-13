@@ -35,6 +35,77 @@ struct Export;
 thread_local! {
     static ACCESS_LEASES: RefCell<HashMap<String, AbortHandle>> = RefCell::new(HashMap::new());
     static ACTIVE_ROLES: RefCell<HashMap<String, (String, u64)>> = RefCell::new(HashMap::new());
+    // The async drive owns the provider id. A concurrent Stop must address this launch's id,
+    // not the Claude UUID (or a provider id from an earlier turn).
+    static LIVE_CLAUDE: RefCell<HashMap<String, LiveClaude>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone)]
+struct LiveClaude {
+    owner: String,
+    turn: u64,
+    provider: String,
+    stopping: bool,
+    interrupted: bool,
+}
+
+fn live_claude_start(session: &str, owner: &str, turn: u64, provider: &str) {
+    LIVE_CLAUDE.with(|live| {
+        live.borrow_mut().insert(
+            session.into(),
+            LiveClaude {
+                owner: owner.into(),
+                turn,
+                provider: provider.into(),
+                stopping: false,
+                interrupted: false,
+            },
+        );
+    });
+}
+
+fn live_claude_pending(session: &str, turn: u64) -> bool {
+    LIVE_CLAUDE.with(|live| {
+        live.borrow()
+            .get(session)
+            .is_some_and(|p| p.turn == turn && p.stopping)
+    })
+}
+
+fn live_claude_end(session: &str, turn: u64, provider: &str) -> bool {
+    LIVE_CLAUDE.with(|live| {
+        let mut live = live.borrow_mut();
+        if live
+            .get(session)
+            .is_some_and(|p| p.turn == turn && p.provider == provider)
+        {
+            live.remove(session).is_some_and(|p| p.interrupted)
+        } else {
+            false
+        }
+    })
+}
+
+async fn claude_checkpoint(
+    owner: &str,
+    session: &str,
+    turn: u64,
+) -> Result<DrivePermit, sessions::Error> {
+    // Keep the event reader (and thus the provider resource) alive while Stop writes to it.
+    // A result/idle emitted in response to that write must not finish the turn before Stop's
+    // own call commits idle {interrupted}.
+    while live_claude_pending(session, turn) {
+        let cancelled = caller::on_cancel();
+        let tick = monotonic_clock::wait_for(50_000_000);
+        pin_mut!(cancelled, tick);
+        if matches!(select(cancelled, tick).await, Either::Left(_)) {
+            finish_drive(owner, session, turn, DriveOutcome::Interrupted);
+            return Err(sessions::Error::Backend(
+                "cancelled: caller dropped drive".into(),
+            ));
+        }
+    }
+    checkpoint(owner, session, turn)
 }
 
 static NEXT_ROLE_CLAIM: AtomicU64 = AtomicU64::new(1);
@@ -382,9 +453,13 @@ impl Host for WitHost {
             return;
         }
         match request {
-            // The committed Stop is observed by the live drive's checkpoint.
-            // It owns and closes its direct provider/account/tool resources.
-            Request::Cancel { .. } | Request::Interrupt { .. } => {}
+            // Direct drives have no legacy provider stream key. Their Stop is sent to the
+            // live provider before the kernel call commits; never silently lose a queued
+            // legacy interrupt if a stream key unexpectedly appears here.
+            Request::Interrupt { .. } => {
+                panic!("legacy provider interrupt reached the 0.2 wrapper")
+            }
+            Request::Cancel { .. } => {}
             other => panic!("legacy host request reached the 0.2 wrapper: {other:?}"),
         }
     }
@@ -807,8 +882,9 @@ async fn drive_claude(
             return Err(sessions::Error::Backend(cause));
         }
     };
+    live_claude_start(session, owner, turn, &provider_session);
     let result: Result<(), sessions::Error> = async {
-        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+        if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
             return match stop {
                 Stop::Completed => Ok(()),
                 other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
@@ -829,7 +905,7 @@ async fn drive_claude(
         let mut delivered = HashSet::new();
         let mut saw_event = false;
         loop {
-            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+            if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
                 return match stop {
                     Stop::Completed => Ok(()),
                     other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
@@ -852,7 +928,7 @@ async fn drive_claude(
                     Either::Left((bytes, _)) => break bytes,
                     Either::Right((false, _)) => {
                         role_live_beat(session)?;
-                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                        if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
                             return match stop {
                                 Stop::Completed => Ok(()),
                                 other => Err(sessions::Error::Backend(format!(
@@ -878,9 +954,19 @@ async fn drive_claude(
                     }
                 }
             };
-            let Some(bytes) = bytes else { break };
+            let Some(bytes) = bytes else {
+                // An interrupt can make Claude close the stream before Stop has committed.
+                // Keep the live provider route until that call finishes, then honor its turn.
+                if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
+                    return match stop {
+                        Stop::Completed => Ok(()),
+                        other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                    };
+                }
+                break;
+            };
             saw_event = true;
-            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+            if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
                 return match stop {
                     Stop::Completed => Ok(()),
                     other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
@@ -937,6 +1023,12 @@ async fn drive_claude(
                     .collect()
             };
             for event in events {
+                if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
+                    return match stop {
+                        Stop::Completed => Ok(()),
+                        other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
+                    };
+                }
                 let present = if matches!(&event, ProviderEvent::Out(out) if out.entry.as_ref().is_some_and(|e| e.kind == Kind::Ask)) {
                     owner_reader_present(session).await
                 } else { false };
@@ -955,7 +1047,7 @@ async fn drive_claude(
                 .await?;
             }
             role_live_beat(session)?;
-            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+            if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
                 return match stop {
                     Stop::Completed => Ok(()),
                     other => Err(sessions::Error::Backend(format!("turn stopped: {other:?}"))),
@@ -984,7 +1076,8 @@ async fn drive_claude(
     // Other non-completed exits still ask the provider to interrupt. Detach
     // that subtask: an interrupt may wait for Claude's acknowledgement, but
     // the failed role caller must settle without cancelling the request.
-    if result.is_err() && !caller::cancelled() {
+    let already_interrupted = live_claude_end(session, turn, &provider_session);
+    if result.is_err() && !caller::cancelled() && !already_interrupted {
         drop(spawn_local(async move {
             let _ = provider::interrupt(provider_session).await;
         }));
@@ -1791,9 +1884,63 @@ impl sessions::Guest for Export {
         session: String,
         replacement: Option<String>,
     ) -> Result<(), sessions::Error> {
-        run_client(|k| k.interrupt(&me(), &session, replacement.as_deref()))
+        let owner = me();
+        let turn = run_client(|k| k.interrupt_preflight(&owner, &session, replacement.as_deref()))
+            .map_err(map::error)?;
+        let provider = if let Some(turn) = turn {
+            LIVE_CLAUDE.with(|live| {
+                let mut live = live.borrow_mut();
+                match live.get_mut(&session) {
+                    Some(p) if p.owner == owner && p.turn == turn && p.stopping => Err(
+                        sessions::Error::Backend("Stop is already in progress".into()),
+                    ),
+                    Some(p) if p.owner == owner && p.turn == turn && !p.interrupted => {
+                        p.stopping = true;
+                        Ok(Some(p.provider.clone()))
+                    }
+                    _ => Ok(None),
+                }
+            })?
+        } else {
+            None
+        };
+        if let Some(id) = provider.as_ref() {
+            // Host 19.3 writes the control request in this awaited operation. Do it while
+            // the drive still owns its event reader; committing Idle first can close that
+            // resource before a detached interrupt reaches Claude.
+            if let Err(error) = provider::interrupt(id.clone()).await {
+                LIVE_CLAUDE.with(|live| {
+                    if let Some(p) = live.borrow_mut().get_mut(&session) {
+                        if p.provider == *id {
+                            p.stopping = false;
+                        }
+                    }
+                });
+                return Err(sessions::Error::Backend(format!(
+                    "Claude interrupt: {error:?}"
+                )));
+            }
+            LIVE_CLAUDE.with(|live| {
+                if let Some(p) = live.borrow_mut().get_mut(&session) {
+                    if p.provider == *id {
+                        p.interrupted = true;
+                    }
+                }
+            });
+        }
+        let result = run_client(|k| k.interrupt(&owner, &session, replacement.as_deref()))
             .map(|_| ())
-            .map_err(map::error)
+            .map_err(map::error);
+        if let Some(id) = provider.as_ref() {
+            LIVE_CLAUDE.with(|live| {
+                if let Some(p) = live.borrow_mut().get_mut(&session) {
+                    if p.provider == *id {
+                        p.stopping = false;
+                    }
+                }
+            });
+        }
+        result
     }
     async fn cancel(session: String) {
         let _ = run_client(|k| k.cancel(&me(), &session));

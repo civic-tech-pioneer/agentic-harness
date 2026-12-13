@@ -964,6 +964,12 @@ Before a drive exists, the visible state and first turn entry are
 commits `idle {interrupted}`; a repeated `drive` cannot rerun it. The owner
 may send a new input for a new numbered turn.
 The M2 attachment writer checks for committed updates every 50 ms; its host reader stream bounds delivery and does not change who owns the drive.
+For `interrupt` of an active Claude drive, the 0.2 wrapper validates the owner and any replacement,
+then writes 4.5's `control_request interrupt` to that turn's live provider resource before it
+commits `idle {interrupted}`. A resumed turn uses its new provider routing id, not the earlier
+resource or the Claude session UUID. The drive keeps its event reader while that write is in
+flight and does not send a second interrupt in cleanup; a failed write cannot report a
+successful Stop.
 
 
 Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `backend`, `title`,
