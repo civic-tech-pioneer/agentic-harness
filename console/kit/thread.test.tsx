@@ -394,7 +394,7 @@ describe("StatusLine", () => {
   });
   it("shows an attach refusal as words without inventing a failed turn", () => {
     status(null, { attachRefusal: "not-owner: the caller does not own this session" });
-    expect(word()).toBe("Cannot open session: not-owner: the caller does not own this session");
+    expect(word()).toBe("You cannot open this session.");
     expect(shape()).toBe("triangle");
   });
 

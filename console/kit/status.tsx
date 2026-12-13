@@ -76,7 +76,13 @@ function failedWords(stop: { error: string; cause?: string }): string {
 }
 
 function spec(view: SessionView, now: number, answered: number, actions: Actions): Spec {
-  if (view.attachRefusal) return { word: `Cannot open session: ${view.attachRefusal}`, shape: "triangle" };
+  if (view.attachRefusal) {
+    const reason = view.attachRefusal;
+    const word = reason.startsWith("not-owner") ? "You cannot open this session."
+      : reason.startsWith("unknown-session") ? "This session is no longer available."
+      : "This session could not be opened.";
+    return { word, shape: "triangle" };
+  }
   const t = view.turn;
   if (!t) return view.loading ? { word: "Loading", shape: "loading" } : { word: "Idle", shape: "ring" };
   switch (t.state) {
@@ -113,7 +119,9 @@ export function StatusLine(props: { view: SessionView; now: number; stopping: bo
   /** How many open asks this console answered that `view` already leaves out of `openAsks` (App's `shown`). */ answered?: number }) {
   const { view, now, stopping } = props;
   const reasonId = useId();
-  const s: Spec = stopping && view.turn?.state !== "idle"
+  const s: Spec = props.actions.off
+    ? { word: "Open in another tab", shape: "dashed-ring" }
+    : stopping && view.turn?.state !== "idle"
     ? { word: "Stopping…", shape: "dot" }
     : spec(view, now, props.answered ?? 0, props.actions);
   const disabledReason = !s.act ? undefined : !s.act.run ? "This console cannot do this yet."

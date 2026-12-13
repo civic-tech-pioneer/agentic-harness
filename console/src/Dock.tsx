@@ -35,7 +35,7 @@ const writeUnsure = (key: string | undefined, f: (xs: Unsure[]) => Unsure[]) => 
  * and the link leave together, and clearing the composer gives the item back to its row (S36 r5 F5.1, r6 F6.1). */
 type Ctl = { text(): string; put(t: string, error?: unknown, from?: string): boolean };
 
-export function Composer({ queued, actions, busy = false, stopping = false, session, draftKey, placeholder: given, sendLabel, blocked, waiting, ctl, epoch, taken, offReasonId = actions.offReasonId }: {
+export function Composer({ queued, actions, busy = false, stopping = false, session, draftKey, placeholder: given, sendLabel, blocked, waiting, refusal, ctl, epoch, taken, offReasonId = actions.offReasonId }: {
   queued: number; /** The session's capacity epoch (taken.ts); none: the queue's length and the turn stand for it. */ epoch?: () => number; actions: Actions; busy?: boolean; stopping?: boolean; session?: { model?: string; mode?: string };
   offReasonId?: string;
   /** Where the unsent text is kept (`sessionStorage`); none keeps nothing. */ draftKey?: string;
@@ -43,6 +43,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   /** Filled with a hold on the text (the queue's Edit reads and sets it). */ ctl?: MutableRefObject<Ctl | null>;
   /** Words for a composer that is not a session's (the new-session view). */ placeholder?: string; sendLabel?: string;
   /** Why Start is off (the new-session view's refusals); none: not blocked. */ blocked?: string;
+  /** A refused attachment leaves this session's composer unavailable. */ refusal?: string;
   /** Set while `blocked` stands only because a list has not answered: an Enter then waits for it (these words show meanwhile), and
    * sends once it is unset, or says why Start stayed off (S228, #214). */ waiting?: string;
 }) {
@@ -85,7 +86,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   };
   const off = !!actions.off; // 18.6 "Another tab": the stream is not this tab's
   const send = () => {
-    if (full || off) return;
+    if (full || off || refusal) return;
     const t = now.current.trim();
     if (blocked) { if (waiting && t) setLaunchWaits(true); else setBlockedAttempt(true); return; }
     if (!t) { setEmptyAttempt(true); return; }
@@ -120,7 +121,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   const reasonId = useId();
   const fullReasonId = useId();
   const emptyReason = "Enter a message first.";
-  const sendReason = off ? SESSION_IN_ANOTHER_TAB : waitsNow ? waiting : blocked ?? why ?? (emptyAttempt ? emptyReason : null);
+  const sendReason = off ? SESSION_IN_ANOTHER_TAB : refusal ? "This session cannot be opened." : waitsNow ? waiting : blocked ?? why ?? (emptyAttempt ? emptyReason : null);
   const fullReason = off || blocked ? null : why;
   const sendDescription = off && offReasonId ? offReasonId : fullReason ? fullReasonId : reasonId;
   const tags = [session?.model, session?.mode].filter((x): x is string => !!x);
@@ -136,7 +137,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
           </span>
         </p>
       ))}
-      <textarea aria-label="Message" rows={2} value={text} placeholder={placeholder}
+      <textarea aria-label="Message" rows={2} value={text} placeholder={placeholder} disabled={!!refusal}
         onChange={(e) => { edited.current++; setRefused(null); setText(e.target.value); if (!e.target.value.trim()) holdIt(undefined); }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
@@ -318,7 +319,7 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
       {off ? (
         <p className="wa-replaced" role="status"><span id={offId}>{SESSION_IN_ANOTHER_TAB}</span>{props.replaced ? <button type="button" className="wa-chip" onClick={props.onUseHere}>Use here</button> : null}</p>
       ) : null}
-      <Composer key={props.sessionId} ctl={ctl} epoch={() => epochOf(sid)} taken={props.sessionId} draftKey={draftKey} queued={view.queue.length} actions={props.actions} offReasonId={offId} session={props.session} stopping={props.stopping}
+      <Composer key={props.sessionId} ctl={ctl} epoch={() => epochOf(sid)} taken={props.sessionId} draftKey={draftKey} queued={view.queue.length} actions={props.actions} offReasonId={offId} session={props.session} stopping={props.stopping} refusal={view.attachRefusal}
         busy={active} />
     </div>
   );

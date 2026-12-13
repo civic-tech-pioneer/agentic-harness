@@ -106,9 +106,10 @@ describe("S36-3", () => {
     await user.click(screen.getByRole("button", { name: "Use here" }));
     expect(notice()).toHaveTextContent(NOTICE);
     controls().forEach((control) => expect(control).toBeDisabled());
-    expect(status()).toBe(statusBefore);
+    expect(status()).toBe("Open in another tab");
     sync();
     expect(notice()).toBeNull();
+    expect(status()).toBe(statusBefore);
     controls().forEach((control) => expect(control).toBeEnabled());
     await user.click(send());
     await user.click(stop());

@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { errorWords, type TurnState } from "../kit";
 import { metaOf, type SessionInfo } from "./Header";
 
-export type SessionShape = "needs" | "running" | "paused" | "idle" | "unknown";
+export type SessionShape = "needs" | "running" | "paused" | "idle" | "unknown" | "failed";
 export interface SidebarSession { id: string; title: string; place: string; meta: string; state: SessionShape }
 
-const WORD: Record<SessionShape, string> = { needs: "Needs you", running: "Running", paused: "Paused", idle: "Idle", unknown: "Unknown" };
-const GLYPH: Record<SessionShape, string> = { needs: "g-ask", running: "g-run", paused: "g-pause", idle: "g-idle", unknown: "g-unknown" };
+const WORD: Record<SessionShape, string> = { needs: "Needs you", running: "Running", paused: "Paused", idle: "Idle", unknown: "Unknown", failed: "Cannot open" };
+const GLYPH: Record<SessionShape, string> = { needs: "g-ask", running: "g-run", paused: "g-pause", idle: "g-idle", unknown: "g-unknown", failed: "g-failed" };
 /** Drift tokens only (TECHNICAL 18.4): each keeps 4.5:1 with the letter's `--surface` in both themes (test/drift_S261.test.ts). */
 const COLORS = ["var(--ok)", "var(--muted)", "var(--accent)", "var(--warn)", "var(--ink)"];
 const colorOf = (place: string) => {
@@ -41,7 +41,7 @@ function Row({ s, on, onOpen }: { s: SidebarSession; on?: boolean; onOpen?: () =
 }
 
 /** `info` is absent in the new-session view (no session is open); `onNew` makes New session work (served by watane). */
-export function Sidebar({ info, turn, needs, sessions = [], onNew, onOpen }: { info?: SessionInfo; turn?: TurnState["state"]; needs?: boolean; sessions?: SidebarSession[]; onNew?: () => void; onOpen?: (id: string) => Promise<void> }) {
+export function Sidebar({ info, turn, refused, needs, sessions = [], onNew, onOpen }: { info?: SessionInfo; turn?: TurnState["state"]; refused?: boolean; needs?: boolean; sessions?: SidebarSession[]; onNew?: () => void; onOpen?: (id: string) => Promise<void> }) {
   const [err, setErr] = useState<string | null>(null);
   const pick = (id: string) => () => { setErr(null); if (onOpen) onOpen(id).catch((e) => setErr(errorWords(e))); };
   const [held, setHeld] = useState<Group | null>(null);
@@ -59,7 +59,7 @@ export function Sidebar({ info, turn, needs, sessions = [], onNew, onOpen }: { i
     return () => { nav.removeEventListener("mouseover", enter); nav.removeEventListener("mouseout", leave); };
   }, []);
   // an open ask puts the row under Needs you, except once the turn has ended (idle): then the ask can no longer be answered
-  const live = turn === "waiting" && needs === false ? "running" : needs && turn !== "idle" ? "needs" : shapeOf(turn);
+  const live = refused ? "failed" : turn === "waiting" && needs === false ? "running" : needs && turn !== "idle" ? "needs" : shapeOf(turn);
   // The hold begins once the state is known: a pointer already over the list before the first turn holds nothing.
   useEffect(() => { if (over && overNow.current && turn !== undefined) setHeld((h) => h ?? groupOf(live)); }, [over, turn, needs]);
   const group = held ?? groupOf(live);
