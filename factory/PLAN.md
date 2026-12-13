@@ -28,6 +28,15 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S503 agentic-harness upkeep: S480 and earlier follow-ups (#319 #300 core; #321 #320 #316 #296 #291 polish)
+Sketched 2026-12-13 by Deputy Paper. Upkeep lane: no agentic-harness slice is in flight, and seven upkeep issues are open. Builder Codex, reviewer Claude. Exempt from the size rule (upkeep).
+1. #319 (core): `page_drive_finish` reads the claim after a commit, so a stale snapshot never deletes a newer drive's record; a red test first shows the stale delete.
+2. #300 (core): a test names each AGT-F-26 id it checks; an id with no behaviour behind it is reported on the issue.
+3. Each item of #321, #320, #316, #296 and #291 holds as its issue states it, or the PR says which item it leaves and why (`Refs`, with a comment of what is left).
+- Touches: `kernel/` and the page drive code, `tests/`, the console page (#296), `design/TECHNICAL.md` 14 (Not protected lines). Interfaces: none.
+- Constraints: the async-first hold binds; no change to C5-async or any callable function. `deputy compares` for #296's console page against design/.
+- spec-check: not run; TECHNICAL edits are the known-limit lines the issues list.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
