@@ -358,19 +358,29 @@ fn page_drive_finish(session: &str, claim: &str) {
     if !active.as_ref().is_some_and(|(current, _)| current == claim) {
         return;
     }
-    let stored = state::get(&page_drive_key(session))
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice::<PageDriveLive>(&bytes).ok());
-    if !stored.as_ref().is_some_and(|live| live.claim == claim) {
-        return;
+    let owned = map::finish_page_drive_claim(
+        claim,
+        || {
+            ACTIVE_PAGE_DRIVES.with(|drives| {
+                drives.borrow_mut().remove(session);
+            })
+        },
+        || state::commit().is_ok(),
+        || {
+            state::get(&page_drive_key(session))
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice::<PageDriveLive>(&bytes).ok())
+                .map(|live| live.claim)
+        },
+        || {
+            let _ = state::delete(&page_drive_key(session));
+            let _ = state::commit();
+        },
+    );
+    if owned {
+        let _ = timers::cancel(&page_drive_timer(session, claim));
     }
-    ACTIVE_PAGE_DRIVES.with(|drives| {
-        drives.borrow_mut().remove(session);
-    });
-    let _ = state::delete(&page_drive_key(session));
-    let _ = state::commit();
-    let _ = timers::cancel(&page_drive_timer(session, claim));
 }
 
 fn page_drive_timer_fired(id: &str) {
