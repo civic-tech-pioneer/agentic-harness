@@ -498,7 +498,7 @@ fn entries(k: &mut K, owner: &str, id: &str, kind: &str) -> Vec<Value> {
 // ---- AC1: the toolsets
 
 #[test]
-fn ac1_the_first_request_opens_and_describes_the_toolsets_and_lists_the_tools() {
+fn agt_f_26_ac1_first_request_describes_only_approved_toolsets() {
     let mut k = kernel();
     let id = k.start("alice", "k", "o", "{}", IN).unwrap().value;
     let intent = k.drive_begin("alice", &id).unwrap();
@@ -1368,7 +1368,7 @@ fn ac3_the_step_waits_for_every_ask() {
 // ---- AC4: jobs
 
 #[test]
-fn ac4_a_job_s_item_becomes_the_output_and_the_next_request_goes() {
+fn agt_f_26_ac4_each_tool_call_has_its_own_effect_key_and_output() {
     let mut k = kernel();
     let (id, claim) = session_with_driven_calls(
         &mut k,
