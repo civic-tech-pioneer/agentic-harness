@@ -43,4 +43,18 @@ describe("regress_S425", () => {
       opened.close();
     } finally { vi.useRealTimers(); }
   });
+  it("s503_ac2_successful_reattach_clears_an_older_refusal", async () => {
+    let n = 0;
+    const f = fakeWatane({ "sessions.attach": () => ({ stream: `st${++n}` }) });
+    let view = emptyView;
+    const opened = openSession(wataneKernel(f.w), "s", (next) => { view = next; });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    f.push(direct("st1", 0, notOwner));
+    expect(view.attachRefusal).toMatch(/not-owner/);
+    opened.reattach();
+    await vi.waitFor(() => expect(f.calls.filter((c) => c.fn === "sessions.attach")).toHaveLength(2));
+    f.push(direct("st2", 0, JSON.stringify({ _meta: { watane: { type: "synced", through: 0 } } })));
+    await vi.waitFor(() => expect(view.attachRefusal).toBeUndefined());
+    opened.close();
+  });
 });

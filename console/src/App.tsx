@@ -186,7 +186,7 @@ export function App({ kernel, info, sessions, onNew, onOpen }: { kernel: Kernel;
 
   return (
     <div className="wa-app">
-      <Sidebar info={named} turn={view.turn?.state} needs={shown.openAsks.length > 0} sessions={sessions} onNew={onNew} onOpen={onOpen} />
+      <Sidebar info={named} turn={view.turn?.state} refused={!!view.attachRefusal} needs={shown.openAsks.length > 0} sessions={sessions} onNew={onNew} onOpen={onOpen} />
       <main className="wa-main">
         <Header info={named} view={view} actions={actions} />
         <ThreadProvider view={view} actions={actions}>

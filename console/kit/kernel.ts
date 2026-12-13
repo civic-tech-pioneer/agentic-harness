@@ -236,6 +236,7 @@ export function openSession(rawKernel: Kernel, session: string, onView: (v: Sess
             for (const m of join.push(json)) show(safeReduce(view, m));
             if (was) tries = 0; // a live item resets the try count, not the one quick reattach
             else if (view.synced) {
+              if (view.attachRefusal) show({ ...view, attachRefusal: undefined });
               if (replaced) { replaced = false; if (!closed) onReplaced(false); } // the attach after "Use here" has synced: the notice goes
               reached = true;
               if (stable) clearTimeout(stable);
