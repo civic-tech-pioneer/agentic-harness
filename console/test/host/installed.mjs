@@ -299,7 +299,14 @@ try {
 
   const fake = join(work, "fake-claude");
   await copyFile(resolve(bin, "fake-claude"), fake);
-  await writeFile(join(work, "fake-claude.json"), JSON.stringify({ steps: [
+  // The fake's default `fake-session` is not a UUID, so the kernel cannot resume it after
+  // the installed host releases the first provider resource (TECHNICAL 4.1, 9.3).
+  const fakeSession = "5b1f0a52-3c1e-4c53-9d0e-7a1d3f6c2b11";
+  const longTurn = [
+    { do: "expect-user", contains: "start the long turn" },
+    { do: "long-turn", entries: 200, "every-ms": 100 },
+  ];
+  await writeFile(join(work, "fake-claude.json"), JSON.stringify({ init: { session_id: fakeSession }, steps: [
     { do: "expect-user", contains: "hello from the installed console" },
     { do: "sleep", ms: 1500 },
     { do: "delta", text: "A live fragment" },
@@ -310,8 +317,7 @@ try {
     { do: "message", text: "The tool answer arrived." },
     { do: "result" },
     { do: "idle" },
-    { do: "expect-user", contains: "start the long turn" },
-    { do: "long-turn", entries: 200, "every-ms": 100 },
+    ...longTurn,
   ] }));
   await openClaudeSettings(alice);
   await alice.request("pick", { paths: [fake] });
@@ -348,6 +354,9 @@ try {
         if (document.body.textContent.includes("entry 1 ")) window.__s480FirstEntrySeen = true;
       });
       window.__s480FirstEntryObserver.observe(document.body, { childList: true, subtree: true, characterData: true }); null`);
+    // A fake process started for a resumed turn reads its script anew. Keep the same-process
+    // steps above too: either route must check the second input and emit the long turn.
+    await writeFile(join(work, "fake-claude.json"), JSON.stringify({ init: { session_id: fakeSession }, steps: longTurn }));
     await send(alice, "start the long turn");
     try {
       await until("first part of the long turn", () => alice.eval(consolePage,
@@ -381,7 +390,12 @@ try {
             control: item.request?.subtype, decision: item.response?.response?.behavior }];
         } catch { return [{ type: "unreadable stdin" }]; }
       }).slice(-16);
-      throw new Error(`${error.message}\nFIRST ENTRY OBSERVED ${firstSeen}\nPAGE ${page}\nSTATE ${JSON.stringify(state)?.slice(-8000)}\nFAKE launches=${log.filter((row) => row.args).length} errors=${JSON.stringify(log.filter((row) => row.error).map((row) => row.error))} stdin=${JSON.stringify(fakeInput)}`, { cause: error });
+      throw new Error(`${error.message}\nFIRST ENTRY OBSERVED ${firstSeen}\nPAGE ${page}\nSTATE ${JSON.stringify(state)?.slice(-8000)}\nFAKE launches=${JSON.stringify(log.filter((row) => row.args).map((row) => row.args))} errors=${JSON.stringify(log.filter((row) => row.error).map((row) => row.error))} stdin=${JSON.stringify(fakeInput)}`, { cause: error });
+    }
+    const launches = (await readFile(join(work, "fake-claude.log"), "utf8")).trim().split("\n")
+      .map(JSON.parse).filter(({ args }) => Array.isArray(args)).map(({ args }) => args);
+    for (const args of launches.slice(1)) {
+      assert(args.includes(`--resume=${fakeSession}`), `later Claude launch must resume the first session: ${JSON.stringify(args)}`);
     }
     await alice.eval(consolePage, "document.querySelector('.wa-stop').click(); null");
     await until("interrupted turn back at Idle", () => idle(alice));
