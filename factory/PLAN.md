@@ -28,15 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S503 agentic-harness upkeep: S480 and earlier follow-ups (#319 #300 core; #321 #320 #316 #296 #291 polish)
-Sketched 2026-12-13 by Deputy Paper. Upkeep lane: no agentic-harness slice is in flight, and seven upkeep issues are open. Builder Codex, reviewer Claude. Exempt from the size rule (upkeep).
-1. #319 (core): `page_drive_finish` reads the claim after a commit, so a stale snapshot never deletes a newer drive's record; a red test first shows the stale delete.
-2. #300 (core): a test names each AGT-F-26 id it checks; an id with no behaviour behind it is reported on the issue.
-3. Each item of #321, #320, #316, #296 and #291 holds as its issue states it, or the PR says which item it leaves and why (`Refs`, with a comment of what is left).
-- Touches: `kernel/` and the page drive code, `tests/`, the console page (#296), `design/TECHNICAL.md` 14 (Not protected lines). Interfaces: none.
-- Constraints: the async-first hold binds; no change to C5-async or any callable function. `deputy compares` for #296's console page against design/.
-- spec-check: not run; TECHNICAL edits are the known-limit lines the issues list.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
@@ -60,6 +51,7 @@ Sketched 2026-12-13 by Deputy Paper. Upkeep lane: no agentic-harness slice is in
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-13 (Deputy Scissors) S503 r1: R1.1 (page_drive_finish read and delete in two host steps; needs a concurrent newer commit and no drop) and R1.2 (one more commit point, same as S424 r1 A1.2) accepted; lines via #324. deputy compares #296: judged from the reviewer's 375/1280 px screenshots and its P1.1/P1.6 list; the page drifts from TECHNICAL 18 in wording and glyphs only, sent to #324, no round. Undo: #324.
 - 2026-12-12 (Rock): S425 BLOCKED (owner presence for a direct 0.2.0 attachment): option C. S425 ships fail-closed (`no-owner`), as the S424 ruling decided; the answered-ask journey (AGT-J6, AGT-F-8, F-10, F-14, F-15, F-42, F-47, F-49) waits on watane S460 (watane#626) and a follow-up slice here. Not B (a page heartbeat lease is a new boundary). Ruling: agentic-harness#293. undo: the follow-up slice.
 - S424 split (Scissors for Paper, 2026-12-11, ruling 7618656919 on a-h#286): S424 delivers tasks 1 to 16 (kernel, providers, mock, C5-async and its conformance; outcomes 2, 3 and the conformance half of 4); S425 takes tasks 17 to 24 (console, installed demo; outcome 1 and the console half of 4). Clause: deputy skill 1, slices split along what can pass. Undo: fold S425 back into S424.
 - S423 r1 (Paper, 2026-12-07): accepted R1.1 (`--repo` is not checked to serve `--site`; clients pin the key from the link, so no authority gain), R1.2 (a resume across a site change reports the new link for a version signed under the old site; predates S423) and R1.3 (the named repository must already serve the site; the script does not enable Pages). Each gets a line in TECHNICAL 17 via #280. Undo: check repo against site for github.io sites.
