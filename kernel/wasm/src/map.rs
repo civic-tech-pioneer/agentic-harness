@@ -68,6 +68,18 @@ pub fn role_failure(failure: agent_kernel::RoleFailure) -> wit::RoleError {
     }
 }
 
+pub fn role_drive_error(error: wit::Error) -> agent_kernel::RoleFailure {
+    use wit::Error;
+    match error {
+        Error::Backend(cause) => agent_kernel::RoleFailure::from_backend_cause(cause),
+        Error::Refused(refusals) => {
+            agent_kernel::RoleFailure::Failed(drive_error_cause(&Error::Refused(refusals)))
+        }
+        Error::Quota => agent_kernel::RoleFailure::Unavailable("quota".into()),
+        other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
+    }
+}
+
 pub fn role_step_error(error: KernelError) -> wit::RoleError {
     role_failure(agent_kernel::RoleFailure::from_kernel(error))
 }
@@ -680,6 +692,24 @@ mod s170_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn s503_agt_f_40_role_drive_error_keeps_typed_quota_and_backend_causes() {
+        use super::wit::Error;
+        use agent_kernel::RoleFailure;
+        assert!(
+            matches!(super::role_drive_error(Error::Quota), RoleFailure::Unavailable(c) if c == "quota")
+        );
+        assert!(
+            matches!(super::role_drive_error(Error::Backend("gone".into())), RoleFailure::Unavailable(c) if c == "gone")
+        );
+        assert!(
+            matches!(super::role_drive_error(Error::Refused(vec![])), RoleFailure::Failed(c) if c.starts_with("access-refused:"))
+        );
+        assert!(matches!(
+            super::role_drive_error(Error::Busy),
+            RoleFailure::Failed(_)
+        ));
+    }
     #[test]
     fn s503_ac1_stale_page_drive_snapshot_never_deletes_new_claim() {
         use std::cell::{Cell, RefCell};

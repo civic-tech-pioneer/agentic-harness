@@ -228,7 +228,7 @@ opaque session id to the kernel. Both providers keep the host start's
 while `start` waits. The kernel polls `consent(request)` every 50 ms during that
 wait and shows `consent {what}` in the live attachment. The entry is cleared
 when start resolves or its caller drops; `consent` returns `none` to a non-kernel
-caller. The typed `start-error` is retained; a refused start sends
+caller. Two starts with the same request string can share this display-only consent entry; only one session is started (S471 R3.1). The typed `start-error` is retained; a refused start sends
 no first input or judge request. `events` is a direct byte stream: a writer
 in the provider instance copies host event items in order. Each item is one
 UTF-8 JSON object. A non-kernel caller receives exactly one
@@ -1112,7 +1112,7 @@ wire") are this JSON; the entry has no `activity`.
     in bytes of each charged key it writes or deletes to `quota/<owner>` and
     `quota`, and that of a session key other than the record to the record's
     `bytes`; `live/<id>/check` is charged to the owner and account only, and
-    clearing that display key returns its charge. A call that changes no
+    clearing that display key returns its charge. During an upgrade, a pending check can be refunded twice; the display key is temporary and the account charge can be understated by those bytes (S471 R3.2). A call that changes no
     charged byte writes neither account. A `delete` frees the record and its
     `bytes` without reading the chunks.
   - *Past.* An owner is past its quota when its sessions are at the cap (for a
@@ -2413,6 +2413,8 @@ Not protected (S467 R2.3): a broken or hostile trusted provider can leave one pe
 Not protected (S480 R2.1): after Stop's bounded write times out, a provider that never acknowledges can leave the detached interrupt pending and keep working outside the released slot.
 Not protected (S480 R1.2): a close-time detach racing a fast re-open of the same session can close the newer reader, failing closed until the page attaches again.
 Not protected (S480 R1.3): reader generations rely on host uniqueness across close/open and restarts; each attach rewrites the claim before the page can answer.
+Not protected (S480 R3.1): page-drive and role heartbeats are keyed by session rather than claim. If a watched drive ends but its future remains alive while a newer drive starts in the same instance, an old heartbeat can renew the newer claim until its next checkpoint.
+Not protected (S480 R3.2): a host state failure during Stop's heartbeat wait can end the turn `Failed` instead of `idle {interrupted}`. Drive cleanup still closes the turn and releases its slot.
 
 Not protected (S424 r1 A1.2): if a host `state.put` refuses after an earlier
 put in the same async state step, that earlier write may remain staged; a

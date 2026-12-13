@@ -471,6 +471,20 @@ fn main() {
             .any(|entry| entry["kind"] == "turn" && entry["body"]["stop"]["kind"] == "interrupted"),
         "Stop did not commit idle interrupted: {page}"
     );
+    thread::sleep(Duration::from_millis(300)); // allow a cancelled write to reach the provider
+    let alive = stalled_host
+        .call(
+            &Caller::Mod(LocalName::parse("agent").unwrap()),
+            &LocalName::parse("claude-code").unwrap(),
+            "sessions.compact",
+            json!({"session":"stalled"}),
+        )
+        .ok()
+        .and_then(|v| v.get("ok").cloned());
+    assert!(
+        alive.is_some(),
+        "S480 R2.1: Stop's timed-out interrupt write must continue detached"
+    );
     let next = call(
         &stalled_host,
         "sessions.start",

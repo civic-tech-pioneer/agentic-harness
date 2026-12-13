@@ -1719,17 +1719,6 @@ async fn drive_intent(
     result
 }
 
-fn role_drive_error(error: sessions::Error) -> agent_kernel::RoleFailure {
-    match error {
-        sessions::Error::Backend(cause) => agent_kernel::RoleFailure::from_backend_cause(cause),
-        sessions::Error::Refused(refusals) => agent_kernel::RoleFailure::Failed(
-            map::drive_error_cause(&sessions::Error::Refused(refusals)),
-        ),
-        sessions::Error::Quota => agent_kernel::RoleFailure::Unavailable("quota".into()),
-        other => agent_kernel::RoleFailure::Failed(format!("{other:?}")),
-    }
-}
-
 /// Direct attachment replays committed entries and returns an in-band error on refusal.
 async fn attach_owner(session: String, after: u64, caps: String) -> sessions::Attachment {
     let owner = me();
@@ -1987,7 +1976,7 @@ impl sessions::Guest for Export {
                                 run_client(|k| Ok(k.role_turn_final_text(&owner, &session, turn)))
                                     .map_err(map::role_step_error)?
                             }
-                            Err(error) => Err(role_drive_error(error)),
+                            Err(error) => Err(map::role_drive_error(error)),
                         };
                         let finished = run_client(|k| {
                             k.role_turn_finish_step(&owner, &key, &session, turn, result)
@@ -2025,7 +2014,7 @@ impl sessions::Guest for Export {
                     Err(KernelError::Capacity(reason)) => {
                         Err(agent_kernel::RoleFailure::Unavailable(reason))
                     }
-                    Err(error) => Err(role_drive_error(map::error(error))),
+                    Err(error) => Err(map::role_drive_error(map::error(error))),
                 };
                 run_client(|k| k.role_turn_finish_step(&owner, &key, &session, turn, result))
                     .map_err(map::role_step_error)?

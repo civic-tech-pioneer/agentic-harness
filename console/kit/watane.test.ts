@@ -131,6 +131,8 @@ describe("S425-18 async turns", () => {
     f.push(direct("st", 1, synced(1)));
     expect(await opening).toEqual({ ok: true });
     await vi.waitFor(() => expect(f.calls.filter((c) => c.fn === "sessions.drive")).toEqual([{ fn: "sessions.drive", args: { session: "s1" } }]));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(f.calls.filter((c) => c.fn === "sessions.drive")).toHaveLength(1);
   });
   it("s480_r1_first_ask_waits_for_the_page_reader_before_drive", async () => {
     const f = fakeWatane({
