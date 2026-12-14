@@ -825,3 +825,22 @@ fn ac3_capacity_unavailable_is_distinct_from_profile_refusal() {
         Err(RoleFailure::Unavailable(_))
     ));
 }
+
+#[test]
+fn ac1_agt_f_58_owner_session_cap_only_names_session_limit() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    k.limits.owner_sessions = 1;
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "first", "p", "hello").unwrap()
+    else {
+        panic!("first role did not start")
+    };
+    assert!(
+        matches!(k.role_turn_begin("alice", "second", "p", "hello"), Err(RoleFailure::Unavailable(cause)) if cause.starts_with("session-limit: 1 sessions per owner"))
+    );
+    k.delete("alice", &session).unwrap();
+    assert!(matches!(
+        k.role_turn_begin("alice", "second", "p", "hello"),
+        Ok(RoleBegin::Pending { .. })
+    ));
+}
