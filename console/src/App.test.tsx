@@ -171,6 +171,14 @@ describe("dock", () => {
 });
 
 describe("header", () => {
+  it("s523_ac3_refused_page_hides_profile_workspace_and_unavailable_menu", () => {
+    render(<Header info={INFO} view={viewWith({ attachRefusal: "not-owner", usage: { used: 1, window: 10 } })} actions={mk()} />);
+    expect(screen.getByRole("heading", { name: INFO.title })).toBeInTheDocument();
+    expect(screen.queryByTitle("Profile")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Workspace")).not.toBeInTheDocument();
+    expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+    expect(screen.queryByText("Not in this console yet.")).not.toBeInTheDocument();
+  });
   it("ac3_allow_chip_takes_back", async () => {
     const actions = mk();
     render(<Header info={INFO} view={viewWith({ allows: [{ id: "al1", reach: "edits in src" }] })} actions={actions} />);
