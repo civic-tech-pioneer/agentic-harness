@@ -8,10 +8,11 @@ page. Its small host part lands in watane (`../../watane`), never here.
 
 | You need | Read |
 |---|---|
-| Why, what comes first, boundaries | `design/VISION.md` |
+| Why, priorities, non-goals | `design/VISION.md` |
 | What it does, journeys | `design/FUNCTIONAL.md` |
-| How: interfaces, state, rules, tests, build stages | `design/TECHNICAL.md` |
-| What the console looks like | the canvas row "Revision 2" of [watane agent frontend](https://claude.ai/artifact/8jz2aHuaPo2REtKQyMt89e), with `TECHNICAL.md` section 18 |
+| How: interfaces, state, rules, tests, stages and budgets | `design/TECHNICAL.md` |
+| The console (the kernel's page): its charter, requirements and rules | `design/console/VISION.md`, `FUNCTIONAL.md`, `TECHNICAL.md` |
+| What the console looks like | the canvas row "Revision 2" of [watane agent frontend](https://claude.ai/artifact/8jz2aHuaPo2REtKQyMt89e), with `design/console/TECHNICAL.md` (section 18) |
 | What is built, what is next | `factory/PLAN.md`; one task's brief: `factory/tasks/<id>.md` |
 | Which requirement pins are partial | `factory/PARTIAL-PINS.md` |
 | How the build process works | `.claude/factory/README.md` |
@@ -25,8 +26,8 @@ page. Its small host part lands in watane (`../../watane`), never here.
   the PLAN lists under "Waiting on the human"; they are the human's, and a
   slice that depends on one waits for the answer. The answered ones (N1–N11,
   R1; N5 on 2026-11-27: (a)) are rules in the specs.
-- **Backend first.** Sections 1–17 of `TECHNICAL.md` (and 3.1–3.10 of
-  `FUNCTIONAL.md`) are the backend. When a choice or the time left pits it
+- **Backend first.** `design/TECHNICAL.md` (and 3.1–3.10 of
+  `design/FUNCTIONAL.md`) is the backend; `design/console/` is the console. When a choice or the time left pits it
   against the console, the backend wins. The console uses only the kernel
   interface every client has. If it needs more, add that to the backend
   sections first.
