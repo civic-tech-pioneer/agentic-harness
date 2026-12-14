@@ -50,7 +50,7 @@ conf() {
 }
 
 # The FUNCTIONAL documents: the second spec level, and each subsystem's.
-LEVELS=$(conf spec levels); SUBS=$(conf spec subsystems)
+LEVELS=$(conf spec levels); SUBS=$(conf spec subsystems); CAPS=$(conf spec capabilities)
 if [ -z "$LEVELS" ]; then
   # Not adopted (spec-lint.sh does the same): the older top-level `spec`, else the default, and
   # the subsystems guessed from the folders that hold a VISION.md beside a FUNCTIONAL.md.
@@ -60,10 +60,17 @@ if [ -z "$LEVELS" ]; then
   SUBS=$(for d in */; do d=${d%/}
     [ "$d" != "$TOP" ] && [ -f "$d/VISION.md" ] && [ -f "$d/FUNCTIONAL.md" ] && echo "$d"
   done)
+  # and the capabilities: folders in the project's, a subsystem's or a capability's folder with a
+  # FUNCTIONAL.md and a TECHNICAL.md (references/capabilities.md).
+  guess() { for u in "$@"; do for d in "$u"/*/; do d=${d%/}
+    [ -f "$d/FUNCTIONAL.md" ] && [ -f "$d/TECHNICAL.md" ] && printf '%s ' "$d"
+  done; done; }
+  CAPS=$(guess $TOP $SUBS); MORE=$CAPS
+  while [ -n "$MORE" ]; do MORE=$(guess $MORE); CAPS="$CAPS$MORE"; done
 fi
 : > "$T/fdocs"
 F=$(echo "$LEVELS" | sed -n 2p); [ -n "$F" ] && [ -f "$F" ] && echo "$F" >> "$T/fdocs"
-for s in $SUBS; do [ -f "$s/FUNCTIONAL.md" ] && echo "$s/FUNCTIONAL.md" >> "$T/fdocs"; done
+for s in $SUBS $CAPS; do [ -f "$s/FUNCTIONAL.md" ] && echo "$s/FUNCTIONAL.md" >> "$T/fdocs"; done
 [ -s "$T/fdocs" ] || { echo "spec-trace: no FUNCTIONAL document found in $ROOT"; exit 0; }
 
 # The evidence, as "<kind>\t<where>\t<text>" lines: kind T (test), P (plan), D (done record).

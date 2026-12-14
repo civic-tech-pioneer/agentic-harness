@@ -75,6 +75,9 @@ Where the pairs come from:
   that more than one level uses (J6). Judge at most 60 pairs, because each pair costs a subagent;
   take guard items first, because their findings are the severe ones: non-goals and never lines,
   the security sections (the config's `boundaries`), musts. List what you left unjudged.
+- full mode also runs the split check (`../spec-change/references/capabilities.md`) on each unit and
+  each capability, and reports each natural split it finds, or each pair of capabilities that
+  should merge, as a finding for `spec-change`. It splits nothing itself.
 
 ## 3. Judge each pair in a fresh context
 

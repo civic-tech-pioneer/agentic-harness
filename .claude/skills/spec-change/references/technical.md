@@ -39,6 +39,21 @@ and test plan. Reader: its implementer.
   versions as evidence, or per-step diaries: they are records, and they grow a contract without
   bound. An answered question becomes a rule in the right section, and its story goes to a record.
 
+## Index and capability TECHNICAL
+
+A unit that has split into capabilities (`capabilities.md`) keeps this document as an index: the
+constraints, the capability table with the section numbers each holds and its code unit, what the
+capabilities share (the facade, errors, names), the security properties that span them, and what
+the unit provides to and needs from other units. Each capability's TECHNICAL holds the rest, under
+the section numbers of the unit. Templates: `capabilities.md`.
+
+## How it works today
+
+A TECHNICAL describes the product as built and as decided, today. When two versions are live, it
+describes both as current. A planned removal, the step that builds something, and the story of how
+a rule was reached are records (`PLAN.md`, `LOG.md`, `NOTES.md`). A sketched design that is not
+decided goes under Not designed yet or Open, not into a section that reads as built.
+
 ## Rules for every TECHNICAL
 
 - Each `##` section carries `Realises: <ids>` or `Realises: –` with what motivates it (`links.md`).

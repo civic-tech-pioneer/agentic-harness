@@ -36,16 +36,20 @@ In `references/` beside this file, shared with `spec-check` and `spec-adopt`:
   checklist;
 - `links.md`: ids, `serves` and `Realises:` lines, terms, `LOG.md`, what consistent means, new
   concepts (C1 to C4), what `spec-lint` checks;
-- `vision.md`, `functional.md`, `technical.md`: what each document holds, with templates.
+- `vision.md`, `functional.md`, `technical.md`: what each document holds, with templates;
+- `capabilities.md`: units split into capabilities, the split check, and their templates;
+- `usage.md`: who reads each document and for what, which the templates follow.
 
 Read `placement.md`, `language.md` and `links.md` before your first change in a session, and the
-document file of each document you edit: the rules below assume them.
+document file of each document you edit: the rules below assume them. Read `capabilities.md` before
+the split check (step 5).
 
 ## 0. Before you start
 
 1. Find the project root `P` (the deputy's section 0, or the repository you are in) and its
    `factory/config.toml`. `[spec] levels` names the three project documents, highest first, and
-   `[spec] subsystems` the subsystem folders; without `subsystems` the project is flat. A config
+   `[spec] subsystems` the subsystem folders and `[spec] capabilities` the capability folders;
+   without `subsystems` the project is flat. A config
    that has only the older `spec = [...]` list is not adopted yet: work from that list, give each
    item you add an id as `links.md` says, and tell the human once per session that `spec-adopt`
    has not run. Do not adopt in passing: adoption is one reviewable PR of its own.
@@ -103,6 +107,10 @@ One coherent change across every file in the impact set.
 
 - Write each statement at the level and certainty from step 2, with its reason, in the shape of its
   document file (an EARS requirement, a charter line, a decision row).
+- A new document starts as a verbatim copy of its template (`vision.md`, `functional.md`,
+  `technical.md`, `capabilities.md`), filled in: never written from memory of it. Keep its section
+  names and order; add no section it lacks. A rule about what a document holds or omits is checked
+  against that template's table, line by line, before you show it.
 - Give a new item the next unused id of its area; never reuse a retired one (`LOG.md`): tests,
   commits and records still cite the old one.
 - Apply C1 to C4 (`links.md`, "New concepts") to each new concept:
@@ -142,11 +150,22 @@ One coherent change across every file in the impact set.
    it in step 6 with why it stands.
 3. Apply the reviewer checklist of `language.md` to each rule you wrote or moved, and compare each
    moved sentence's level before and after.
+4. For each document the change set creates, and each VISION it rewrites, have a fresh reviewer
+   (a subagent that did not write it) compare it with its template and the criteria of its
+   reference, given only the two files: the sections, their order, what each must and must not
+   hold (technology, file paths, part names, requirement ids, history). `spec-lint` M13 checks the
+   mechanical part; the reviewer checks the rest. Fix each finding before you show anything.
+5. Run the split check (`capabilities.md`) on each unit or capability whose FUNCTIONAL or TECHNICAL
+   the change set edits. It always runs and always leaves a line in the `LOG.md` entry: either
+   `split check: none (<the test that failed>)`, or the split, which you take as its own commit
+   after the content commit and show in step 6 with the four tests and their evidence. Never mix
+   the split into the content commit: a reviewer must be able to read the move as form only.
 
 ## 6. Show
 
 With the human at the keyboard, show, in this order:
-1. A statement table: id, document, old to new, level, said or inferred, the human's words.
+1. A statement table: id, document, old to new, level, said or inferred, the human's words; then
+   the split check's result.
 2. The questions, one decision each, with your recommendation and the cost to undo each option:
    proposed vision sentences, any must or vision statement you would change, a security check the
    security test sends to the human (one it passes: listed with its answers, no question), the
@@ -168,7 +187,7 @@ the others open meanwhile.
 1. Add one entry at the top of each `LOG.md` whose level the change set edits (the project's beside
    its VISION, a subsystem's in its folder), in the format of `links.md`: the date, the human's
    words, each statement by id with its level, ids replaced and retired, vision proposals with their
-   answers, and deferrals. Create the file when it is missing.
+   answers, deferrals, and the split check's line. Create the file when it is missing.
 2. Commit by path, never `-a` or `add -A`: another session may have edits in that checkout. The
    message is one line of what changed, then the human's words.
 3. Commit on `main` only when no slice in flight touches those files (the factory README, "One
@@ -189,3 +208,8 @@ logged like any other.
   restates it, because two copies drift.
 - A flat project that gains its first subsystem, or a new subsystem, is a `spec-adopt` run, not a
   `spec-change`.
+- A unit with capabilities: a statement goes into the capability that owns its object (the index
+  row and its charter); one that spans capabilities goes into the index. A capability is not a scope
+  of ids of its own: it uses its unit's prefix. Its charter places work inside the unit, under the
+  parent's charter: run the charter test against the capability charters too, and a rewording of
+  one is a vision change (C1).
