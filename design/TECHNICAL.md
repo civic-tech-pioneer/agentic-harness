@@ -446,10 +446,12 @@ call, `caller.on-cancel` interrupts the turn, drops provider/account work,
 and records the interrupted state; a later duplicate returns the recorded
 failure, never reruns it. `not-allowed` covers absent pinned access;
 `refused` a profile/overlay/input that cannot run tool-less; `unavailable`
-no backend, grant, account or capacity; `failed` a model, limit or cancelled
-turn; `unreadable` a completed answer with no representable final text. Each
-case carries a stable code and cause message in its string payload; 12
-names the mapping. The kernel does not expose a credential to the role.
+the owner's stored-session cap (`session-limit`), no backend, grant, account
+or capacity; `failed` a model, limit or cancelled turn; `unreadable` a
+completed answer with no representable final text. Some payloads have a
+leading code and cause message; others are diagnostic prose without a leading
+code. Section 12 names the mapping. The kernel does not expose a credential
+to the role.
 
 `input`, `overlay`, `decision` and `caps` are JSON: ACP content blocks, an
 overlay document (9.2), a decision (below), and ACP client capabilities.
@@ -2355,23 +2357,23 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 `role-turn` returns one of the five `role-error` cases in 2.3. For a payload
 in `code: prose` form, the leading code is the bytes before its first `:`;
 callers of the session-cap contract read that code, not the following prose.
-Some existing role refusals are plain diagnostic messages without a leading
-code; this slice does not assign new codes to those causes.
+Some role refusals are plain diagnostic messages without a leading code.
 `session-limit: <cap> sessions per owner` is reserved for
 the owner's stored-session cap (64 by default), checked on admission. Only
 `delete` frees a stored-session slot. The 1 024 active-session listing cap
-returns `busy`, not `session-limit`.
+returns `busy`, not `session-limit`. If the owner has reached both the
+stored-session cap and the byte quota, the session cap wins.
 
 | Role case | Causes and payload codes where present |
 |---|---|
-| `not-allowed` | caller lacks the pinned profile (diagnostic text); host caller (`caller` in the mock) |
-| `refused` | invalid role profile or input (`refused`, `too-large` when mapped from kernel errors); changed or absent profile, invalid role key or non-tool-less profile (diagnostic text) |
-| `unavailable` | owner's stored-session cap (`session-limit`); byte or account cap (`quota`); busy or provider capacity (`busy`, `capacity`); backend or host unavailable (`backend`, `no-binary`, `gone`, `no-app`, `no-account`, `destination`, `provider-unavailable`) |
-| `failed` | drive, state, interruption or failed turn (diagnostic text) |
-| `unreadable` | missing or invalid final agent text (diagnostic text) |
+| `not-allowed` | caller lacks the pinned profile (diagnostic text in the kernel, `profile` in the mock); host caller (`caller` in the mock) |
+| `refused` | invalid role profile or input (`refused`, `too-large` when mapped from kernel errors); changed or absent profile, invalid role key or non-tool-less profile (diagnostic text); `too-large`, `script-missing` and `key-used` in the mock |
+| `unavailable` | owner's stored-session cap (`session-limit`); byte or account cap (`quota`); busy or provider capacity (`busy`, `capacity` on admission, diagnostic prose for capacity from a drive); backend or host unavailable (`backend`, `no-binary`, `gone`, `no-app`, `no-account`, `destination`, `provider-unavailable`); mock timer and state failures (`timer`, `state`) |
+| `failed` | drive, state, interruption or failed turn (diagnostic text in the kernel; `stored-result`, `cancelled`, `session` or `scripted` in the mock) |
+| `unreadable` | missing or invalid final agent text (diagnostic text in the kernel; `answer-json` or `answer-text` in the mock) |
 
-The role cases remain WIT variants; this slice reserves only `session-limit`
-as a new stable leading code. Other codes retain their existing mappings.
+The role cases remain WIT variants. Only the owner's stored-session cap
+returns `session-limit`; other causes retain their existing mappings.
 
 | Code | Where | Meaning |
 |---|---|---|
