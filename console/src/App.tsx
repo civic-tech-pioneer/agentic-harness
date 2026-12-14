@@ -95,12 +95,13 @@ export function App({ kernel, info, sessions, onNew, onOpen }: { kernel: Kernel;
     });
   };
   const off = replaced;
+  const refused = !!view.attachRefusal;
   const offReasonId = useId();
   const actions: Actions = useMemo(() => ({
     off,
     offReasonId,
     answeredAsks,
-    say: (text) => kernel.say(info.id, `c${Date.now()}-${sent++}`, text),
+    say: (text) => viewRef.current.attachRefusal ? Promise.reject(new Error("This session cannot be opened.")) : kernel.say(info.id, `c${Date.now()}-${sent++}`, text),
     answer: () => Promise.reject(new Error("an answer goes out only with the ask its card drew")), // fail closed: no drawn ask, no identity check
     answerDrawn: (drawn, d) => {
       const h = heldRef.current;
@@ -111,7 +112,7 @@ export function App({ kernel, info, sessions, onNew, onOpen }: { kernel: Kernel;
     },
     stop: () => {
       const turn = viewRef.current.turn;
-      if (replacedRef.current || !isActiveTurn(turn)) return;
+      if (replacedRef.current || viewRef.current.attachRefusal || !isActiveTurn(turn)) return;
       setStopping(true);
       // During launch consent, cancelling the provider stream also dismisses watane's question.
       const stop = isFolderConsent(turn)
@@ -119,7 +120,7 @@ export function App({ kernel, info, sessions, onNew, onOpen }: { kernel: Kernel;
         : kernel.interrupt(info.id);
       void stop.catch(() => setStopping(false));
     },
-    unqueue: (n) => kernel.unqueue(info.id, n),
+    unqueue: (n) => viewRef.current.attachRefusal ? Promise.reject(new Error("This session cannot be opened.")) : kernel.unqueue(info.id, n),
     interrupt: (replacement) => {
       // Unqueue may have awaited the kernel while the tab or session changed.
       const h = heldRef.current;
@@ -127,6 +128,7 @@ export function App({ kernel, info, sessions, onNew, onOpen }: { kernel: Kernel;
         return Promise.reject(new Error("The view is no longer this session's."));
       }
       if (replacedRef.current) return Promise.reject(new Error("The queued message was taken back before another tab took over."));
+      if (viewRef.current.attachRefusal) return Promise.reject(new Error("This session cannot be opened."));
       const turn = viewRef.current.turn;
       if (isFolderConsent(turn)) return Promise.reject(new Error("Stop and send is unavailable while watane waits for folder consent."));
       if (!isActiveTurn(turn)) return Promise.reject(new Error("There is no active turn to stop."));
@@ -186,7 +188,7 @@ export function App({ kernel, info, sessions, onNew, onOpen }: { kernel: Kernel;
 
   return (
     <div className="wa-app">
-      <Sidebar info={named} turn={view.turn?.state} refused={!!view.attachRefusal} needs={shown.openAsks.length > 0} sessions={sessions} onNew={onNew} onOpen={onOpen} />
+      <Sidebar info={named} turn={view.turn?.state} refused={refused} needs={shown.openAsks.length > 0} sessions={sessions} onNew={onNew} onOpen={onOpen} />
       <main className="wa-main">
         <Header info={named} view={view} actions={actions} />
         <ThreadProvider view={view} actions={actions}>
