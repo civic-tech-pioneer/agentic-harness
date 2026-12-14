@@ -1326,3 +1326,11 @@ Sketched 2026-12-13 by Deputy Paper. Upkeep lane: no agentic-harness slice is in
 - Constraints: the async-first hold binds; no change to C5-async or any callable function. `deputy compares` for #296's console page against design/.
 - spec-check: not run; TECHNICAL edits are the known-limit lines the issues list.
 Done 2026-12-13 (PR #323, 49a8b639 rebase; builder Codex, reviewer Claude, 1 round: 0/8; ~2 h in flight). Digest: a stale page-drive snapshot no longer deletes a newer drive's record (#319); a refused or replaced console session says so and turns its composer off (#296); AGT-F-26 ids named in tests (#300). Follow-ups and R1.1 R1.2 lines: #324.
+
+### S512 agentic-harness upkeep: AGT-F-26 pinned; S503, S480, S471 and S424 polish (#300, #324, #320, #316, #291)
+Upkeep lane. Issues: #300 (core) first, then the polish #324, #320, #316, #291. Exempt from the size rule (upkeep).
+1. A test names each AGT-F-26 id it checks, and each id with no behaviour behind it is reported on #300 (#300).
+2. Each item of #324, #320, #316 and #291 holds as its issue states it, or the PR says which it leaves and why (`Refs`); an item already fixed on main is closed with the commit that fixed it. Accepted-risk lines (R1.1, R1.2, R3.1, R3.2) are written where their issue says.
+- Touches: this repository only, the folders the issues name. Interfaces: none changed.
+- Protects: core (#300), polish (the rest).
+- Done 2026-12-14 (3f7377e5, #326): fixes #324 #316. Builder Codex, reviewer Claude, 3 rounds (4/7, 1/5, 0/2); R2.1 accepted (PARTIAL-PINS AGT-F-60); polish -> #327.
