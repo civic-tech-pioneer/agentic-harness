@@ -376,7 +376,7 @@ fn ac5_an_owner_holds_at_most_64_sessions() {
     let snap = dump(&k);
     assert!(matches!(
         k.start("alice", "k64", "p", "{}", IN),
-        Err(KernelError::Quota(_)) // AGT-F-13 past its quota new sessions are refused
+        Err(KernelError::OwnerSessionLimit(64)) // AGT-F-13 past its session cap new sessions are refused
     ));
     assert_eq!(dump(&k), snap);
     start(&mut k, "bob", "k0");
@@ -414,7 +414,7 @@ fn ac5_a_cap_past_256_opens_more_owner_pages() {
     assert_eq!(seen, ids);
     assert!(matches!(
         k.start("alice", "k300", "p", "{}", IN),
-        Err(KernelError::Quota(_))
+        Err(KernelError::OwnerSessionLimit(300))
     ));
     // delete of a page-1 session reads page 1 and not page 0
     k.state.reset_counts();
@@ -911,6 +911,7 @@ fn validator_a_firing_past_the_reserve_still_charges_its_step() {
 fn cause<T: std::fmt::Debug>(r: Result<T, KernelError>) -> String {
     match r {
         Err(KernelError::Quota(c)) => c,
+        Err(KernelError::OwnerSessionLimit(cap)) => format!("{cap} sessions per owner"),
         other => panic!("not a quota refusal: {other:?}"),
     }
 }

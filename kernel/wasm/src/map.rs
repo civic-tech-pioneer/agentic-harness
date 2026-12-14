@@ -855,7 +855,9 @@ mod tests {
     #[test]
     fn ac1_agt_f_58_owner_session_cap_has_stable_role_code() {
         let result = role_step_error(KernelError::OwnerSessionLimit(64));
-        assert!(matches!(result, wit::RoleError::Unavailable(cause) if cause.starts_with("session-limit: ") && cause.contains("64 sessions per owner")));
+        assert!(
+            matches!(result, wit::RoleError::Unavailable(cause) if cause.starts_with("session-limit: ") && cause.contains("64 sessions per owner"))
+        );
     }
 
     #[test]
@@ -868,7 +870,9 @@ mod tests {
             KernelError::Backend("provider unavailable".into()),
         ] {
             let result = role_step_error(error);
-            assert!(matches!(result, wit::RoleError::Unavailable(cause) if !cause.starts_with("session-limit:")));
+            assert!(
+                matches!(result, wit::RoleError::Unavailable(cause) if !cause.starts_with("session-limit:"))
+            );
         }
     }
 
