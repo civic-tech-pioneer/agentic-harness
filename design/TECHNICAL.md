@@ -2414,6 +2414,11 @@ Not protected (S480 R2.1): after Stop's bounded write times out, a provider that
 Not protected (S480 R1.2): a close-time detach racing a fast re-open of the same session can close the newer reader, failing closed until the page attaches again.
 Not protected (S480 R1.3): reader generations rely on host uniqueness across close/open and restarts; each attach rewrites the claim before the page can answer.
 Not protected (S480 R3.1): page-drive and role heartbeats are keyed by session rather than claim. If a watched drive ends but its future remains alive while a newer drive starts in the same instance, an old heartbeat can renew the newer claim until its next checkpoint.
+Not protected (S503 r1 R1.1): `page_drive_finish` reads the claim and
+deletes it in two host state steps. A newer claim committed between them can
+be deleted by the older finish if the older drive's future stays alive. The
+same-session claim check does not make that read and delete atomic; undo
+requires a host compare-and-delete or an equivalent atomic claim operation.
 Not protected (S480 R3.2): a host state failure during Stop's heartbeat wait can end the turn `Failed` instead of `idle {interrupted}`. Drive cleanup still closes the turn and releases its slot.
 
 Not protected (S424 r1 A1.2): if a host `state.put` refuses after an earlier
@@ -2423,6 +2428,8 @@ state refusal mid-step. The older host's whole-invoke rollback promise does
 not establish that every refused async put poisons the transaction. Undo:
 poison or roll back the transaction on refusal, or ensure the kernel cannot
 commit after that refusal.
+Not protected (S503 r1 R1.2): its state steps have this same extra commit
+point and inherit the S424 A1.2 host refusal limit and undo above.
 
 Not protected: an OpenAI session started before S166 keeps its stored loop
 policy until its next start; an argument rule that the old check let through
@@ -3451,6 +3458,15 @@ replace nothing that is already shown, and an index already shown is
 dropped. Then live updates follow. A message that was being written at
 attach shows "Writing…" until its entry arrives.
 
+A terminal attach refusal before `synced` stops reconnecting and keeps its
+code and cause in the view. The console shows a failed current-session row,
+the participant-facing refusal cause in the status, and an inactive composer and session
+controls; a typed message cannot be sent by Send or Enter. This is an
+attachment failure, not a failed turn (`console/src/s503_refusal.test.tsx`,
+`console/kit/thread.test.tsx`). A stream that ends `replaced` after attach
+instead keeps the transcript and last index for "Use here" (18.6;
+`console/src/replaced_S36_3.test.tsx`).
+
 | Kernel gives | Console shows |
 |---|---|
 | `message` (user) | a quiet panel, right |
@@ -3534,6 +3550,13 @@ The 0.2.0 provider terminal code `consent-refused` reads “Consent was refused
 or withdrawn”; the code alone does not name a folder.
 An OpenAI account refusal reads “Consent was refused for the OpenAI account”
 when access to your ChatGPT plan is refused.
+An attach refusal has a failed shape and says “You cannot open this session.”
+for `not-owner`, “This session is no longer available.” for
+`unknown-session`, or “This session could not be opened.” for another cause.
+It does not invent an idle failed turn (`console/kit/thread.test.tsx`,
+`console/src/s503_refusal.test.tsx`). A replaced attachment says “Open in
+another tab” with a dashed ring until "Use here" syncs, even if the last
+turn update said Working (`console/src/replaced_S36_3.test.tsx`).
 
 | Turn | Word | Shape | Time | Acts |
 |---|---|---|---|---|
@@ -3673,10 +3696,16 @@ out. Stop shows "Stopping…" until a `turn` update says idle, or shows another 
   last index shown (and so replaces the other tab, which then says the same).
   The notice goes once that attach syncs. While it shows, Send, Stop and
   every ask button (Allow once, Allow ... this session, Deny...) are
-  `disabled`, and the status line keeps its last word. Switching to another
-  session and back clears it (`console/kit/kernel.ts`,
+  `disabled`, and the status line says "Open in another tab". Switching to
+  another session and back clears it (`console/kit/kernel.ts`,
   `console/src/replaced_S36_3.test.tsx`).
   Watane rc.6 ends the earlier reader on replacement; the page shows this notice on that stream end.
+- **Cannot open.** A terminal attach refusal leaves the message box and
+  Send inactive, with the reason beside the composer. Stop and queued Edit,
+  Remove and Undo are inactive too, so no session action uses a connection
+  the page does not own. The current sidebar row says "Cannot open" with a
+  failed glyph, distinct from an idle or running row. The status uses the
+  attach refusal words of 18.5 (`console/src/s503_refusal.test.tsx`).
 - **Plan.** It folds to one line while an ask waits or inputs are queued,
   unless the participant opened it.
 - **Keys.** Enter sends, Shift+Enter is a new line, Esc in the composer
