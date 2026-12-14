@@ -11,6 +11,8 @@ sections first.
 
 ## 1. Parts and layout
 
+Realises: – (the parts of the layer and where each lives; VB1)
+
 | Part | Where | Owns |
 |---|---|---|
 | Component pipes | Watane host 0.2.0 runtime | futures, streams and cancellation (3) |
@@ -95,6 +97,8 @@ A new source file starts with a `//!` line that cites its section here, as
 every watane file does.
 
 ## 2. Interfaces
+
+Realises: AGT-F-6, AGT-F-7, AGT-F-8, AGT-F-9, AGT-F-10, AGT-F-11, AGT-F-12, AGT-F-13, AGT-F-14, AGT-F-15, AGT-F-32, AGT-F-41, AGT-F-54, AGT-F-58, AGT-F-59
 
 ### 2.1 Host (`watane:host@0.2.0`)
 
@@ -455,6 +459,8 @@ entry (9.4). `too-large(u64)` carries the limit in bytes, always (9.3). `busy`: 
 
 ## 3. Component-model pipes (Watane 0.2.0)
 
+Realises: AGT-F-38, AGT-F-59
+
 Host 0.2.0 futures and streams replace the host 0.1 stream table. A linked
 or page-facing pipe carries only `future<list<u8>>`, `stream<u8>` or
 `stream<list<u8>>`, directly in a function result; this layer uses the last.
@@ -473,6 +479,8 @@ cancellation branch as `caller.on-cancel`. The stream carries no authority
 beyond its call: every action still checks owner, origin, grant and consent.
 
 ## 4. Claude Code (H2)
+
+Realises: AGT-F-17, AGT-F-18, AGT-F-19, AGT-F-20, AGT-F-21, AGT-F-22
 
 ### 4.1 The launch document
 
@@ -728,6 +736,8 @@ and `.husky/**`. No launch can remove them.
 
 ## 5. HTTPS and accounts (H3, H6)
 
+Realises: AGT-F-23, AGT-F-24, AGT-F-25
+
 The kernel calls `watane:host/accounts@0.2.0.send("openai", request)` with a
 WASI HTTP request to `POST https://api.openai.com/v1/responses`, then awaits
 the returned `sending.response` future and reads the response body stream.
@@ -752,6 +762,8 @@ removed in the app; removing a key ends dependent judge work.
 
 ## 6. Agent tools (H4)
 
+Realises: AGT-F-26, AGT-F-27, AGT-F-55
+
 `agent-tools.open(toolsets)` returns `opening`: a consent progress stream and
 a future for one host-owned `toolset` resource. The drive task awaits the
 future; a participant's answer can therefore be pending while the kernel
@@ -767,6 +779,8 @@ limits simultaneous calls and records one result per tool call (9.5).
 Manager functions are unavailable through a toolset by default.
 
 ## 7. Transactions, durability and timers
+
+Realises: AGT-F-38, AGT-F-40
 
 Watane 0.2.0 keeps a transaction per root task. A call's writes commit when
 it returns its value; a long async turn calls `state.commit()` before its
@@ -793,6 +807,8 @@ owner-scoped work (9.5). If the timer fails, the kernel records a named
 limit or failure rather than leaving a turn running without a driver.
 
 ## 8. Consent (H6)
+
+Realises: AGT-F-28, AGT-F-29, AGT-F-30, AGT-F-31, AGT-F-56
 
 | Consent | Asked when | Kept for | Words |
 |---|---|---|---|
@@ -826,6 +842,8 @@ limit or failure rather than leaving a turn running without a driver.
   only the app's answer authorizes (9.10, "The manager's authority").
 
 ## 9. The kernel (M2)
+
+Realises: AGT-F-1, AGT-F-2, AGT-F-3, AGT-F-4, AGT-F-5, AGT-F-6, AGT-F-7, AGT-F-8, AGT-F-9, AGT-F-10, AGT-F-11, AGT-F-12, AGT-F-13, AGT-F-14, AGT-F-15, AGT-F-16, AGT-F-36, AGT-F-37, AGT-F-41, AGT-F-42, AGT-F-43, AGT-F-44, AGT-F-54, AGT-F-57, AGT-F-58, AGT-F-59, AGT-F-60
 
 ### 9.1 State
 
@@ -2178,6 +2196,8 @@ changed proposal. A dropped page call cancels its question worker through
 
 ## 10. The providers (M1)
 
+Realises: AGT-F-32, AGT-F-33, AGT-F-34, AGT-F-35, AGT-F-53
+
 Both providers implement the exact `mods:claude-code/sessions@0.2.0`
 interface of 2.2. Every method compares `caller.identity()` with the kernel's
 single pinned identity before an effect, and otherwise refuses `not-owner`.
@@ -2238,6 +2258,8 @@ cancellation branch; no callback, stream hand-off or timer polls a verdict.
 
 ## 11. Refuse table
 
+Realises: AGT-F-3, AGT-F-4, AGT-F-5
+
 "Refused" is a `refusal {field, backend, model, reason}`; nothing is dropped.
 
 | Field | Claude | OpenAI |
@@ -2282,6 +2304,8 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 
 ## 12. Errors
 
+Realises: – (every refusal and failure names its cause; watane `F-QUAL-3`)
+
 | Code | Where | Meaning |
 |---|---|---|
 | `not-yours`, `unknown-stream`, `full`, `too-large` | streams | 3 |
@@ -2309,6 +2333,8 @@ Each error also carries a message that names the cause (watane `F-QUAL-3`).
 
 ## 13. Libraries
 
+Realises: – (the crates the kernel may use)
+
 | Use | Library | Where |
 |---|---|---|
 | stream-json types | `claude-codes` (types feature) | kernel, dev's fake `claude` |
@@ -2330,6 +2356,8 @@ refused. These ports rest on watane taking MIT OR Apache-2.0 for all of it
 (N8; a change to watane, 15).
 
 ## 14. Security properties
+
+Realises: AGT-F-1, AGT-F-7, AGT-F-28, AGT-F-30, AGT-F-45
 
 Each row names the files that hold it: "watane" paths are in the watane
 checkout, the others in this repository (layout in 1). A slice whose diff
@@ -2454,6 +2482,8 @@ and keeps the transcript through the last finished message.
 
 ## 15. Provides and needs
 
+Realises: – (what watane's host gives the layer, and what it needs from it)
+
 Watane 0.2.0 provides the host imports of 2.1: per-task state and explicit
 commit, cancellation, typed refusal, durable timers, Claude session
 resources, account-bound HTTP, toolset resources and app access questions.
@@ -2468,6 +2498,8 @@ scripted mock move together to the 0.2.0 ABI; a 0.1 client must upgrade its
 import, and there is no alias that silently translates it.
 
 ## 16. Test plan
+
+Realises: – (how each requirement is tested)
 
 **Async-first cases.**
 
@@ -3060,6 +3092,8 @@ with the date and the machine, are records in `NOTES.md` ("`V8` record",
 
 ## 17. Stages, budgets and releases
 
+Realises: – (the budgets each stage meets, and how releases go out)
+
 The stages A to F name the layers of the agent layer, each on the one
 before; the budgets below hold for each.
 
@@ -3143,6 +3177,8 @@ and prints a one-line result last. The deputy schedules it; no workflow runs
 it, and its failure blocks no merge.
 
 ## 19. Scripted sessions test mod
+
+Realises: – (a test mod for clients of the kernel interface)
 
 `mock/` is a test-only Watane mod for capability tests and cloud previews. It
 exports the `mods:agent@0.2.0/sessions` interface of 2.3, so a client

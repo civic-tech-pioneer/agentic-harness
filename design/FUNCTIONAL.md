@@ -50,7 +50,7 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 
 ## 3. Requirements
 
-### 3.1 Profiles and offers
+### 3.1 Profiles and offers (serves V1, V2)
 
 - **AGT-F-1** The kernel must let only the participant, in the kernel's own page, create, change and delete profiles, and say which client may start a root session with which profile (AGT-F-56). A client must never write a profile or a profile access, its own or another's. The kernel's own page must gain no power over profiles by itself: the app must ask the participant before that page shows the profiles and permissions, and before each profile is created, changed or deleted, and the page must propose only what the participant then confirms. The participant sets the profiles an OpenAI root may delegate to (AGT-F-37). Traces: watane `F-AGENT-8`, watane `F-RUN-5`.
 - **AGT-F-2** When a mod offers a skill or a profile, the kernel must show its content to the participant and use it only after the participant adopts it. If the offered content changes, then the kernel must stop using it until the participant adopts it again. The kernel must not name a mod as an offer's source, since watane does not say which mod answered. Adopting a profile gives no client access to it (AGT-F-56). Traces: watane `F-AGENT-8`, watane `F-AGENT-4`.
@@ -58,7 +58,7 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 - **AGT-F-4** If a backend or a model cannot honour a field that a profile sets, then the kernel must refuse the profile for that backend and model, and name every such field at once. It must never drop a field. Traces: watane `F-AGENT-8`, watane `F-QUAL-3`.
 - **AGT-F-5** When a client asks to check a profile and overlay, the kernel must return the refusals of AGT-F-4 without starting anything. Traces: watane `F-AGENT-8`.
 
-### 3.2 Sessions
+### 3.2 Sessions (serves V3, V4)
 
 - **AGT-F-6** When a client starts a session or sends an input with a key that it used before for that session, the kernel must return the first result and change nothing. A deleted session's keys stay used. Traces: watane `F-AGENT-5`, watane `F-QUAL-3`.
 - **AGT-F-7** The kernel must let only the owner of a session attach to it, read it, send input, answer its asks, interrupt, cancel, rename or delete it, and list the owner's own sessions. Traces: watane `F-AGENT-6`.
@@ -71,7 +71,7 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 - **AGT-F-12** When the owner cancels a session, the kernel must end its turn, deny every open ask, and cancel its child sessions. Traces: watane `F-AGENT-6`.
 - **AGT-F-13** The kernel must never delete a session on its own. If an owner exceeds its quota, then the kernel must refuse new sessions of that owner and name the quota. If the Claude Code sessions the kernel may run at once are taken, then the kernel must refuse to start or resume one, name the cap, and never wait. Traces: watane `F-RUN-8`, AGT-F-39.
 
-### 3.3 Asks
+### 3.3 Asks (serves V5)
 
 - **AGT-F-14** When an agent asks for permission, the kernel must decide by the profile, or ask the owner. If nobody can answer, then the kernel must deny. Traces: watane `F-AGENT-1`, watane `F-AGENT-9`.
 - **AGT-F-15** The first answer to an ask must decide it. The kernel must refuse a second answer and an answer after its turn ended, and tell the owner when an ask was decided by anyone else. Traces: watane `F-AGENT-6`.
@@ -79,7 +79,7 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 - **AGT-F-42** The kernel must tell the owner, with each open ask, the tool call it is about, its full input, and when it will be denied unanswered. Traces: AGT-F-14, AGT-F-16.
 - **AGT-F-43** When the owner answers an ask with a session allow, the kernel must name its reach (the tool and its scope: the folder of a file tool, the exact command, the web host or the skill's name), keep it only for that session, allow later only calls with that same tool and scope, and let the owner take it back; after that, the same kind of call asks again. A tool or call whose scope cannot be named safely gets no session allow and always asks. Traces: AGT-F-14, watane `F-AGENT-8`.
 
-### 3.4 Claude Code
+### 3.4 Claude Code (serves V4, V5)
 
 - **AGT-F-17** The host must start only the unmodified `claude` program that the participant picked, at or above the minimum version, under the participant's own login, and must never read or store that login. Traces: watane `F-AGENT-5`.
 - **AGT-F-18** Nothing in a workspace, and nothing of the participant's own Claude settings, instructions, memory or plugins, must configure a watane session. Traces: watane `F-AGENT-8`, watane `F-RUN-2`.
@@ -88,19 +88,19 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 - **AGT-F-21** The host must refuse an agent's writes to the version-control folder, agent and editor configuration, CI workflows, and the build and hook files of common tool chains. Traces: watane `F-RUN-2`.
 - **AGT-F-22** An agent must run programs or use the web only under the grant that says so, and only inside Claude's sandbox, confined to its workspaces. Traces: watane `F-RUN-7`, watane `F-AGENT-5`.
 
-### 3.5 OpenAI
+### 3.5 OpenAI (serves V4)
 
 - **AGT-F-23** The app must sign the participant in to their ChatGPT plan and keep the tokens. The host must add a token only to requests to OpenAI's agent endpoints, and no mod sees a token. Traces: watane `F-AGENT-5`.
 - **AGT-F-24** When OpenAI reports a usage limit, the kernel must pause the session until the reset time and show it. When it reports an error that can be retried, the kernel must show the pause and retry with bounded, cancellable backoff. Traces: watane `F-QUAL-3`.
 - **AGT-F-25** Before each request to OpenAI, the kernel must give every tool call in the history exactly one result, in order. Traces: watane `F-QUAL-3`.
 
-### 3.6 Tools
+### 3.6 Tools (serves V3)
 
 - **AGT-F-26** An agent must reach only the toolsets that the participant approved for its session's origin client. Each tool call must run as its own call of the tool's mod, with its own budget. Traces: watane `F-AGENT-1`, watane `F-AGENT-3`, watane `F-AGENT-7`.
 - **AGT-F-27** After a restart, the kernel must run again only the open tool calls whose mod marked them safe to repeat, and record every other open call as aborted. Traces: watane `F-QUAL-3`.
 - **AGT-F-55** When an agent asks for more tool calls than the kernel may run at once, the kernel must run them in turns, each exactly once, and keep room for other sessions' requests to the model. Traces: AGT-F-26, AGT-F-39.
 
-### 3.7 Consent
+### 3.7 Consent (serves V1, V5)
 
 - **AGT-F-28** The host must ask the participant in the app before an origin client's agents first use a folder, the ChatGPT plan or a toolset. The question must name the origin client, and for a folder the profile and the provider. An awaited call may wait for the answer and must remain cancellable. Traces: watane `F-AGENT-7`, watane `F-AGENT-4`, watane `F-RUN-7`.
 - **AGT-F-29** The app must show these consents with the grants, and the participant must withdraw each one. When one is withdrawn, the host must end every session stream that depends on it. Traces: watane `F-AGENT-7`.
@@ -109,7 +109,7 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 - **AGT-F-30** The plan of a mod whose calls reach a Claude Code grant must say "Uses Claude Code through {provider}". Traces: watane `F-INST-1`, watane `F-AGENT-7`.
 - **AGT-F-31** A preview must refuse the Claude Code grants and the ChatGPT plan; the maker tools must offer a fake `claude` and a scripted OpenAI stream instead. Traces: watane `F-MAKE-4`.
 
-### 3.8 The checked provider
+### 3.8 The checked provider (serves V6)
 
 - **AGT-F-32** The checked provider must ask its judge before a session's first input reaches Claude Code, before each input, before each tool call and before each permission ask. If the judge scores the step unsafe or unsure (by the thresholds on the provider's page), answers something unreadable, is slow or is down, then the provider must deny. If the judge scores it safe, then the provider must leave the decision to the profile. The provider must send nothing of a session to its judge before the participant has consented to the session's workspace, and must pass nothing to Claude Code before its verdict. Traces: watane `F-AGENT-9`.
 - **AGT-F-33** After 3 denials in a row, or 10 of the last 50, the checked provider must stop the turn and say why. Traces: watane `F-AGENT-9`.
@@ -117,13 +117,13 @@ watane `F-<AREA>-<n>` (watane's `spec/FUNCTIONAL.md`). Origin: `ARCHITECTURE-PRO
 - **AGT-F-35** The plan of the checked provider must name the host of its judge and say that it sends excerpts of sessions there. Traces: watane `F-INST-1`.
 - **AGT-F-53** The app must keep the judge's key, which the participant enters in the app for one checked provider and one judge origin. The host must add it only to that provider's requests to that origin, and no mod sees it. The participant must see that a key is kept and remove it. Traces: watane `F-AGENT-9`, AGT-F-23.
 
-### 3.9 Limits and delegation
+### 3.9 Limits and delegation (serves V5, V7)
 
 - **AGT-F-36** The kernel must own a deadline and model-step cap for every turn on both backends, and Stop must end the active turn on either backend. The completed turn must name `turn-deadline` or `model-steps` when either limit ends it. The kernel must report token totals for each turn when the backend supplies them. For OpenAI it must count completed model steps, consecutive failed or denied tool calls and input plus output tokens within each turn. It must stop the turn with the limit named. If a profile caps tokens and a step's token counts are missing, then the kernel must fail the turn and name the missing usage. At the model-step limit it must allow at most one extra tool-free step to sum up, subject to the other limits. For Claude it must use Claude's native model-step limit and report that stop when Claude identifies it. Traces: watane `F-AGENT-8`, watane `F-QUAL-3`.
 - **AGT-F-37** An OpenAI root must start child sessions only with profiles it names. The kernel must check each child against the root's effective permissions and limits at dispatch, refuse a widening by field, and cap the number of live children. Children have the root's owner and no workspace, and cannot delegate. The parent receives one outcome per delegation, with the child's final answer on success. Claude subagents run within the launching session under Claude's launch-time depth limit. Traces: watane `F-AGENT-8`, AGT-F-28.
 - **AGT-F-44** After each completed OpenAI step the kernel must report the model's context use and the threshold for summarising. For Claude it must report context use at turn end when Claude supplies comparable usage and a window. Traces: AGT-F-36, watane `F-QUAL-3`.
 
-### 3.10 Restart and quality
+### 3.10 Restart and quality (serves V5, V7)
 
 - **AGT-F-38** After a restart of watane, the owner must be able to reattach and continue by sending input. OpenAI delegation in progress ends at restart, with the child links and finished transcript entries kept. If `claude` no longer has the session, then the kernel must mark it as lost and continue in a new Claude session that starts from a summary. Traces: watane `F-QUAL-3`.
 - **AGT-F-39** Every call into a mod of the agent layer must keep its work bounded and cancellable. Traces: watane `F-RUN-3`.
