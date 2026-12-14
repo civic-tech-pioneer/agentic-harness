@@ -486,6 +486,17 @@ fn main() {
             .get("ok")
             .map(|_| ())
     });
+    thread::sleep(Duration::from_millis(300));
+    let still_pending = stalled_host.call(
+        &Caller::Mod(LocalName::parse("agent").unwrap()),
+        &LocalName::parse("claude-code").unwrap(),
+        "sessions.compact",
+        json!({"session":"stop-interrupt-pending"}),
+    );
+    assert!(
+        still_pending.as_ref().ok().and_then(|value| value.get("ok")).is_some(),
+        "S480 R2.1: Stop's detached interrupt was dropped within 300 ms: {still_pending:?}"
+    );
     let next = call(
         &stalled_host,
         "sessions.start",

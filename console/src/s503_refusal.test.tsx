@@ -22,6 +22,18 @@ it("s503_ac1_refused_attachment_disables_composer_and_marks_sidebar", () => {
   expect(say).not.toHaveBeenCalled();
 });
 
+it("s512_ac4_324_p1_8_refusal_starts_the_hold_before_any_turn", async () => {
+  const { rerender } = render(<Sidebar info={storyInfo} sessions={[]} />);
+  const nav = screen.getByRole("navigation", { name: "Sessions" });
+  fireEvent.mouseOver(nav, { relatedTarget: document.body });
+  rerender(<Sidebar info={storyInfo} refused sessions={[]} />);
+  await waitFor(() => expect(nav.querySelector(".wa-group:has([aria-current]) .wa-glabel")?.textContent).toBe("Recent"));
+  rerender(<Sidebar info={storyInfo} turn="running" sessions={[]} />);
+  expect(nav.querySelector(".wa-group:has([aria-current]) .wa-glabel")?.textContent).toBe("Recent");
+  rerender(<Sidebar info={storyInfo} refused sessions={[]} />);
+  expect(screen.getByRole("img", { name: "Cannot open" })).toHaveClass("g-failed");
+});
+
 it("s512_ac1_324_p1_2_p1_3_app_refusal_blocks_a_typed_message", async () => {
   const kernel = fakeKernel([]);
   let refuse!: (reason: string, refusal?: boolean) => void;

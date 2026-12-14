@@ -2,7 +2,7 @@
 wit_bindgen::generate!({ path: "wit", world: "claude-code", generate_all });
 
 use exports::mods::claude_code::sessions::{Guest, Started};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use watane::host::claude_types::{Decision, SessionError, StartError};
 use wit_bindgen::rt::async_support::{spawn_local, StreamReader};
 
@@ -11,15 +11,15 @@ static INTERRUPT_STARTED: AtomicBool = AtomicBool::new(false);
 static INTERRUPT_DROPPED: AtomicBool = AtomicBool::new(false);
 static HOLD: AtomicBool = AtomicBool::new(false);
 static HOLD_READY: AtomicBool = AtomicBool::new(false);
-static INTERRUPT_COUNT: AtomicUsize = AtomicUsize::new(0);
-static STOP_INTERRUPT_DROPPED: AtomicBool = AtomicBool::new(false);
+static HELD_INTERRUPT_STARTED: AtomicBool = AtomicBool::new(false);
+static HELD_INTERRUPT_DROPPED: AtomicBool = AtomicBool::new(false);
 
-struct InterruptGuard(usize);
+struct InterruptGuard { held: bool }
 impl Drop for InterruptGuard {
     fn drop(&mut self) {
         INTERRUPT_DROPPED.store(true, Ordering::SeqCst);
-        if self.0 == 2 {
-            STOP_INTERRUPT_DROPPED.store(true, Ordering::SeqCst);
+        if self.held {
+            HELD_INTERRUPT_DROPPED.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -64,9 +64,10 @@ impl Guest for Mod {
         Ok(())
     }
     async fn interrupt(_session: String) -> Result<(), SessionError> {
-        let ordinal = INTERRUPT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+        let held = HOLD.load(Ordering::SeqCst);
         INTERRUPT_STARTED.store(true, Ordering::SeqCst);
-        let _guard = InterruptGuard(ordinal);
+        if held { HELD_INTERRUPT_STARTED.store(true, Ordering::SeqCst); }
+        let _guard = InterruptGuard { held };
         std::future::pending().await
     }
     // Test probe: success means the pending interrupt was started and survives.
@@ -78,8 +79,8 @@ impl Guest for Mod {
                 .ok_or(SessionError::NotYours);
         }
         if session == "stop-interrupt-pending" {
-            return (INTERRUPT_COUNT.load(Ordering::SeqCst) >= 2
-                && !STOP_INTERRUPT_DROPPED.load(Ordering::SeqCst))
+            return (HELD_INTERRUPT_STARTED.load(Ordering::SeqCst)
+                && !HELD_INTERRUPT_DROPPED.load(Ordering::SeqCst))
             .then_some(())
             .ok_or(SessionError::NotYours);
         }

@@ -242,7 +242,8 @@ state. Dropping the
 kernel's event reader ends that writer and closes or interrupts the host
 session; it never grants another caller authority over the resource. The
 checked provider's failed host `say` emits an `error` item with code `say`,
-then a terminal `provider-ended` with cause `failed` and `say:` detail (10).
+then a terminal `provider-ended` with cause `failed` and `say:` detail (10),
+unless the host reports `Gone`, which ends with cause `gone`.
 Consent refusal keeps `consent-refused` as the terminal cause and its scope
 as the message, even if a local error was recorded first. A pipe closed
 without a final item gives the kernel a `provider-ended` outcome with cause
