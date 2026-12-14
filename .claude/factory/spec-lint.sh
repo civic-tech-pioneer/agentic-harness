@@ -1,7 +1,7 @@
 #!/bin/sh
 # .claude/factory/spec-lint.sh [--diff <base>] [<project root>]: the mechanical checks M1 to M10 of a
 # project's VISION, FUNCTIONAL and TECHNICAL documents (skills/spec-change/references/links.md, "What
-# spec-lint checks"). Reads `[spec]` `levels` and `subsystems` from factory/config.toml. A project
+# spec-lint checks"). Reads `[spec]` `levels`, `subsystems` and `capabilities` from factory/config.toml. A project
 # without `[spec]` is not adopted yet: every finding is then a warning and it exits 0, so a gate can
 # run it before spec-adopt has. Prints `ERROR|WARN|NOTE <check> <file>:<line>: <what>` lines, then
 # `SPEC-LINT PASS|FAIL (...)`; exits 1 when there is an error. BASE (as check.sh sets it) or --diff
@@ -33,7 +33,7 @@ conf() {
 
 LEVELS=$(conf spec levels)
 if [ -n "$LEVELS" ]; then
-  ADOPT=1; SUBS=$(conf spec subsystems | tr '\n' ' ')
+  ADOPT=1; SUBS=$(conf spec subsystems | tr '\n' ' '); CAPS=$(conf spec capabilities | tr '\n' ' ')
 else
   ADOPT=0; LEVELS=$(conf "" spec)
   [ -n "$LEVELS" ] || LEVELS="spec/VISION.md spec/FUNCTIONAL.md spec/TECHNICAL.md"
@@ -42,8 +42,18 @@ else
   SUBS=$(for d in */; do d=${d%/}
     [ "$d" != "$TOP" ] && [ -f "$d/VISION.md" ] && [ -f "$d/FUNCTIONAL.md" ] && printf '%s ' "$d"
   done)
+  # and the capabilities from the folders inside the project's or a subsystem's folder, or inside
+  # such a capability, that hold a FUNCTIONAL.md beside a TECHNICAL.md.
+  guess() { for u in "$@"; do for d in "$u"/*/; do d=${d%/}
+    [ -f "$d/FUNCTIONAL.md" ] && [ -f "$d/TECHNICAL.md" ] && printf '%s ' "$d"
+  done; done; }
+  CAPS=$(guess $TOP $SUBS); MORE=$CAPS
+  while [ -n "$MORE" ]; do MORE=$(guess $MORE); CAPS="$CAPS$MORE"; done
 fi
 SEV=WARN; [ $ADOPT = 1 ] && SEV=ERROR
+# [spec] records: one regex (a TOML string) for the ids of the project's records, for M12.
+RECRE=$(awk '/^[[:space:]]*\[/ { cur = $0; gsub(/[][[:space:]]/, "", cur); next }
+  cur == "spec" && /^[[:space:]]*records[[:space:]]*=/ { s = $0; sub(/^[^=]*=[[:space:]]*"/, "", s); sub(/"[[:space:]]*$/, "", s); print s; exit }' "$CONF" 2>/dev/null)
 say() { echo "$SEV $1 $2: $3" >> "$T/out"; }
 : > "$T/out"
 
@@ -65,6 +75,27 @@ for s in $SUBS; do
   done
   [ -f "$s/LOG.md" ] && printf '%s\t%s\tL\n' "$s/LOG.md" "$s" >> "$T/man"
 done
+# A capability is a folder inside its parent (the project's spec folder, a subsystem's folder or
+# another capability) with its own VISION (a charter under its parent's), FUNCTIONAL and TECHNICAL.
+# Its ids carry the prefix of its unit (the subsystem or the project it lies in), and its parent's
+# FUNCTIONAL (the index) links it (references/capabilities.md).
+for c in $CAPS; do
+  u=$(dirname "$c"); a=$c; sc=
+  while [ "$a" != . ] && [ -z "$sc" ]; do
+    a=$(dirname "$a")
+    case " $SUBS " in *" $a "*) sc=$a ;; *) [ "$a" = "$TOP" ] && sc=- ;; esac
+  done
+  [ -n "$sc" ] || { say M6 "$CONF:1" "capability $c lies in neither the project's folder nor a subsystem's"; continue; }
+  case " $CAPS $SUBS $TOP " in *" $u "*) ;; *) say M6 "$CONF:1" "capability $c: its parent $u is not a unit or a listed capability"; continue ;; esac
+  for r in V F T; do
+    case $r in V) f=$c/VISION.md ;; F) f=$c/FUNCTIONAL.md ;; T) f=$c/TECHNICAL.md ;; esac
+    if [ -f "$f" ]; then printf '%s\t%s\t%s\tC\n' "$f" "$sc" "$r" >> "$T/man"
+    else say M6 "$CONF:1" "capability $c has no $f"; fi
+  done
+  idx=$u/FUNCTIONAL.md; [ "$u" = "$TOP" ] && idx=$(echo "$LEVELS" | sed -n 2p)
+  n=$(basename "$c")
+  [ -f "$idx" ] && ! grep -qE "\]\(\.?/?$n/" "$idx" && say M6 "$idx:1" "the index does not link its capability $n ($n/FUNCTIONAL.md)"
+done
 [ -s "$T/man" ] || { echo "spec-lint: no spec documents found in $ROOT"; exit 0; }
 
 # M9 links: every relative link in the documents points at a file or folder that exists.
@@ -79,12 +110,14 @@ cut -f1 "$T/man" | while read -r f; do
 done
 
 # M9 code: section citations `(TECHNICAL n.m)` in tracked files other than Markdown.
-git grep -n -I -E 'TECHNICAL(\.md)?`? +(section +)?[0-9]+' -- . ':(exclude)*.md' > "$T/code" 2>/dev/null || :
+# Copies the project does not own cite their own sources: the synced factory (.claude/) and vendored
+# WIT dependencies (wit/deps/) are left out.
+git grep -n -I -E 'TECHNICAL(\.md)?`? +(section +)?[0-9]+' -- . ':(exclude)*.md' ':(exclude).claude/**' ':(exclude)**/wit/deps/**' ':(exclude)wit/deps/**' > "$T/code" 2>/dev/null || :
 # M10: the lines added to the documents since DIFF.
 : > "$T/diff"
 [ -n "$DIFF" ] && git diff -U0 "$DIFF" -- $(cut -f1 "$T/man") > "$T/diff" 2>/dev/null
 
-awk -v SEV="$SEV" -v SUBS="$SUBS" -v MAN="$T/man" -v CODE="$T/code" -v DIFF="$T/diff" '
+awk -v SEV="$SEV" -v SUBS="$SUBS" -v TOPDIR="$TOP" -v RECRE="$RECRE" -v MAN="$T/man" -v CODE="$T/code" -v DIFF="$T/diff" '
 function out(c, loc, m) { print SEV " " c " " loc ": " m }
 function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
 # scan(s): the ids in s, into TOK[1..n]; text in backticks was removed before.
@@ -111,14 +144,20 @@ function closeh2() {
     out("M3", path ":" h2line, "section \"" h2title "\" has no Realises: line")
   h2line = 0
 }
-# reftarget(hit, own): the TECHNICAL a section citation points at, "" when it lies outside this set.
-function reftarget(hit, own,   w, sep) {
-  if (!match(hit, /^[A-Za-z0-9_-]+[\/[:space:]]/)) return TP[own]
+# reftarget(hit, own): the unit whose TECHNICAL documents a section citation points at, "" when it
+# lies outside this set. The section numbers of a unit are unique across its own TECHNICAL and those of its
+# capabilities, so "TECHNICAL 6.6" resolves in whichever of them holds 6.6.
+function reftarget(hit, own,   w, sep, u) {
+  if (!match(hit, /^[A-Za-z0-9_-]+[\/[:space:]]/)) return (own in HAST) ? own : ""
   w = substr(hit, 1, RLENGTH - 1); sep = substr(hit, RLENGTH, 1)
-  if (w in ISSUB) return TP[w]
-  if (sep == "/") return ISDOC[w "/TECHNICAL.md"] ? w "/TECHNICAL.md" : ""
-  if (w == "project" || w == "spec") return TP["-"]
-  return (w ~ /[-_]/) ? "" : TP[own]
+  if (w in ISSUB) return (w in HAST) ? w : ""
+  if (sep == "/") {
+    if (ISDOC[w "/TECHNICAL.md"]) return DOCSC[w "/TECHNICAL.md"]
+    u = (own == "-") ? TOPDIR : own
+    return ISDOC[u "/" w "/TECHNICAL.md"] ? own : ""
+  }
+  if (w == "project" || w == "spec") return ("-" in HAST) ? "-" : ""
+  return (w ~ /[-_]/) ? "" : ((own in HAST) ? own : "")
 }
 function define(t,   k) {
   k = kindof(t)
@@ -137,9 +176,19 @@ BEGIN {
   VOC = "(^|[^a-z])(shall|ought to|try to|if possible|where possible|as appropriate|where appropriate|ideally|make sure|it is important|may not)([^a-z]|$)"
   CAPS = "(^|[^A-Za-z])(MUST|SHALL|SHOULD|NEVER|REQUIRED|CRITICAL|IMPORTANT)([^A-Za-z]|$)"
   OPENW = "(^|[^A-Za-z])(TODO|TBD|FIXME)([^A-Za-z]|$)"
+  HIST = "(^|[^A-Za-z0-9])(20[0-9][0-9]-[01][0-9]-[0-3][0-9]|(implemented|built|added|removed) in [A-Z]*[0-9]|until then|review r[0-9])"
   REF = "([A-Za-z0-9_-]+(/|[[:space:]]+))?TECHNICAL(\\.md)?`?:?[[:space:]]+(section[[:space:]]+)?[0-9]+(\\.[0-9]+)*"
+  # M13: the sections a VISION may hold, in template order (references/vision.md), and those it must.
+  split("why goals non-goals trade-offs priorities success later open", VPL, " ")
+  split("why role goals-served responsibilities secrets never collaborators success later open", VSL, " ")
+  for (i in VPL) VPI[VPL[i]] = i
+  for (i in VSL) VSI[VSL[i]] = i
+  VPREQ = "goals non-goals success"; VSREQ = "goals-served responsibilities never success"
+  VPATHRE = "(^|[^A-Za-z0-9_])[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\\.(md|rs|toml|wit|json|ts|js|py|sh)([^A-Za-z0-9]|$)"
   nd = 0
-  while ((getline m < MAN) > 0) { split(m, x, "\t"); nd++; DP[nd] = x[1]; DS[nd] = x[2]; DR[nd] = x[3]; ISDOC[x[1]] = 1; if (x[3] == "T") TP[x[2]] = x[1]; if (x[3] == "V") VDOC[x[2]] = 1 }
+  while ((getline m < MAN) > 0) { split(m, x, "\t"); nd++; DP[nd] = x[1]; DS[nd] = x[2]; DR[nd] = x[3]; ISDOC[x[1]] = 1; DOCSC[x[1]] = x[2]
+    if (x[3] == "T") { HAST[x[2]] = 1; if (!(x[2] in TP)) TP[x[2]] = x[1]; else MULTI[x[2]] = 1 }
+    if (x[3] == "V" && x[4] == "C") CAPV[x[1]] = 1; else if (x[3] == "V") VDOC[x[2]] = 1 }
   for (d = 1; d <= nd; d++) {
     path = DP[d]; sc = DS[d]; role = DR[d]
     fence = 0; k2 = ""; k3 = ""; area = ""; h2line = 0; interms = 0; ln = 0
@@ -152,16 +201,23 @@ BEGIN {
       if (raw ~ /^#+[[:space:]]/) {
         match(raw, /^#+/); lev = RLENGTH
         t = tolower(raw); sub(/^#+[[:space:]]+/, "", t); sub(/^[0-9.]+[[:space:]]*/, "", t)
-        kind = (t ~ /not designed yet/) ? "ndy" : (t ~ /^open/) ? "open" : (t ~ /^later/) ? "later" : (t ~ /goals served/) ? "gs" : ""
+        kind = (t ~ /not designed yet/) ? "ndy" : (t ~ /^open/) ? "open" : (t ~ /^later/) ? "later" : (t ~ /goals served/) ? "gs" : (t ~ /^never/) ? "never" : ""
+        if (role == "V" && lev == 2) vsection(path, t, loc, sc)
         if (lev <= 2) { closeh2(); k2 = kind; k3 = ""; if (lev == 2) { h2line = ln; h2title = trim(substr(raw, 3)); h2real = 0; h2kind = kind } }
         else if (lev == 3) k3 = kind
         num = raw; sub(/^#+[[:space:]]+/, "", num)
-        if (match(num, /^[0-9]+(\.[0-9]+)*/)) HNUM[path SUBSEP substr(num, 1, RLENGTH)] = 1
+        if (role == "T" && match(num, /^[0-9]+(\.[0-9]+)*/)) { hn = sc SUBSEP substr(num, 1, RLENGTH)
+          if ((hn in HNUM) && HNUM[hn] != path) out("M11", loc, "section " substr(num, 1, RLENGTH) " is numbered in " HNUM[hn] " too: a unit numbers its sections once across its capabilities")
+          else HNUM[hn] = path }
         area = loc; AREAT[area] = trim(raw)
         p = index(tolower(s), "serves"); if (p && role == "F") { n = scan(substr(s, p)); for (i = 1; i <= n; i++) { SERV[area] = SERV[area] " " TOK[i]; SERVED[TOK[i]] = 1 } }
         interms = 0
       }
       sect = (k3 != "") ? k3 : k2
+      # M13: the Never lines of a charter carry an id; a VISION holds no file path.
+      if (role == "V" && sect == "never" && raw ~ /^[[:space:]]*[-*+][[:space:]]/ && raw !~ /^[[:space:]]*[-*+][[:space:]]+\*\*([a-z0-9_-]+:)?VB[0-9]+\*\*/)
+        out("M13", loc, "a Never line starts with its id: - **<unit>:VB<n>** (bare **VB<n>** in a flat project) Never <thing>: <owner> does (references/vision.md)")
+      if (role == "V" && match(raw, VPATHRE)) { wd = substr(raw, RSTART, RLENGTH); gsub(/^[^A-Za-z0-9_.]+|[^A-Za-z0-9]+$/, "", wd); out("M13", loc, "a VISION holds no file path or link to a lower document (" wd ")") }
       if (role == "F" && s ~ /^[[:space:]]*[*_]*[Ss]erves:/) { n = scan(s); for (i = 1; i <= n; i++) { SERV[area] = SERV[area] " " TOK[i]; SERVED[TOK[i]] = 1 } }
       # M7: terms tables are the tables whose first header cell is "Term".
       if (raw ~ /^[[:space:]]*\|/) {
@@ -184,10 +240,12 @@ BEGIN {
       n = scan(s); skip = defd
       for (i = 1; i <= n; i++) {
         t = TOK[i]; if (t == skip) { skip = ""; continue }
+        if (role == "V" && kindof(t) == "F") out("M13", loc, "a VISION cites no requirement id (" t "): it outlives each design")
         if (!((t SUBSEP loc) in SEEN)) { SEEN[t SUBSEP loc] = 1; NC++; CL[NC] = t; CLOC[NC] = loc }
         if (role == "T" && sect == "ndy") DEFER[t] = 1
         if (role == "F" && sect == "later") LATER[t] = 1
-        if (role == "V" && sc != "-" && sect == "gs" && scopeof(t) == "-" && kindof(t) == "V") GSV[sc]++
+        if (role == "V" && sc != "-" && sect == "gs" && scopeof(t) == "-" && kindof(t) == "V" && !(path in CAPV)) GSV[sc]++
+        if (role == "V" && (path in CAPV) && sect == "gs") GSP[path]++
       }
       if (role == "T" && s ~ /^[[:space:]]*[*_]*Realises:/) {
         h2real = 1; for (i = 1; i <= n; i++) REAL[TOK[i]] = 1
@@ -199,6 +257,10 @@ BEGIN {
         if (match(ls, VOC)) { wd = substr(ls, RSTART, RLENGTH); gsub(/^[^a-z]+|[^a-z]+$/, "", wd); out("M8", loc, "\"" wd "\" is not in the rule vocabulary (references/language.md)") }
         else if (match(s, CAPS)) { wd = substr(s, RSTART, RLENGTH); gsub(/^[^A-Z]+|[^A-Z]+$/, "", wd); out("M8", loc, "\"" wd "\" in capitals: capitals add no weight; write it lowercase") }
         if (sect != "open" && sect != "ndy" && match(s, OPENW)) out("M8", loc, "TODO or TBD outside an Open or Not designed yet section")
+        # M12: history in a contract: a date, a build status, a review round, or an id of the
+        # records of the project (`[spec] records`, a regex such as slice ids). Git and the records keep it.
+        if (role != "L" && (match(s, HIST) || (RECRE != "" && match(s, "(^|[^A-Za-z0-9])(" RECRE ")([^A-Za-z0-9]|$)"))))
+          { wd = substr(s, RSTART, RLENGTH); gsub(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/, "", wd); out("M12", loc, "\"" wd "\" is history: a contract says what holds today; the story goes to git, LOG.md or NOTES.md") }
       }
       # M9: section citations into a TECHNICAL of this set.
       r = raw
@@ -207,6 +269,7 @@ BEGIN {
         match(hit, /[0-9]+(\.[0-9]+)*$/); nm = substr(hit, RSTART, RLENGTH)
         tg = reftarget(hit, sc)
         if (tg != "") { NR2++; RT[NR2] = tg; RN[NR2] = nm; RL[NR2] = loc }
+        if (role == "V") out("M13", loc, "a VISION cites no TECHNICAL section: it outlives each design")
       }
       LTXT[++NL] = tolower(s); LLOC[NL] = loc; LTERM[NL] = interms
     }
@@ -223,7 +286,20 @@ BEGIN {
     }
   }
 }
+function vsection(path, t, loc, sc,   h, ix, ch, k, best) {
+  ch = (sc != "-" || (path in CAPV)); VKIND[path] = ch ? "S" : "P"
+  h = t; sub(/[[:space:]]*[(:,].*$/, "", h); gsub(/[[:space:]]+/, "-", h)
+  ix = ""
+  if (ch) { for (k in VSI) if ((h == k || index(h, k "-") == 1) && length(k) > length(best)) best = k }
+  else { for (k in VPI) if ((h == k || index(h, k "-") == 1) && length(k) > length(best)) best = k }
+  if (best != "") { h = best; ix = ch ? VSI[h] : VPI[h] }
+  if (ix == "") { out("M13", loc, "\"" h "\" is not a section of the " (ch ? "charter" : "project VISION") " template (references/vision.md)"); return }
+  if (ix < VLAST[path]) out("M13", loc, "\"" h "\" is out of the template order (references/vision.md)")
+  VLAST[path] = ix; VHAS[path SUBSEP h] = 1
+}
 END {
+  for (p in VKIND) { nq = split(VKIND[p] == "S" ? VSREQ : VPREQ, q, " ")
+    for (i = 1; i <= nq; i++) if (!((p SUBSEP q[i]) in VHAS)) out("M13", p ":0", "the " (VKIND[p] == "S" ? "charter" : "project VISION") " has no " q[i] " section (references/vision.md)") }
   for (t in RET) if (t in DEF) out("M1", DEF[t], t " is retired (" RET[t] ") and defined again")
   for (c = 1; c <= NC; c++) { t = CL[c]
     if (t in DEF) continue
@@ -240,10 +316,11 @@ END {
     if (DEFK[t] == "V" && !(t in SERVED) && !(t in LATER))
       out("M5", DEF[t], "the goal " t " is served by no functional area (serves) and is not listed under Later")
   }
+  for (p in CAPV) if (!(p in GSP)) out("M6", p ":0", "the charter " p " cites no goal of its parent under Goals served")
   for (i = 1; i <= ns; i++) if ((SL[i] in VDOC) && !(SL[i] in GSV)) out("M6", SL[i] "/VISION.md:0", "the vision of " SL[i] " maps to no project goal under Goals served")
   for (w in REJ) for (i = 1; i <= NL; i++) if (!LTERM[i] && match(LTXT[i], "(^|[^a-z])" w "([^a-z]|$)"))
     out("M7", LLOC[i], "\"" w "\" is a rejected synonym (" REJLOC[w] ": " REJ[w] ")")
-  for (i = 1; i <= NR2; i++) if (!((RT[i] SUBSEP RN[i]) in HNUM)) out("M9", RL[i], RT[i] " has no section " RN[i])
+  for (i = 1; i <= NR2; i++) if (!((RT[i] SUBSEP RN[i]) in HNUM)) out("M9", RL[i], TP[RT[i]] (RT[i] in MULTI ? " and its capabilities have" : " has") " no section " RN[i])
   # M10: bold phrases added since the base that no terms table defines, as input for spec-check J1.
   while ((getline g < DIFF) > 0) {
     if (g ~ /^\+\+\+ /) { df = g; sub(/^\+\+\+ (b\/)?/, "", df); continue }

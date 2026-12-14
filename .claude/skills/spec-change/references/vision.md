@@ -58,20 +58,34 @@ It must not hold technology, libraries, types, traits, file paths, section numbe
 or requirement ids of its own FUNCTIONAL: a charter decides where work goes and outlives each
 design.
 
+## Capabilities have a charter
+
+A capability (`capabilities.md`) has a charter like a subsystem's, one level down: its parent's
+VISION or charter governs it. Its Goals served cites goals its parent serves (project goal ids, or
+the parent's own goal ids when it has them); its Never lines name the sibling capability, the
+parent, or another subsystem that owns the refused thing. It answers the questions the charter
+test asks, at its level: does this work belong here, should it change or leave, or does it belong
+in a sibling or a new capability. The rules for a subsystem charter above hold for it, marked (S)
+or (C) in the template.
+
 ## Template
 
-(P) project only, (S) subsystem only; unmarked: both.
+Copy it, then fill it in; `spec-lint` M13 checks its sections, their order, the Never ids and the
+references a VISION must not hold. What it cannot check (technology, part names, a uniqueness claim
+that is not one) the fresh reviewer of `spec-change` step 5 checks.
+
+(P) project only, (S) subsystem and capability (C) charters; unmarked: all.
 
 ```
 # <name>: vision
 <statement>        (P) For whom, what it is, unlike what. (S) "<name> is the one place that ...".
-## Why             (P) The problem and why now. (S) Why this part exists: its row in the project TECHNICAL.
+## Why             (P) The problem and why now. (S) Why this part exists: its row in the project TECHNICAL (C: in its parent's index).
 ## Role            (S) One or two role stereotypes.
 ## Goals           (P) - **V1 <short name>.** <outcome for a kind of person>
-## Goals served    (S) | Project goal | How this part serves it |
+## Goals served    (S, C) | Goal (project, or one the parent serves) | How this part serves it |
 ## Responsibilities (S) 3 to 9 lines: knows / does / decides <object>.
 ## Secrets         (S) What it hides that may change.
-## Never           (S) - **<sub>:VB1** Never <thing>: <owner> does.
+## Never           (S, C) - **<sub>:VB1** Never <thing>: <owner> does. (C) The owner may be a sibling or the parent.
 ## Non-goals       (P) - **VB1** <what the product will not be>
 ## Collaborators   (S) Relies on / relied on by, by role.
 ## Trade-offs      (P, should) - V.. beats V.. when <conflict>. No id: the goals name it.
