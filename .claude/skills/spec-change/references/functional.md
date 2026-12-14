@@ -59,6 +59,16 @@ subsystems are callers). Reader: that part's implementer and validator.
 Checks: every requirement traces up; every responsibility of the charter has at least one
 requirement; none falls under a never line of the charter.
 
+## Index and capability FUNCTIONAL
+
+A unit that has split into capabilities (`capabilities.md`) keeps this document as an index: the
+capability table, the terms and requirements that span capabilities, and the scenarios that cross
+them. Each capability's FUNCTIONAL follows the subsystem rules above for its own requirements, with
+its unit's prefix, and adds an Offer section for what its siblings may ask of it. Templates:
+`capabilities.md`.
+
+Areas name what the product does, never a build step: "Step 1: Make" is a roadmap heading.
+
 ## Template
 
 (P) project only, (S) subsystem only; unmarked: both.

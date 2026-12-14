@@ -163,6 +163,14 @@ Push `spec-adopt` and open the PR. Its body holds, in this order:
 The PR merges only on the human's approval: it touches every contract, and the vision documents are
 theirs. Do not merge it yourself, and do not arm auto-merge.
 
+## Capabilities
+
+During adoption, run the split check (`../spec-change/references/capabilities.md`) on every unit.
+Each split it finds is taken as its own commit after commit 5, by "Taking a split" there, and
+listed in the PR body with its four tests and its drafted charter, which the human approves with
+the PR; each unit it leaves whole is listed with the test that failed. A project already adopted that splits a unit later does so through `spec-change`, not
+here.
+
 ## A flat project that gains subsystems
 
 Run it only after the split itself was decided (the decision ladder: the new subsystem's row in the
