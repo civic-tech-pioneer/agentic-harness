@@ -446,6 +446,7 @@ async function main() {
     // Reserve a function call for the unapproved origin. If consent regresses,
     // this reply reaches the tool path and the no-tool assertion can fail.
     toolReply,
+    reply("reserved tool reply was consumed"),
   ] }));
 
   let browser;
@@ -619,6 +620,15 @@ async function main() {
           ensure(!entries.some((entry) => entry.kind === "tool"),
             `unapproved origin reached a tool: ${JSON.stringify(entries)}`);
           await driving.catch(() => {});
+        });
+        await check("AGT-F-26 AC1: the reserved tool reply survived the refused origin", async () => {
+          const id = await ok("sessions.start", { key: keyOf(), profile: "Tools", overlay: "{}", input: "use the reserved tool reply" });
+          const entries = await until(async () => {
+            const rows = await transcript(id);
+            return rows.some((entry) => entry.kind === "tool" && entry.body.status === "completed") && rows;
+          }, 10_000, "approved call using the reserved reply");
+          ensure(entries.filter((entry) => entry.kind === "tool" && entry.body.status === "completed").length === 2,
+            `the reserved reply was used before this check: ${JSON.stringify(entries)}`);
         });
       } finally { await page.close(); }
     }

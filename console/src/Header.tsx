@@ -33,10 +33,11 @@ export function ContextMeter({ usage }: { usage: NonNullable<SessionView["usage"
 
 export function Header({ info, view, actions }: { info: SessionInfo; view: SessionView; actions: Actions }) {
   const title = info.judge ? "Your judge reads each call before it runs and can deny it." : "No judge reads this provider's calls. Your rules and asks still apply.";
+  const refused = !!view.attachRefusal;
   return (
     <header className="wa-header">
       <h1 className="wa-title">{info.title}</h1>
-      <div className="wa-chips">
+      {!refused && <div className="wa-chips">
         <span className="wa-chip" title="Profile">Profile <b>{info.profile}</b></span>
         <span className={`wa-chip${info.judge ? " checked" : ""}`} title={title}>
           <svg {...svg}><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" /></svg>
@@ -46,14 +47,14 @@ export function Header({ info, view, actions }: { info: SessionInfo; view: Sessi
         {view.allows.map((a) => (
           <button key={a.id} type="button" className="wa-chip wa-chip-allow grant" onClick={() => actions.takeBack(a.id)}>{a.reach} this session ×</button>
         ))}
-      </div>
-      {view.usage ? <ContextMeter usage={view.usage} /> : null}
-      <div className="wa-session-menu">
+      </div>}
+      {!refused && view.usage ? <ContextMeter usage={view.usage} /> : null}
+      {!refused && <div className="wa-session-menu">
         <button type="button" className="wa-iconbtn" aria-label="Session menu: fork, rewind, rename, delete" aria-disabled="true" aria-describedby="wa-off-menu" onClick={(e) => e.preventDefault()}>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
         </button>
         <span id="wa-off-menu" className="wa-control-reason">{OFF}</span>
-      </div>
+      </div>}
     </header>
   );
 }
