@@ -102,7 +102,7 @@ Index FUNCTIONAL, read whole as a map:
 # <unit>: functional specification
 <one paragraph>    What the unit does as a whole; how ids are cited.
 ## Capabilities    | Capability | Responsibility (one line) | Offers to the others | Code | Sections |
-                   The capability cell links its FUNCTIONAL: [agent](agent/FUNCTIONAL.md).
+                   The capability cell links its FUNCTIONAL (for agent: a link to `agent/FUNCTIONAL.md`).
 ## Terms           Terms more than one capability uses (S: only terms new to this subsystem).
 ## Requirements    Only what spans capabilities or concerns the unit as a whole.
 ### <n.m> <Area> (serves ...)

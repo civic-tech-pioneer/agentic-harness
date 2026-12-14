@@ -110,7 +110,9 @@ cut -f1 "$T/man" | while read -r f; do
 done
 
 # M9 code: section citations `(TECHNICAL n.m)` in tracked files other than Markdown.
-git grep -n -I -E 'TECHNICAL(\.md)?`? +(section +)?[0-9]+' -- . ':(exclude)*.md' > "$T/code" 2>/dev/null || :
+# Copies the project does not own cite their own sources: the synced factory (.claude/) and vendored
+# WIT dependencies (wit/deps/) are left out.
+git grep -n -I -E 'TECHNICAL(\.md)?`? +(section +)?[0-9]+' -- . ':(exclude)*.md' ':(exclude).claude/**' ':(exclude)**/wit/deps/**' ':(exclude)wit/deps/**' > "$T/code" 2>/dev/null || :
 # M10: the lines added to the documents since DIFF.
 : > "$T/diff"
 [ -n "$DIFF" ] && git diff -U0 "$DIFF" -- $(cut -f1 "$T/man") > "$T/diff" 2>/dev/null
@@ -213,8 +215,8 @@ BEGIN {
       }
       sect = (k3 != "") ? k3 : k2
       # M13: the Never lines of a charter carry an id; a VISION holds no file path.
-      if (role == "V" && sect == "never" && raw ~ /^[[:space:]]*[-*+][[:space:]]/ && raw !~ /^[[:space:]]*[-*+][[:space:]]+\*\*[a-z0-9_-]+:VB[0-9]+\*\*/)
-        out("M13", loc, "a Never line starts with its id: - **<unit>:VB<n>** Never <thing>: <owner> does (references/vision.md)")
+      if (role == "V" && sect == "never" && raw ~ /^[[:space:]]*[-*+][[:space:]]/ && raw !~ /^[[:space:]]*[-*+][[:space:]]+\*\*([a-z0-9_-]+:)?VB[0-9]+\*\*/)
+        out("M13", loc, "a Never line starts with its id: - **<unit>:VB<n>** (bare **VB<n>** in a flat project) Never <thing>: <owner> does (references/vision.md)")
       if (role == "V" && match(raw, VPATHRE)) { wd = substr(raw, RSTART, RLENGTH); gsub(/^[^A-Za-z0-9_.]+|[^A-Za-z0-9]+$/, "", wd); out("M13", loc, "a VISION holds no file path or link to a lower document (" wd ")") }
       if (role == "F" && s ~ /^[[:space:]]*[*_]*[Ss]erves:/) { n = scan(s); for (i = 1; i <= n; i++) { SERV[area] = SERV[area] " " TOK[i]; SERVED[TOK[i]] = 1 } }
       # M7: terms tables are the tables whose first header cell is "Term".
