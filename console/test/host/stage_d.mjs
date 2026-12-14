@@ -23,8 +23,9 @@ const wasmDir = join(tmp, "agent"); // a copy: dev rewrites the staged world
 const script = join(tmp, "responses.json");
 const clientDir = join(tmp, "loadclient");
 const providerDir = join(tmp, "claude-code");
-const tool = "loadclient_api_note";
 const load = process.argv.includes("--load");
+const tool = load ? "loadclient_api_note" : "stagedclient_api_note";
+const toolMod = load ? "loadclient" : "stagedclient";
 const controlledCut = load && process.argv.includes("--controlled-cut");
 const command = controlledCut ? "test:load:d:cut" : load ? "test:load:d" : "test:host:d";
 const clock = join(tmp, "load-clock");
@@ -392,7 +393,8 @@ async function main() {
     throw Object.assign(new Error(`watane-dev add provider: ${e ? `${e.code ?? ""} ${e.message ?? ""}` : (added.err || added.out).trim().split("\n")[0]}`), { addFailed: true, code: e?.code, out: added.out, err: added.err });
   }
 
-  cpSync(join(consoleDir, "test", "host", "loadclient"), clientDir, {
+  cpSync(load ? join(consoleDir, "test", "host", "loadclient")
+    : join(consoleDir, "test", "host", "stage-d-tools", "stage-d-client"), clientDir, {
     recursive: true, filter: (path) => !path.includes("/target"),
   });
   const clientLink = dev(["add", wasmDir]);
@@ -409,10 +411,12 @@ async function main() {
   // Always require --script. An unsupported preview fails before a session starts.
   const toolEvent = {
     type: "response.output_item.done",
-    item: { type: "function_call", id: "fc_note", call_id: "call_note", name: tool, arguments: "{}" },
+    item: { type: "function_call", id: "fc_note_1", call_id: "call_note_1", name: tool,
+      arguments: load ? "{}" : '{"id":"one"}' },
   };
   const toolReply = { sse: [
     sse(toolEvent),
+    ...load ? [] : [sse({ ...toolEvent, item: { ...toolEvent.item, id: "fc_note_2", call_id: "call_note_2", arguments: '{"id":"two"}' } })],
     { completed: { input_tokens: 100, output_tokens: 20 } },
   ] };
   // S131 P1.5: an https target, so that zero connections means the host did not follow the 307, not that it
@@ -450,14 +454,14 @@ async function main() {
     await stopHost();
     // Pre-grant only the fixture tool in this disposable home. Live approval is
     // deliberately unavailable in preview mode.
-    writeFileSync(join(preview.home, "toolsets.json"), JSON.stringify({ "stage-d": ["loadclient:api.note"] }));
+    writeFileSync(join(preview.home, "toolsets.json"), JSON.stringify({ "stage-d": [`${toolMod}:api.note`] }));
     const catalogPath = join(preview.home, "installed.json");
     const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
     const agent = catalog.mods.find((mod) => mod.identity === "local/agent");
     ensure(agent, "missing kernel in the preview catalog");
     agent.consents = [...(agent.consents ?? []), { kind: "toolset", toolset: "stage-d", functions: [tool] }];
     if (load) {
-      const client = catalog.mods.find((mod) => mod.identity === "local/loadclient");
+      const client = catalog.mods.find((mod) => mod.identity === `local/${toolMod}`);
       ensure(client, "missing second owner in the preview catalog");
       client.consents = [...(client.consents ?? []), { kind: "toolset", toolset: "stage-d", functions: [tool] }];
     }
@@ -471,7 +475,7 @@ async function main() {
     const grant = (names) => JSON.stringify(index.filter(({ name }) => names.includes(name))
       .map(({ name, digest, rev }) => ({ profile: name, digest, rev })));
     seed("access/page", grant(["scratch", "Sort", "Tidy", "Tools"]));
-    if (load) seed("access/local/loadclient", grant(["scratch", "Tools"]));
+    seed(`access/local/${toolMod}`, grant(load ? ["scratch", "Tools"] : ["Tools"]));
     serve();
     say(`served page: ${preview.url}`);
     say(`preview home: ${preview.home}`);
@@ -560,12 +564,25 @@ async function main() {
           const listed = await ok("sessions.list", { after: null, max: 256 });
           ensure(listed.length === 1 && listed[0].backend === "openai", `listed: ${JSON.stringify(listed)}`);
         });
-        await check("AGT-F-26: the approved fixture tool completes through the preview toolset", async () => {
+        await check("AGT-F-26 AC2: two approved tool calls have separate outcomes", async () => {
           const [session] = await ok("sessions.list", { after: null, max: 256 });
           const entries = await transcript(session.id);
-          ensure(entries.some((entry) => entry.kind === "tool" &&
-            entry.body.status === "completed" && JSON.stringify(entry.body).includes("preview tool result")),
-          `AGT-F-26 approved toolset call: ${JSON.stringify(entries.filter((entry) => ["tool", "turn"].includes(entry.kind)))}`);
+          const completed = entries.filter((entry) => entry.kind === "tool" && entry.body.status === "completed");
+          ensure(completed.length === 2, `AGT-F-26 expected two tool outcomes: ${JSON.stringify(completed)}`);
+          ensure(completed.some((entry) => JSON.stringify(entry.body).includes("preview tool result one")), "first call outcome missing");
+          ensure(completed.some((entry) => JSON.stringify(entry.body).includes("preview tool result two")), "second call outcome missing");
+        });
+        await check("AGT-F-26 AC1: origin without toolset consent is refused before invocation", async () => {
+          const id = await ok("api.start", { key: keyOf(), input: "try the approved tool" }, preview.clientUrl);
+          const driving = post("api.drive", { session: id }, preview.clientUrl);
+          const entries = await until(async () => {
+            const raw = await ok("api.read", { session: id }, preview.clientUrl);
+            const entries = raw.map((entry) => typeof entry === "string" ? JSON.parse(entry) : entry);
+            return entries.some((entry) => /consent|refus|denied/i.test(JSON.stringify(entry.body))) && entries;
+          }, 10_000, "unapproved origin toolset refusal");
+          ensure(!entries.some((entry) => entry.kind === "tool" && entry.body.status === "completed"),
+            `unapproved origin invoked a tool: ${JSON.stringify(entries)}`);
+          await driving.catch(() => {});
         });
         await check("meter: context used reflects the scripted usage", async () => {
           const meter = page.getByRole("meter", { name: "Context used" });
