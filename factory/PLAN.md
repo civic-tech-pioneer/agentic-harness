@@ -46,6 +46,13 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
   line reads Idle while probe items arrive; `probe.start` with two fields out of range names one.
 
 
+### S528: agentic-harness upkeep: pin AGT-F-26 and AGT-F-36; S523, S480 and S424 leftovers (#300, then #330 #320 #291)
+Upkeep lane (exempt from the size rule). Builder Codex, reviewer Claude. Sketched 2026-12-14 by Deputy Scissors, without its own spec-check (upkeep: it pins what the spec already states and closes review leftovers).
+1. AGT-F-26 and AGT-F-36 are each named by a test that checks them; any part with no behaviour behind it is reported in the PR and on #300, so it returns to the main line as a requirement (#300, core).
+2. Each item of #330, #320 and #291 holds as its issue states it, or the PR says which it leaves and why (`Refs`). The slow kernel set is green: S35 `synced.writing` matches TECHNICAL 9's delta-only limit, or stays ignored with a reason that names it (#291).
+- Touches: agentic-harness tests and probes (`stage_d.mjs`, `role_stop.rs`, `watane.test.ts`, the kernel's `map.rs` and `component.rs`), `AGENTS.md`, `factory/PARTIAL-PINS.md`. No WIT or C-interface change.
+- Protects: core (#300), polish (#330 #320 #291). PR body: `Fixes` for each issue fully done.
+
 ### Upkeep
 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
