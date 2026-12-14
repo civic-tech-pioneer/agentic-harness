@@ -81,8 +81,8 @@ try {
   await back.locator(".wa-user").filter({ hasText: "S480 dropped tab" }).waitFor();
   await back.locator(".wa-status-word", { hasText: "Idle" }).waitFor();
   await back.getByRole("button", { name: "Allow once" }).waitFor({ state: "detached" });
-  // This journey needs a fresh home and a scripted provider; folding it into
-  // console_s425 would share that script with its own live-ask cases. The native
+  // Keep this as a separate served journey: it needs a fresh home and a
+  // scripted provider, while console_s425 runs its own live-ask cases. The native
   // s424_6_stop_and_cancel_release_claude_drive_capacity test observes the slot
   // counter directly; the host sessions API exposes no slot counter.
   console.log("PASS F1.2 dropped page ends the open ask and drive");
