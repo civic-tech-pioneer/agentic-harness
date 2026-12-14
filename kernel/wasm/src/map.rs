@@ -232,7 +232,7 @@ pub fn error(e: KernelError) -> wit::Error {
         KernelError::UnknownSession(_) => wit::Error::UnknownSession,
         KernelError::Refused(list) => wit::Error::Refused(list.into_iter().map(refusal).collect()),
         KernelError::QueueFull => wit::Error::QueueFull,
-        KernelError::Quota(_) => wit::Error::Quota,
+        KernelError::Quota(_) | KernelError::OwnerSessionLimit(_) => wit::Error::Quota,
         KernelError::Paused(n) => wit::Error::Paused(n),
         KernelError::Backend(m) => wit::Error::Backend(m),
         KernelError::UnknownInput(_) => wit::Error::UnknownInput,
@@ -850,6 +850,26 @@ mod tests {
             agent_kernel::state::StateError::Conflict,
         ));
         assert!(matches!(state, wit::RoleError::Failed(_)), "{state:?}");
+    }
+
+    #[test]
+    fn ac1_agt_f_58_owner_session_cap_has_stable_role_code() {
+        let result = role_step_error(KernelError::OwnerSessionLimit(64));
+        assert!(matches!(result, wit::RoleError::Unavailable(cause) if cause.starts_with("session-limit: ") && cause.contains("64 sessions per owner")));
+    }
+
+    #[test]
+    fn ac2_agt_f_58_other_unavailable_causes_lack_session_code() {
+        for error in [
+            KernelError::Quota("64 MiB per owner".into()),
+            KernelError::Quota("this mod's agent sessions are at their limit".into()),
+            KernelError::Busy("active sessions".into()),
+            KernelError::Capacity("provider slot".into()),
+            KernelError::Backend("provider unavailable".into()),
+        ] {
+            let result = role_step_error(error);
+            assert!(matches!(result, wit::RoleError::Unavailable(cause) if !cause.starts_with("session-limit:")));
+        }
     }
 
     #[test]

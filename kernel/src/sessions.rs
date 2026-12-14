@@ -243,6 +243,9 @@ impl RoleFailure {
 
     pub fn from_kernel(error: KernelError) -> Self {
         match error {
+            KernelError::OwnerSessionLimit(cap) => {
+                Self::Unavailable(format!("session-limit: {cap} sessions per owner"))
+            }
             KernelError::Quota(_)
             | KernelError::Busy(_)
             | KernelError::Capacity(_)
@@ -2947,10 +2950,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut acct = self.accounts(caller);
         let past = acct.past;
         if acct.owner.sessions >= self.limits.owner_sessions {
-            return Err(KernelError::Quota(format!(
-                "{} sessions per owner",
-                self.limits.owner_sessions
-            )));
+            return Err(KernelError::OwnerSessionLimit(self.limits.owner_sessions));
         }
         self.refuse_past(&acct)?;
         let (n, page_key, mut page) = self.owner_page(caller, &acct);

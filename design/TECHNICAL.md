@@ -282,6 +282,8 @@ interface sessions {
   start-in-folder: async func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
+  // The string's leading code and cause are mapped in 12. `session-limit` is
+  // reserved for the owner's stored-session cap; it is not a new WIT case.
   role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
   record profile-info { name: string, backend: string, model: option<string> }
   profiles: async func() -> list<profile-info>;
@@ -1117,7 +1119,7 @@ wire") are this JSON; the entry has no `activity`.
   Past an owner's 64 sessions or 64 MiB (kernel settings by default; the owner's session ids live on as many `owner/<owner>/<n>` pages as the cap needs, 9.1), or past
   the kernel's 224 MiB: new sessions and inputs are refused `quota`, and a
   running turn ends `stopped {limit: quota}`, written from the reserve. Only a
-  `delete` frees bytes (kept keys stay). The 64 MiB per owner stays a kernel
+  `delete` frees bytes (kept keys stay). A `role-turn` refused at the owner's stored-session cap returns `unavailable` with leading `session-limit` (12). Byte and account quota refusals remain `unavailable` without that code. The 64 MiB per owner stays a kernel
   setting; with the 224 MiB account it can be set higher without one owner
   taking the reserve. As built (S25):
   - *Bytes.* A key costs its name's bytes plus its value's. Charged to the
@@ -2349,6 +2351,24 @@ the loop's existing trimming rules. A skill whose escaped body alone
 exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 
 ## 12. Errors
+
+`role-turn` returns one of the five `role-error` cases in 2.3. The payload's
+leading code is the bytes before its first `:`; callers use that code, not
+the following prose. `session-limit: <cap> sessions per owner` is reserved for
+the owner's stored-session cap (64 by default), checked on admission. Only
+`delete` frees a stored-session slot. The 1 024 active-session listing cap
+returns `busy`, not `session-limit`.
+
+| Role case | Causes and leading payload codes |
+|---|---|
+| `not-allowed` | caller lacks the pinned profile (`profile`); host caller (`caller`) |
+| `refused` | invalid role profile or input (`refused`, `too-large`); changed or absent profile, invalid role key or non-tool-less profile (cause text is diagnostic) |
+| `unavailable` | owner's stored-session cap (`session-limit`); byte or account cap (`quota`); busy or provider capacity (`busy`, `capacity`); backend or host unavailable (`backend`, `no-binary`, `gone`, `no-app`, `no-account`, `destination`, `provider-unavailable`) |
+| `failed` | drive, state, interruption or failed turn (its cause text is diagnostic) |
+| `unreadable` | missing or invalid final agent text (its cause text is diagnostic) |
+
+The role cases remain WIT variants; this slice reserves only `session-limit`
+as a new stable leading code. Other codes retain their existing mappings.
 
 | Code | Where | Meaning |
 |---|---|---|
