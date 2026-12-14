@@ -339,6 +339,33 @@ fn s424_14_provider_outage_keeps_unavailable_on_terminal_replay() {
 }
 
 #[test]
+fn ac4_stopped_role_turn_settles_with_limit_cause() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "limited", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    let claim = k.drive_begin("alice", &session).unwrap();
+    k.drive_end(
+        "alice",
+        &session,
+        claim.turn,
+        DriveOutcome::Limit("turn-deadline".into()),
+    )
+    .unwrap();
+    let stopped = RoleFailure::Failed("stopped: turn-deadline".into());
+    assert_eq!(
+        k.role_turn_begin("alice", "limited", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(stopped.clone()))
+    );
+    assert_eq!(
+        k.role_turn_finish("alice", "limited", &session, turn, Err(stopped.clone())),
+        Err(stopped)
+    );
+}
+
+#[test]
 fn ac3_drop_before_drive_charges_one_failed_replay_and_rejects_wrong_turn() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, turn, .. } =

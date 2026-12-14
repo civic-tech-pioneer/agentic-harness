@@ -1,13 +1,13 @@
 //! F1.1: Stop must end an already-started Claude provider process promptly.
 
 use redb::{Database, TableDefinition};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use watane_host::{Caller, Host, Limits, LocalName, Mode};
@@ -259,15 +259,13 @@ fn main() {
     )
     .unwrap();
     let mark = fs::metadata(fixture.join("fake-claude.log")).unwrap().len() as usize;
-    assert!(
-        call(
-            &host,
-            "sessions.say",
-            json!({"session":session,"key":"resume-stop-2","input":"stop resumed turn"}),
-        )
-        .get("err")
-        .is_none()
-    );
+    assert!(call(
+        &host,
+        "sessions.say",
+        json!({"session":session,"key":"resume-stop-2","input":"stop resumed turn"}),
+    )
+    .get("err")
+    .is_none());
     let driven_host = host.clone();
     let second_session = session.clone();
     let second = thread::spawn(move || {
@@ -457,6 +455,7 @@ fn main() {
         .recv_timeout(Duration::from_secs(2))
         .expect("AGT-F-60: Stop must not wait on an unacknowledged provider interrupt");
     assert!(stopped.get("err").is_none(), "{stopped}");
+    let delivery_start = Instant::now();
     let page = call(
         &stalled_host,
         "sessions.read",
@@ -471,20 +470,22 @@ fn main() {
             .any(|entry| entry["kind"] == "turn" && entry["body"]["stop"]["kind"] == "interrupted"),
         "Stop did not commit idle interrupted: {page}"
     );
-    thread::sleep(Duration::from_millis(300)); // allow a cancelled write to reach the provider
-    let alive = stalled_host
-        .call(
-            &Caller::Mod(LocalName::parse("agent").unwrap()),
-            &LocalName::parse("claude-code").unwrap(),
-            "sessions.compact",
-            json!({"session":"stalled"}),
-        )
-        .ok()
-        .and_then(|v| v.get("ok").cloned());
     assert!(
-        alive.is_some(),
-        "S480 R2.1: Stop's timed-out interrupt write must continue detached"
+        delivery_start.elapsed() < Duration::from_secs(2),
+        "Stop's terminal entry must be readable promptly after Stop returns"
     );
+    until("Stop's distinct interrupt remains detached", || {
+        stalled_host
+            .call(
+                &Caller::Mod(LocalName::parse("agent").unwrap()),
+                &LocalName::parse("claude-code").unwrap(),
+                "sessions.compact",
+                json!({"session":"stop-interrupt-pending"}),
+            )
+            .ok()?
+            .get("ok")
+            .map(|_| ())
+    });
     let next = call(
         &stalled_host,
         "sessions.start",
