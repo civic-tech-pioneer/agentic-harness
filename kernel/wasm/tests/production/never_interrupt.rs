@@ -14,7 +14,9 @@ static HOLD_READY: AtomicBool = AtomicBool::new(false);
 static HELD_INTERRUPT_STARTED: AtomicBool = AtomicBool::new(false);
 static HELD_INTERRUPT_DROPPED: AtomicBool = AtomicBool::new(false);
 
-struct InterruptGuard { held: bool }
+struct InterruptGuard {
+    held: bool,
+}
 impl Drop for InterruptGuard {
     fn drop(&mut self) {
         INTERRUPT_DROPPED.store(true, Ordering::SeqCst);
@@ -66,7 +68,9 @@ impl Guest for Mod {
     async fn interrupt(_session: String) -> Result<(), SessionError> {
         let held = HOLD.load(Ordering::SeqCst);
         INTERRUPT_STARTED.store(true, Ordering::SeqCst);
-        if held { HELD_INTERRUPT_STARTED.store(true, Ordering::SeqCst); }
+        if held {
+            HELD_INTERRUPT_STARTED.store(true, Ordering::SeqCst);
+        }
         let _guard = InterruptGuard { held };
         std::future::pending().await
     }
@@ -81,8 +85,8 @@ impl Guest for Mod {
         if session == "stop-interrupt-pending" {
             return (HELD_INTERRUPT_STARTED.load(Ordering::SeqCst)
                 && !HELD_INTERRUPT_DROPPED.load(Ordering::SeqCst))
-            .then_some(())
-            .ok_or(SessionError::NotYours);
+                .then_some(())
+                .ok_or(SessionError::NotYours);
         }
         if INTERRUPT_STARTED.load(Ordering::SeqCst) && !INTERRUPT_DROPPED.load(Ordering::SeqCst) {
             Ok(())

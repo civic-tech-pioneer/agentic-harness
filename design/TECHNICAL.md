@@ -243,7 +243,8 @@ kernel's event reader ends that writer and closes or interrupts the host
 session; it never grants another caller authority over the resource. The
 checked provider's failed host `say` emits an `error` item with code `say`,
 then a terminal `provider-ended` with cause `failed` and `say:` detail (10),
-unless the host reports `Gone`, which ends with cause `gone`.
+unless the host reports `Gone` (cause `gone`) or a consent refusal
+(cause `consent-refused`).
 Consent refusal keeps `consent-refused` as the terminal cause and its scope
 as the message, even if a local error was recorded first. A pipe closed
 without a final item gives the kernel a `provider-ended` outcome with cause
@@ -1066,7 +1067,9 @@ wire") are this JSON; the entry has no `activity`.
   `idle {failed {error: provider-ended}}` turn. A final provider item names
   its cause, including `consent-refused`; without one, the kernel names
   `unreadable` as provider loss (2.2, 12). A checked-provider host `say`
-  error's terminal cause is `failed`, with its `say:` detail (10). A stale
+  error's terminal cause is `failed`, with its `say:` detail, unless the host
+  reports `Gone` (cause `gone`) or a consent refusal (cause
+  `consent-refused`) (10). A stale
   provider routing token returns `gone` or `unknown-session`, is cleared, and follows the
   same named provider-loss path even within one host generation (2.2).
 - **Deadlines and the session timer.** The kernel holds one host timer per
@@ -2363,7 +2366,7 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 | `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` (9.10) uses the same codes: `not-owner` for any caller but `page` |
 | `not-page`, `no-mod`, `too-large`, `too-many` | agent-access (S151-H accepted; watane pending) | 2.1, 9.10 |
 | `not-owner`, `not-direct` | providers | 2.2, 10 (`not-owner`: the caller is not the kernel) |
-| `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused` or `failed` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present; a checked-provider host `say` error maps to `failed` with `say:` detail |
+| `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused` or `failed` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present; a checked-provider host `say` error maps to `failed` with `say:` detail unless the host reports `Gone` (cause `gone`) or a consent refusal (cause `consent-refused`) |
 | `provider-ended` with cause `unreadable` | kernel outcome when a provider pipe closes without a final item | 2.2, 9.3; no terminal JSON item was received or synthesized |
 | `unknown-input`, `unknown-allow`, `behind {through}` (`through`: the high-water index) | kernel | 9.3, 9.6, 9.4 |
 | `too-large` | OpenAI loop outcome | 9.5, body budget |
