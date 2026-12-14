@@ -7,7 +7,7 @@ interface api {
   read: async func(session: string) -> result<list<string>, string>;
   /// @parallel
   /// @idempotent
-  note: func(id: string) -> string;
+  note: async func(id: string) -> string;
 }
 
 world client {
