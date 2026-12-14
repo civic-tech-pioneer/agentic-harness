@@ -1518,7 +1518,7 @@ fn items_of_a_stream_that_is_no_longer_the_loops_are_ignored() {
 /// F1.4 (9.7 "Revoking", case 74): a `resume` deadline of a profile the owner may no longer use
 /// leaves the turn `paused` with no time and sends nothing.
 #[test]
-fn r1_f1_4_a_timed_pause_whose_profile_was_revoked_stays_paused_with_no_time() {
+fn ac1_r1_f1_4_a_revoked_profile_refuses_drive_and_preserves_queue() {
     let mut k = kernel();
     let id = started(&mut k, "alice", "k");
     let intent = k.drive_begin("alice", &id).unwrap();
@@ -1530,6 +1530,9 @@ fn r1_f1_4_a_timed_pause_whose_profile_was_revoked_stays_paused_with_no_time() {
     k.drive_openai_end("alice", &id, intent.turn, None).unwrap();
     let until = k.host.now + 60_000;
     assert_eq!(turn(&mut k, &id), Turn::Paused { until: Some(until) });
+    k.say("alice", &id, "queued-after-pause", IN).unwrap();
+    let queued = k.queued("alice", &id).unwrap();
+    assert_eq!(queued.len(), 1);
     k.state.put("access/alice", b"[]".to_vec()).unwrap();
     k.host.now = until;
     k.host.firing_origin = Some("alice".into());
@@ -1539,10 +1542,8 @@ fn r1_f1_4_a_timed_pause_whose_profile_was_revoked_stays_paused_with_no_time() {
         starts(&k).is_empty(),
         "the revoked pause sends no host request"
     );
-    assert!(
-        k.drive_begin("alice", &id).is_err(),
-        "revoked access cannot claim a new drive"
-    );
+    assert_eq!(k.drive_begin("alice", &id).unwrap_err().code(), "refused");
+    assert_eq!(k.queued("alice", &id).unwrap(), queued);
     assert_eq!(lp(&mut k, &id)["state"], "paused");
     assert!(rec(&mut k, &id).deadlines.is_empty());
     assert_eq!(slots(&mut k).timers, 0);
