@@ -28,6 +28,14 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S523: agentic-harness upkeep (#300 core, then #327 #320 #291)
+Upkeep lane (exempt from the size rule). Builder Codex, reviewer Claude. Sketched 2026-12-14 by Deputy Rock, without its own spec-check (upkeep only).
+1. #300 (core) holds: a test names each AGT-F-26/AGT-F-36 id of FUNCTIONAL 3.9 that it checks; each id with no behaviour behind it is reported on #300 (it returns to the main line), so `Refs #300` if any stays open.
+2. Each item of #327, #320 and #291 is done or closed with why (polish; take the cheap ones, say why for each skipped).
+- Touches: tests across the kernel and page, `stage_d`, `map.rs`, `role_stop.rs`, `component.rs`, `watane.test.ts`; FUNCTIONAL/TECHNICAL wording for PARTIAL-PINS AGT-F-60. No interface change.
+- Constraints: the async-first hold (no new work on host streams, `https-stream`, durable requests, polling timers). PR body: `Fixes` for each issue fully done, `Refs` otherwise.
+
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
