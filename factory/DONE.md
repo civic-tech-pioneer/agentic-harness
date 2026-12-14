@@ -1334,3 +1334,11 @@ Upkeep lane. Issues: #300 (core) first, then the polish #324, #320, #316, #291. 
 - Touches: this repository only, the folders the issues name. Interfaces: none changed.
 - Protects: core (#300), polish (the rest).
 - Done 2026-12-14 (3f7377e5, #326): fixes #324 #316. Builder Codex, reviewer Claude, 3 rounds (4/7, 1/5, 0/2); R2.1 accepted (PARTIAL-PINS AGT-F-60); polish -> #327.
+
+### S523: agentic-harness upkeep (#300 core, then #327 #320 #291)
+Upkeep lane (exempt from the size rule). Builder Codex, reviewer Claude. Sketched 2026-12-14 by Deputy Rock, without its own spec-check (upkeep only).
+1. #300 (core) holds: a test names each AGT-F-26 (FUNCTIONAL 3.6) and AGT-F-36 (3.9) id that it checks; each id with no behaviour behind it is reported on #300 (it returns to the main line), so `Refs #300` if any stays open.
+2. Each item of #327, #320 and #291 is done or closed with why (polish; take the cheap ones, say why for each skipped).
+- Touches: tests across the kernel and page, `stage_d`, `map.rs`, `role_stop.rs`, `component.rs`, `watane.test.ts`; FUNCTIONAL/TECHNICAL wording for PARTIAL-PINS AGT-F-60. No interface change.
+- Constraints: the async-first hold (no new work on host streams, `https-stream`, durable requests, polling timers). PR body: `Fixes` for each issue fully done, `Refs` otherwise.
+- Done 2026-12-14 (PR #329, rebase, 443ade25; builder Codex, reviewer Claude, 2 rounds: r1 1/3 (+F0.ci), r2 0/5; adversary HELD r1, user-sim ACCEPTED r1, r2 rejection on a doc row graded polish). Digest: AGT-F-26 and AGT-F-36 are named by tests (served Stage D on an rc.6 dev host), the reserved-reply and redirect probes drive their sessions; #327 closed, #300 #320 #291 refs. Polish #330. About 11 h in flight (deputy stalled ~8 h).

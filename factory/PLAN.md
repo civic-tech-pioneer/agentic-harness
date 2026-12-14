@@ -28,14 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S523: agentic-harness upkeep (#300 core, then #327 #320 #291)
-Upkeep lane (exempt from the size rule). Builder Codex, reviewer Claude. Sketched 2026-12-14 by Deputy Rock, without its own spec-check (upkeep only).
-1. #300 (core) holds: a test names each AGT-F-26 (FUNCTIONAL 3.6) and AGT-F-36 (3.9) id that it checks; each id with no behaviour behind it is reported on #300 (it returns to the main line), so `Refs #300` if any stays open.
-2. Each item of #327, #320 and #291 is done or closed with why (polish; take the cheap ones, say why for each skipped).
-- Touches: tests across the kernel and page, `stage_d`, `map.rs`, `role_stop.rs`, `component.rs`, `watane.test.ts`; FUNCTIONAL/TECHNICAL wording for PARTIAL-PINS AGT-F-60. No interface change.
-- Constraints: the async-first hold (no new work on host streams, `https-stream`, durable requests, polling timers). PR body: `Fixes` for each issue fully done, `Refs` otherwise.
-
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
@@ -59,6 +51,7 @@ Upkeep lane (exempt from the size rule). Builder Codex, reviewer Claude. Sketche
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-14 (Deputy Paper) S523 merged on r2 approve with the user-sim's r2 REJECTED graded polish (it rested on one AGENTS.md row; both outcomes hold). Undo: #330.
 - 2026-12-13 (Deputy Scissors) S503 r1: R1.1 (page_drive_finish read and delete in two host steps; needs a concurrent newer commit and no drop) and R1.2 (one more commit point, same as S424 r1 A1.2) accepted; lines via #324. deputy compares #296: judged from the reviewer's 375/1280 px screenshots and its P1.1/P1.6 list; the page drifts from TECHNICAL 18 in wording and glyphs only, sent to #324, no round. Undo: #324.
 - 2026-12-12 (Rock): S425 BLOCKED (owner presence for a direct 0.2.0 attachment): option C. S425 ships fail-closed (`no-owner`), as the S424 ruling decided; the answered-ask journey (AGT-J6, AGT-F-8, F-10, F-14, F-15, F-42, F-47, F-49) waits on watane S460 (watane#626) and a follow-up slice here. Not B (a page heartbeat lease is a new boundary). Ruling: agentic-harness#293. undo: the follow-up slice.
 - S424 split (Scissors for Paper, 2026-12-11, ruling 7618656919 on a-h#286): S424 delivers tasks 1 to 16 (kernel, providers, mock, C5-async and its conformance; outcomes 2, 3 and the conformance half of 4); S425 takes tasks 17 to 24 (console, installed demo; outcome 1 and the console half of 4). Clause: deputy skill 1, slices split along what can pass. Undo: fold S425 back into S424.
