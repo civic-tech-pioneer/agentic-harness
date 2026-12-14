@@ -754,6 +754,52 @@ mod tests {
         assert!(!cancelled);
     }
     #[test]
+    fn ac1_matching_page_drive_finish_deletes_claim_and_cancels_timer() {
+        use std::cell::{Cell, RefCell};
+        let durable = RefCell::new(Some("mine".to_string()));
+        let local = Cell::new(true);
+        let deleted = Cell::new(false);
+        let cancel = super::finish_page_drive_claim(
+            "mine",
+            || local.set(false),
+            || true,
+            || durable.borrow().clone(),
+            || {
+                deleted.set(true);
+                *durable.borrow_mut() = None;
+            },
+        );
+        assert!(!local.get());
+        assert!(deleted.get());
+        assert!(durable.borrow().is_none());
+        assert!(cancel, "the caller must cancel this claim's timer");
+    }
+
+    #[test]
+    fn ac1_failed_refresh_keeps_durable_claim_and_timer() {
+        use std::cell::Cell;
+        let local = Cell::new(true);
+        let read = Cell::new(false);
+        let deleted = Cell::new(false);
+        let cancel = super::finish_page_drive_claim(
+            "mine",
+            || local.set(false),
+            || false,
+            || {
+                read.set(true);
+                Some("mine".into())
+            },
+            || deleted.set(true),
+        );
+        assert!(!local.get());
+        assert!(
+            !read.get(),
+            "a failed refresh cannot trust a stale snapshot"
+        );
+        assert!(!deleted.get());
+        assert!(!cancel);
+    }
+    #[test]
     fn s480_f1_1_owner_reader_channels_do_not_cross_owners() {
         assert_ne!(
             super::attachment_key("page"),
