@@ -307,6 +307,16 @@ fn overridden_end(value: &str) -> (&str, &str) {
         },
     }
 }
+fn final_end(end: &End, override_cause: Option<&str>) -> (String, String) {
+    if matches!(end, End::Gone | End::ConsentRefused(_)) {
+        (end_cause(end), end_message(end))
+    } else if let Some(cause) = override_cause {
+        let (code, message) = overridden_end(cause);
+        (code.to_string(), message.to_string())
+    } else {
+        (end_cause(end), end_message(end))
+    }
+}
 fn judge_failure_cause(reason: &str) -> Option<String> {
     if reason.contains("NoAccount") {
         Some("failed:judge account unavailable".into())
@@ -628,14 +638,8 @@ async fn host_events(id: String, run: Rc<RefCell<Running>>, claude: Rc<ClaudeSes
     };
     let override_cause = run.borrow().end_cause.clone();
     stop_pending(&run);
-    if matches!(end, End::Gone | End::ConsentRefused(_)) {
-        publish_end(&run, &end_cause(&end), &end_message(&end));
-    } else if let Some(cause) = override_cause {
-        let (code, message) = overridden_end(&cause);
-        publish_end(&run, code, message);
-    } else {
-        publish_end(&run, &end_cause(&end), &end_message(&end));
-    }
+    let (code, message) = final_end(&end, override_cause.as_deref());
+    publish_end(&run, &code, &message);
     disarm_start_watch(&id);
     SESSIONS.with(|s| {
         s.borrow_mut().remove(&id);
@@ -897,4 +901,30 @@ fn test_block_on<F: Future>(future: F) -> F::Output {
         }
     }
     panic!("fake host future did not complete");
+}
+
+#[cfg(test)]
+mod s512_tests {
+    use super::*;
+
+    #[test]
+    fn ac2_host_gone_and_consent_refused_override_provider_cause() {
+        for (end, cause, message) in [
+            (End::Gone, "gone", ""),
+            (
+                End::ConsentRefused("workspace".into()),
+                "consent-refused",
+                "workspace",
+            ),
+        ] {
+            assert_eq!(
+                final_end(&end, Some("failed:judge error")),
+                (cause.to_string(), message.to_string())
+            );
+        }
+        assert_eq!(
+            final_end(&End::Closed, Some("failed:judge error")),
+            ("failed".into(), "judge error".into())
+        );
+    }
 }

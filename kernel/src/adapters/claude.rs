@@ -414,7 +414,10 @@ impl ClaudeAdapter {
         self.max_turns_hit = str_of(raw, "subtype") == Some("error_max_turns");
         self.result_error = (raw.get("is_error").and_then(Value::as_bool) == Some(true)
             && !self.max_turns_hit)
-            .then(|| str_of(raw, "subtype").unwrap_or("claude-error").to_string());
+            .then(|| match str_of(raw, "subtype") {
+                Some(subtype) if subtype.starts_with("error_") => subtype.to_string(),
+                _ => "claude-error".to_string(),
+            });
         self.thinking = Thinking::default();
         let idle = self.take_idle();
         vec![Out {
