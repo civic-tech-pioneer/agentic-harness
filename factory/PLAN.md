@@ -46,6 +46,15 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
   line reads Idle while probe items arrive; `probe.start` with two fields out of range names one.
 
 
+### S530: agentic-harness: a role turn refused by the owner's session cap says so by a stable code (async-first M2b)
+Sketched 2026-12-14 by Deputy Rock. Main line: async-first AF5, the first part of D-AF5c (ledger https://github.com/civic-tech-pioneer/watane-mods/blob/main/initiatives/async-first.md, 0fc2e28): attitudes M3a2, ranking M3d2 and triage T build on it. Builder Codex, reviewer Claude. spec-check 0464cd8 (by hand; findings folded in below).
+Initiative part: async-first / M2b: a role turn refused because the owner's session cap is reached is told apart from every other `unavailable` by a stable code the contract names (not by message text), and only that cause carries it; the C5 conformance suite pins it. Contract C5-async change (2026-12-14), identical in attitudes' plan: a turn refused because the owner's session cap is reached is `unavailable` with the stable code `session-limit` leading its payload, emitted for that cause only; other causes keep their codes; callers read the leading code only, the prose after it stays free; a typed case waits for a later `mods:agent` version. Contract tests: the C5 conformance suite (`ac4_role_turn`).
+1. A role turn whose session start is refused by the 64-sessions-per-owner cap fails `unavailable` with a payload that leads with the code `session-limit`; the byte cap, the account cap and every busy, capacity or backend refusal do not carry it (AGT-F-58, AGT-F-40, AGT-F-13).
+2. The C5 conformance suite pins it against the kernel and the mock harness: `ac4_role_turn` checks the code for the session cap and its absence for another `unavailable` cause (AGT-F-58).
+3. The spec says it: TECHNICAL section 12 gains the role-error mapping row 2.3 already points to (every role-error case and its codes, `session-limit` among them, and how a code leads the payload); 2.3's `unavailable` names the owner's session cap; the quota rules say what a quota refusal inside `role-turn` becomes. AGT-F-58 is extended by one sentence naming the code (the PR proposes it; the deputy reviews it as a spec change).
+- Touches: `kernel/src/sessions.rs`, `kernel/src/error.rs`, `kernel/wasm/src/map.rs`, the conformance suite and mock harness, `design/TECHNICAL.md` (2.3, the quota rules, 12), `design/FUNCTIONAL.md` (AGT-F-58). No WIT change: `role-error` keeps its five cases (context-editor and deliberation match on them).
+- Constraints: the cap is the stored-session cap (only `delete` frees one), not the 1 024 listed sessions (`busy`); name it so.
+
 ### Upkeep
 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
