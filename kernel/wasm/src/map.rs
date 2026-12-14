@@ -703,6 +703,12 @@ mod tests {
             matches!(super::role_drive_error(Error::Backend("gone".into())), RoleFailure::Unavailable(c) if c == "gone")
         );
         assert!(
+            matches!(super::role_drive_error(Error::Backend("no-binary".into())), RoleFailure::Unavailable(c) if c == "no-binary")
+        );
+        assert!(
+            matches!(super::role_drive_error(Error::Backend("other failure".into())), RoleFailure::Failed(c) if c == "other failure")
+        );
+        assert!(
             matches!(super::role_drive_error(Error::Refused(vec![])), RoleFailure::Failed(c) if c.starts_with("access-refused:"))
         );
         assert!(matches!(
