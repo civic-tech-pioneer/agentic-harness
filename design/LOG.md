@@ -4,6 +4,18 @@ A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newe
 project has not run `spec-adopt` yet, so its config has only the older `spec = [...]` list and no
 `spec-lint`; entries cite sections, not ids.
 
+## 2026-12-14: S512-8, host liveness and provider outcomes
+
+TECHNICAL 9.4 now distinguishes a dropped drive future, cleaned up by
+`DriveDrop`, from a future the host neither polls nor drops, covered by the
+claim timer. Polling a live future can still write a heartbeat every 500 ms.
+Sections 2.2, 9.3 and 12 distinguish a received provider terminal item from
+kernel-side `unreadable` on a pipe with no final item, and record the checked
+provider's `say` error as terminal `failed` with detail while consent refusal
+keeps its own cause. Sections 2.3, 7 and 9.5 name the existing 50 ms awaited
+ask and job-slot checks. No wire code or host behavior changed (#320 P2.3,
+#291 P2.4).
+
 ## 2026-12-11: S424-1, Watane 0.2.0 async-first contract
 
 The human's decision on [#282](https://github.com/civic-tech-pioneer/agentic-harness/issues/282)
