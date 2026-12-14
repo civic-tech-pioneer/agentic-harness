@@ -685,7 +685,7 @@ fn feed(k: &mut K, t: &str, from: u64, raw: &[&str]) {
 fn ac7_error_max_turns_then_idle_ends_the_turn_stopped_max_turns() {
     let (mut k, id, t, o) = claude();
     feed(&mut k, &t, 1, &[&result("error_max_turns", ""), IDLE]);
-    assert_eq!(stop_of(&mut k, &id), stopped("model-steps")); // Claude's raw subtype maps to the shared terminal code
+    assert_eq!(stop_of(&mut k, &id), stopped("model-steps")); // AGT-F-36: Claude's native cap maps to the shared terminal code
     let live: Vec<Value> = k
         .host
         .calls

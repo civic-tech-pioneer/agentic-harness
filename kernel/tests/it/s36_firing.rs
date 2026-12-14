@@ -136,7 +136,7 @@ fn ac2_a_due_turn_firing_at_the_ceiling_releases_the_drive_and_commits() {
     assert!(!r.drive_active);
     assert!(r.deadlines.iter().all(|d| d.what != "turn-deadline"));
     assert!(
-        matches!(r.turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "turn-deadline")
+        matches!(r.turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "turn-deadline") // AGT-F-36: kernel deadline names its stop
     );
     // the fixture really is at the account's cap: the firing charged its own writes, so pin the cap to
     // exactly the bytes held now (equal is past, `>=`, 9.3). A rename to an empty title writes no more
