@@ -18,8 +18,8 @@ codex_env = "watane"
 # The model a Claude team runs on.
 foreman_model = "claude-opus-5-5"
 
-# The spec chain, why > what > how: the priority of truth, highest first. Code comes after.
-spec = ["design/VISION.md", "design/FUNCTIONAL.md", "design/TECHNICAL.md"]
+# The spec chain, why > what > how: the priority of truth, highest first. Code comes after. It is the
+# [spec] table at the end (spec-adopt; TOML forbids a key and a table of one name).
 
 # The section that lists the project's security boundaries, each with the files that hold it.
 # A slice whose diff touches one of those files gets the adversary. Empty: no boundaries yet.
@@ -31,3 +31,7 @@ implementer_cloud = "implementer"
 validator = "validator"
 acceptance = "user-sim"
 adversary = "adversary"
+
+[spec]
+levels = ["design/VISION.md", "design/FUNCTIONAL.md", "design/TECHNICAL.md"]
+records = "S[0-9][0-9][0-9]?"
