@@ -61,6 +61,8 @@ try {
   await tab.locator("textarea[aria-label=Message]").fill("S480 dropped tab");
   await tab.locator(".wa-send:enabled").click();
   await tab.getByRole("button", { name: "Allow once" }).waitFor();
+  const askId = await tab.locator("[data-ask][data-asking]").getAttribute("data-ask");
+  assert.ok(askId, "the open ask has an id to check after the drop");
   await tab.close();
   const back = await browser.newPage(); await back.goto(url);
   const turn = await until("dropped drive to settle", async () => {
@@ -69,8 +71,16 @@ try {
     return turn?.state === "idle" ? turn : null;
   }, 8_000);
   assert.equal(turn.stop?.kind, "interrupted", `ask and drive remained open after tab close: ${JSON.stringify(turn)}`);
-  assert.equal(await back.getByRole("button", { name: "Allow once" }).count(), 0,
-    `#320 P2.8: dropped page left an answerable ask: ${JSON.stringify(turn)}`);
+  const decided = await back.evaluate(async (id) => {
+    const listed = await window.watane.call("sessions.list", { after: null, max: 8 });
+    const read = await window.watane.call("sessions.read", { session: listed.ok[0].id, after: 0, before: null, max: 256 });
+    return read.ok.entries.map((entry) => JSON.parse(entry)).filter((entry) =>
+      entry.kind === "ask" && entry.body.id === id && entry.body.decision);
+  }, askId);
+  assert.equal(decided.length, 1, `#320 P2.8: dropped drive did not durably decide ask ${askId}: ${JSON.stringify(decided)}`);
+  await back.locator(".wa-user").filter({ hasText: "S480 dropped tab" }).waitFor();
+  await back.locator(".wa-status-word", { hasText: "Idle" }).waitFor();
+  await back.getByRole("button", { name: "Allow once" }).waitFor({ state: "detached" });
   // This journey needs a fresh home and a scripted provider; folding it into
   // console_s425 would share that script with its own live-ask cases. The native
   // s424_6_stop_and_cancel_release_claude_drive_capacity test observes the slot
