@@ -1715,7 +1715,7 @@ fn ac6_the_kernel_s_sixteen_job_slots_hold_for_a_third_owner() {
 }
 
 #[test]
-fn review_f1_2_an_open_ask_keeps_the_drive_waiting_until_answer() {
+fn ac3_review_f1_2_second_drive_end_awaits_tools_after_answer() {
     let (mut k, id, turn) = asking_driven();
     assert!(k
         .tool_calls_ready("alice", &id, turn)
@@ -1729,9 +1729,24 @@ fn review_f1_2_an_open_ask_keeps_the_drive_waiting_until_answer() {
     assert_eq!(lp(&mut k, &id)["state"], "waiting");
     k.answer("alice", &id, "review-answer", "c1", r#"{"allow":true}"#)
         .unwrap();
+    assert_eq!(
+        k.drive_openai_end("alice", &id, turn, None).unwrap().value,
+        Some(agent_kernel::openai::OpenAiNext::AwaitTools)
+    );
     let ready = k.tool_calls_ready("alice", &id, turn).unwrap();
     assert_eq!(ready.value.len(), 2);
     assert_eq!(slots(&mut k).job, 2);
+}
+
+#[test]
+fn ac2_drive_openai_end_with_no_earlier_tool_call_waits_for_ask() {
+    let (mut k, id, turn) = asking_driven();
+    assert!(matches!(
+        k.drive_openai_end("alice", &id, turn, None).unwrap().value,
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(_))
+    ));
+    assert_eq!(lp(&mut k, &id)["state"], "waiting");
+    assert_eq!(slots(&mut k).job, 0);
 }
 
 #[test]
