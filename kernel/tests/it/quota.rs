@@ -925,6 +925,7 @@ fn ac3_the_sessions_cap_is_named() {
         start(&mut k, "alice", &format!("k{n}"));
     }
     let e = k.start("alice", "k64", "p", "{}", IN).unwrap_err();
+    assert_eq!(e.code(), "quota");
     assert_eq!(cause(Err::<(), _>(e.clone())), "64 sessions per owner");
     assert_eq!(e.to_string(), "quota: 64 sessions per owner");
     k.limits.owner_sessions = 65;

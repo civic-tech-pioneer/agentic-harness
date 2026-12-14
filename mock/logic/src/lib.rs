@@ -754,13 +754,13 @@ impl Guest for Mock {
         let script = answer(&d, &profile, &text).map_err(|_| {
             RoleError::Refused("script-missing: no installed answer for role and subject".into())
         })?;
-        if script.outage {
-            return Err(RoleError::Unavailable("backend: scripted outage".into()));
-        }
         if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
             return Err(RoleError::Unavailable(
                 "session-limit: 64 sessions per owner".into(),
             ));
+        }
+        if script.outage {
+            return Err(RoleError::Unavailable("backend: scripted outage".into()));
         }
         d.next += 1;
         let id = format!("mock-{}", d.next);
@@ -985,11 +985,11 @@ impl Guest for Mock {
             return Err(refusal("profile", "caller is not pinned to this role"));
         }
         let script = answer(&d, &profile, &input)?;
-        if script.outage {
-            return Err(Error::Backend("backend: scripted outage".into()));
-        }
         if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
             return Err(Error::Quota);
+        }
+        if script.outage {
+            return Err(Error::Backend("backend: scripted outage".into()));
         }
         d.next += 1;
         let id = format!("mock-{}", d.next);
@@ -1462,6 +1462,9 @@ mod review_tests {
             false,
         )
         .unwrap();
+        <Mock as ScriptGuest>::outage("rater".into(), "outage".into()).unwrap();
+        <Mock as ScriptGuest>::allow("local/rating".into(), "rater".into()).unwrap();
+        <Mock as ScriptGuest>::allow("local/other".into(), "rater".into()).unwrap();
         fake::who("local/rating");
         let mut ids = Vec::new();
         for n in 0..64 {
@@ -1483,6 +1486,38 @@ mod review_tests {
         assert!(
             matches!(capped, Err(RoleError::Unavailable(cause)) if cause.starts_with("session-limit: "))
         );
+        assert!(matches!(
+            ready(<Mock as Guest>::start(
+                "full-start".into(),
+                "rater".into(),
+                "{}".into(),
+                "prompt".into()
+            )),
+            Err(Error::Quota)
+        ));
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "full-outage".into(), "rater".into(), "outage".into()
+            )),
+            Err(RoleError::Unavailable(cause)) if cause.starts_with("session-limit: ")
+        ));
+        assert!(matches!(
+            ready(<Mock as Guest>::start(
+                "full-outage-start".into(),
+                "rater".into(),
+                "{}".into(),
+                "outage".into()
+            )),
+            Err(Error::Quota)
+        ));
+        fake::who("local/other");
+        assert!(ready(<Mock as Guest>::role_turn(
+            "other-owner".into(),
+            "rater".into(),
+            "prompt".into()
+        ))
+        .is_ok());
+        fake::who("local/rating");
         ready(<Mock as Guest>::delete(ids.pop().unwrap())).unwrap();
         assert!(ready(<Mock as Guest>::role_turn(
             "after-delete".into(),
@@ -1538,7 +1573,7 @@ mod review_tests {
                 "rater".into(),
                 "fail".into()
             )),
-            Err(RoleError::Unavailable(_))
+            Err(RoleError::Unavailable(cause)) if !cause.starts_with("session-limit:")
         ));
     }
     #[test]
@@ -1589,7 +1624,7 @@ mod review_tests {
                 "rater".into(),
                 "item-outage".into()
             )),
-            Err(RoleError::Unavailable(_))
+            Err(RoleError::Unavailable(cause)) if !cause.starts_with("session-limit:")
         ));
         assert!(ready(<Mock as Guest>::list(None, 10)).unwrap().is_empty());
     }
