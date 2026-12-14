@@ -2352,20 +2352,23 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 
 ## 12. Errors
 
-`role-turn` returns one of the five `role-error` cases in 2.3. The payload's
-leading code is the bytes before its first `:`; callers use that code, not
-the following prose. `session-limit: <cap> sessions per owner` is reserved for
+`role-turn` returns one of the five `role-error` cases in 2.3. For a payload
+in `code: prose` form, the leading code is the bytes before its first `:`;
+callers of the session-cap contract read that code, not the following prose.
+Some existing role refusals are plain diagnostic messages without a leading
+code; this slice does not assign new codes to those causes.
+`session-limit: <cap> sessions per owner` is reserved for
 the owner's stored-session cap (64 by default), checked on admission. Only
 `delete` frees a stored-session slot. The 1 024 active-session listing cap
 returns `busy`, not `session-limit`.
 
-| Role case | Causes and leading payload codes |
+| Role case | Causes and payload codes where present |
 |---|---|
-| `not-allowed` | caller lacks the pinned profile (`profile`); host caller (`caller`) |
-| `refused` | invalid role profile or input (`refused`, `too-large`); changed or absent profile, invalid role key or non-tool-less profile (cause text is diagnostic) |
+| `not-allowed` | caller lacks the pinned profile (diagnostic text); host caller (`caller` in the mock) |
+| `refused` | invalid role profile or input (`refused`, `too-large` when mapped from kernel errors); changed or absent profile, invalid role key or non-tool-less profile (diagnostic text) |
 | `unavailable` | owner's stored-session cap (`session-limit`); byte or account cap (`quota`); busy or provider capacity (`busy`, `capacity`); backend or host unavailable (`backend`, `no-binary`, `gone`, `no-app`, `no-account`, `destination`, `provider-unavailable`) |
-| `failed` | drive, state, interruption or failed turn (its cause text is diagnostic) |
-| `unreadable` | missing or invalid final agent text (its cause text is diagnostic) |
+| `failed` | drive, state, interruption or failed turn (diagnostic text) |
+| `unreadable` | missing or invalid final agent text (diagnostic text) |
 
 The role cases remain WIT variants; this slice reserves only `session-limit`
 as a new stable leading code. Other codes retain their existing mappings.
