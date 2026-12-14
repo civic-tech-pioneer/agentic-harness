@@ -238,11 +238,16 @@ shape with code `unknown-session` or `gone`. A normal host end sends one
 final `{"type":"provider-ended","cause":"<code>","message":"<detail>"}`
 item after all preceding events, then closes. The cause codes are fixed in
 10 and 12; the kernel commits that end before it reports the turn's terminal
-state. A pipe closed without this item is `provider-ended` with cause
-`unreadable` and cannot imply success. Dropping the
+state. Dropping the
 kernel's event reader ends that writer and closes or interrupts the host
 session; it never grants another caller authority over the resource. The
-`events` export is async so its `spawn_local` writer remains within that
+checked provider's failed host `say` emits an `error` item with code `say`,
+then a terminal `provider-ended` with cause `failed` and `say:` detail (10).
+Consent refusal keeps `consent-refused` as the terminal cause and its scope
+as the message, even if a local error was recorded first. A pipe closed
+without a final item gives the kernel a `provider-ended` outcome with cause
+`unreadable`, never success; no provider terminal item is invented (9.3, 12).
+The `events` export is async so its `spawn_local` writer remains within that
 export's live computation after the direct stream reader is returned; a
 sync export cannot host that writer. Watane's `async-provider` fixture uses
 the same `async func() -> stream<list<u8>>` form.
@@ -345,6 +350,8 @@ world agent {
 Every `sessions` and `manage` export is `async func`, including
 state-only reads and writes, so one world uses wit-bindgen 0.63's async
 export bindings and no sync export attempts to retain a spawned task.
+`drive` can remain awaited while an owner ask is open or an OpenAI tool job
+awaits a slot; its cancellable checks run every 50 ms (7, 9.5).
 The `offers` collect interface declaration remains synchronous as a future
 contract, but the M2 `agent` world does not import it on Watane rc.6 (9.10).
 
@@ -795,6 +802,9 @@ read and retry of the state step; host refusal or cancellation fails closed.
 Live events become visible only after the commit of their entries (2.3,
 9.4). The host's writer keeps full durability for every commit (N4, the
 human, 2026-11-20).
+An awaited drive checks an open owner ask and OpenAI job-slot capacity at
+50 ms intervals (2.3, 9.5). These cancellable waits neither retry nor
+duplicate an external effect.
 
 Timers are durable host imports: `after(id, delay-ms)` and `cancel(id)` return
 typed results, and `timer-sink.fired` is async. They implement ask expiry,
@@ -1052,8 +1062,11 @@ wire") are this JSON; the entry has no `activity`.
   idempotency keys; it signals the controller before freeing state. A failed
   delete has no effect. If a provider event pipe closes while the turn is
   active, the controller closes open asks and commits one
-  `idle {failed {error: provider-ended}}` turn. A stale provider routing
-  token returns `gone` or `unknown-session`, is cleared, and follows the
+  `idle {failed {error: provider-ended}}` turn. A final provider item names
+  its cause, including `consent-refused`; without one, the kernel names
+  `unreadable` as provider loss (2.2, 12). A checked-provider host `say`
+  error's terminal cause is `failed`, with its `say:` detail (10). A stale
+  provider routing token returns `gone` or `unknown-session`, is cleared, and follows the
   same named provider-loss path even within one host generation (2.2).
 - **Deadlines and the session timer.** The kernel holds one host timer per
   session, `s/<session id>` (7), due at the session's earliest deadline. A
@@ -1400,6 +1413,10 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   without polling `caller.on-cancel` again. The page drive keeps a durable
   claim, beats it at most every 500 ms, and a 1 s timer ends the turn when its
   beat has been absent for 2 s; the reader's own detach does not end a drive.
+  `DriveDrop` handles a future the host drops, even without polling
+  `caller.on-cancel` again. The timer covers a future the host neither polls
+  nor drops. While a future is polled, heartbeat state writes can continue
+  at most every 500 ms; the timer does not eliminate that ongoing cost.
 - **Replay bound.** `attach` sends at most 128 entries or 2 MiB. If more are
   behind, its first item is `{"_meta":{"watane":{"type":"error","code":"behind",
   "message":"Read pages before attaching","through":<last>}}}` and it closes.
@@ -1530,9 +1547,11 @@ stops it (AGT-F-60). The retry count is at most six and a seventh
 failure ends with a named cause. A response without a complete final step
 ends `failed`. Stop, caller drop, consent withdrawal or a deadline drops the
 response and tool futures and commits one terminal turn. An owner may call
-`answer` during the drive's wait; it commits the decision, wakes the drive,
-and the drive performs only the allowed action. The kernel checks the pinned
-profile access again before each new model or tool operation.
+`answer` during the drive's wait; it commits the decision, which the drive
+observes at its next 50 ms ask check. A tool call waiting for a job slot
+checks capacity every 50 ms in the same cancellable drive, without issuing
+a second tool effect. The kernel checks the pinned profile access again
+before each new model or tool operation.
 
 **M2 known limit (paused OpenAI root after restart).** A root paused for a
 usage limit can retain its old `drive-active` claim across a host restart.
@@ -2343,7 +2362,8 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 | `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` (9.10) uses the same codes: `not-owner` for any caller but `page` |
 | `not-page`, `no-mod`, `too-large`, `too-many` | agent-access (S151-H accepted; watane pending) | 2.1, 9.10 |
 | `not-owner`, `not-direct` | providers | 2.2, 10 (`not-owner`: the caller is not the kernel) |
-| `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused`, `failed` or `unreadable` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present |
+| `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused` or `failed` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present; a checked-provider host `say` error maps to `failed` with `say:` detail |
+| `provider-ended` with cause `unreadable` | kernel outcome when a provider pipe closes without a final item | 2.2, 9.3; no terminal JSON item was received or synthesized |
 | `unknown-input`, `unknown-allow`, `behind {through}` (`through`: the high-water index) | kernel | 9.3, 9.6, 9.4 |
 | `too-large` | OpenAI loop outcome | 9.5, body budget |
 | `failed {timers}`, ask denial `timers` | kernel turn outcome, ask reason | 9.3 (no timer slot at the cap of 240, or at the owner's 120) |
