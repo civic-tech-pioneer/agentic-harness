@@ -11,6 +11,8 @@ const svg = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", stroke
 /** 18.6 "Send": the unsent text is kept per session in `sessionStorage` (a page without it works as before). */
 const draftOf = (key?: string): string => { try { return key ? sessionStorage.getItem(key) ?? "" : ""; } catch { return ""; } };
 const keepDraft = (key: string | undefined, text: string) => { try { if (key) { if (text) sessionStorage.setItem(key, text); else sessionStorage.removeItem(key); } } catch { /* no storage: the draft is not kept */ } };
+const refusalWords = (reason: string) => reason.startsWith("not-owner") ? "You cannot open this session."
+  : reason.startsWith("unknown-session") ? "This session is no longer available." : "This session could not be opened.";
 
 /** S180-3 (#121): a message sent and not yet accepted keeps a copy in `sessionStorage` (`<draft key>:sending`) until its `say` returns, so a
  * reload in between loses nothing. After a reload the page offers what is left (a copy of this page's own sends in flight is not offered). */
@@ -116,12 +118,12 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
   useEffect(() => { if (launchWaits && !waiting) { setLaunchWaits(false); send(); } }, [launchWaits, waiting]); // eslint-disable-line react-hooks/exhaustive-deps -- this render's send
   const why = queued >= QUEUE_MAX ? `The queue is full: ${QUEUE_MAX} messages wait. Remove one, or stop the turn.`
     : full ? "The queue is full: the messages that wait hold all the text it takes. Remove one, or stop the turn." : null;
-  const placeholder = given ?? why ?? (busy ? "Add a message: it is queued and sent when this turn ends"
+  const placeholder = refusal ? refusalWords(refusal) : given ?? why ?? (busy ? "Add a message: it is queued and sent when this turn ends"
     : "Message the agent  ·  Enter to send, Shift+Enter for a new line");
   const reasonId = useId();
   const fullReasonId = useId();
   const emptyReason = "Enter a message first.";
-  const sendReason = off ? SESSION_IN_ANOTHER_TAB : refusal ? "This session cannot be opened." : waitsNow ? waiting : blocked ?? why ?? (emptyAttempt ? emptyReason : null);
+  const sendReason = off ? SESSION_IN_ANOTHER_TAB : refusal ? refusalWords(refusal) : waitsNow ? waiting : blocked ?? why ?? (emptyAttempt ? emptyReason : null);
   const fullReason = off || blocked ? null : why;
   const sendDescription = off && offReasonId ? offReasonId : fullReason ? fullReasonId : reasonId;
   const tags = [session?.model, session?.mode].filter((x): x is string => !!x);
@@ -148,7 +150,7 @@ export function Composer({ queued, actions, busy = false, stopping = false, sess
         <span id={fullReasonId} role={fullReason ? "status" : undefined} aria-live="polite" aria-atomic="true" className={fullReason ? "wa-control-reason" : "wa-sr"}>{fullReason}</span>
         {sendReason && !fullReason && !(off && offReasonId) ? <span id={reasonId} role={!off && (blocked ? blockedAttempt || waitsNow : emptyAttempt) ? "status" : undefined} className="wa-control-reason">{sendReason}</span> : null}
         {busy ? (
-          <button type="button" className="wa-stop" disabled={off} aria-describedby={off ? sendDescription : undefined} onClick={() => actions.stop()}>
+          <button type="button" className="wa-stop" disabled={off || !!refusal} aria-describedby={off || refusal ? sendDescription : undefined} onClick={() => actions.stop()}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
             {stopping ? "Stopping…" : "Stop"}
           </button>
@@ -185,12 +187,14 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
   const done = view.plan?.filter((p) => p.status === "completed").length ?? 0;
   const { actions } = props;
   const off = !!actions.off;
+  const refused = !!view.attachRefusal;
+  const inactive = off || refused;
   const localOffId = useId();
   const offId = actions.offReasonId ?? localOffId;
   const queueId = useId();
   const interruptId = useId();
   const pendingId = useId();
-  const stopReasonId = off ? offId : interruptReason ? interruptId : undefined;
+  const stopReasonId = inactive ? offId : interruptReason ? interruptId : undefined;
   const ctl = useRef<Ctl | null>(null);
   const sid = props.sessionId ?? "";
   // 18.6 "Queue" (S36 r4 F4.1, r5): what the actions took is the session's list (taken.ts), outside this component; `note` is
@@ -215,6 +219,7 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
   // dock is one session's (App keys it by the session); its calls act on that session alone.
   /** Takes input `q` out of the queue; a refusal shows as a line. */
   const unqueue = async (q: { n: number }) => {
+    if (inactive) return false;
     try { await actions.unqueue!(q.n); return true; } catch (e) { fail(e); return false; }
   };
   /** Copies taken item `id` into this session's open composer when that is empty. The item
@@ -242,6 +247,7 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
    * from its row or the composer, never while the composer holds it; an ordinary Undo past its deadline does nothing (S36 r6);
    * a refused one stays with its error. */
   const again = async (x: Taken, how: "say" | "interrupt") => {
+    if (inactive) return;
     if (how === "say" && !undoShown(x)) return tick((n) => n + 1);
     if (heldOf(sid) === x.id || !claim(sid, x.id)) return;
     if (how === "interrupt") return interrupt(x.id, x.text);
@@ -280,9 +286,9 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
             return <li key={q.n}>
               <bdi id={previewId} className="wa-queue-text">{preview(q.input)}</bdi>
               <span className="wa-queue-ctl">
-                <button type="button" className="wa-queue-action" aria-label={`Edit queued message ${k + 1}`} disabled={off} aria-describedby={off ? offId : undefined} onClick={() => edit(q)}>Edit</button>
+                <button type="button" className="wa-queue-action" aria-label={`Edit queued message ${k + 1}`} disabled={inactive} aria-describedby={inactive ? offId : undefined} onClick={() => edit(q)}>Edit</button>
                 {showStopAndSend && <button type="button" className="wa-queue-action" aria-label={`Stop and send queued message ${k + 1}`} disabled={!!stopReasonId} aria-describedby={stopReasonId} onClick={() => stopAndSend(q)}>Stop and send</button>}
-                <button type="button" className="wa-queue-action wa-queue-remove" aria-label="Remove from queue" disabled={off} aria-describedby={off ? `${previewId} ${offId}` : previewId} onClick={() => remove(q)}>
+                <button type="button" className="wa-queue-action wa-queue-remove" aria-label="Remove from queue" disabled={inactive} aria-describedby={inactive ? `${previewId} ${offId}` : previewId} onClick={() => remove(q)}>
                   <svg width="14" height="14" strokeWidth="2" {...svg}><path d="M6 6l12 12M18 6L6 18" /></svg>
                 </button>
               </span>
@@ -301,7 +307,7 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
                 ? <><span className="wa-taken-text" role="status">Removed “<bdi>{preview(x.text, 40)}</bdi>” from the queue</span>{!x.held && undoShown(x) ? <span className="wa-taken-text"> Undo puts it back at the end.</span> : null}</>
                 : <span className="wa-taken-text">{x.error === undefined && (x.tried === "edit" ? "Taken out to edit. It goes to the end of the queue when sent. " : "Taken out to send. ")}<q><bdi>{preview(x.text)}</bdi></q></span>}
               <span className="wa-taken-ctl">
-              {!x.held && undoShown(x) ? <button type="button" className="wa-queue-action" disabled={off || !!x.out} aria-describedby={x.out ? pendingId : off ? offId : undefined} title="Puts it back at the end of the queue" onClick={() => void again(x, "say")}>Undo</button> : null}
+              {!x.held && undoShown(x) ? <button type="button" className="wa-queue-action" disabled={inactive || !!x.out} aria-describedby={x.out ? pendingId : inactive ? offId : undefined} title="Puts it back at the end of the queue" onClick={() => void again(x, "say")}>Undo</button> : null}
               {!x.held && showStopAndSend && x.tried === "stop"
                 ? <button type="button" className="wa-queue-action" disabled={!!stopReasonId || !!x.out} aria-describedby={x.out ? pendingId : stopReasonId} onClick={() => void again(x, "interrupt")}>Stop and send</button> : null}
               {!ordinaryUndo ? <button type="button" className="wa-queue-action" disabled={!!x.out} aria-describedby={x.out ? pendingId : undefined} onClick={() => drop(sid, x.id)}>Discard</button> : null}
@@ -316,8 +322,8 @@ export function Dock(props: { view: SessionView; actions: Actions; onNeedsYou: (
         ? <p id={interruptId} className="wa-control-reason">{interruptReason}</p> : null}
       {taken.some((x) => x.out) ? <p id={pendingId} className="wa-control-reason">Wait for the current send to finish.</p> : null}
       {props.status}
-      {off ? (
-        <p className="wa-replaced" role="status"><span id={offId}>{SESSION_IN_ANOTHER_TAB}</span>{props.replaced ? <button type="button" className="wa-chip" onClick={props.onUseHere}>Use here</button> : null}</p>
+      {inactive ? (
+        <p className={off ? "wa-replaced" : "wa-refused"} role="status"><span id={offId}>{off ? SESSION_IN_ANOTHER_TAB : refusalWords(view.attachRefusal!)}</span>{props.replaced ? <button type="button" className="wa-chip" onClick={props.onUseHere}>Use here</button> : null}</p>
       ) : null}
       <Composer key={props.sessionId} ctl={ctl} epoch={() => epochOf(sid)} taken={props.sessionId} draftKey={draftKey} queued={view.queue.length} actions={props.actions} offReasonId={offId} session={props.session} stopping={props.stopping} refusal={view.attachRefusal}
         busy={active} />

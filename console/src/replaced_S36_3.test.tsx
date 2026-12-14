@@ -99,6 +99,7 @@ describe("S36-3", () => {
     act(() => ends[0]!("replaced"));
     expect(notice()).toHaveTextContent(NOTICE);
     expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    expect(status()).toBe("Open in another tab"); // #320 P3.5: no stale Working or earlier activity
     controls().forEach((control) => {
       expect(control).toBeDisabled();
       expect(control).toHaveAccessibleDescription(NOTICE);

@@ -61,7 +61,7 @@ export function Sidebar({ info, turn, refused, needs, sessions = [], onNew, onOp
   // an open ask puts the row under Needs you, except once the turn has ended (idle): then the ask can no longer be answered
   const live = refused ? "failed" : turn === "waiting" && needs === false ? "running" : needs && turn !== "idle" ? "needs" : shapeOf(turn);
   // The hold begins once the state is known: a pointer already over the list before the first turn holds nothing.
-  useEffect(() => { if (over && overNow.current && turn !== undefined) setHeld((h) => h ?? groupOf(live)); }, [over, turn, needs]);
+  useEffect(() => { if (over && overNow.current && (turn !== undefined || refused)) setHeld((h) => h ?? groupOf(live)); }, [over, turn, needs, refused, live]);
   const group = held ?? groupOf(live);
   const cur: SidebarSession | null = info ? { id: info.id, title: info.title, place: info.place ?? (info.workspace || info.profile), meta: info.place ? `${info.place} · ${info.provider}` : metaOf(info), state: live } : null;
   const others = sessions.filter((s) => s.id !== info?.id);
