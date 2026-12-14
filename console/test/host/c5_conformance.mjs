@@ -187,6 +187,7 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
   // code on both linked providers. This served check is slow because only
   // Watane proves the code crosses the async client/mod boundary unchanged.
   if (["kernel", "mock"].includes(label)) {
+    await prepareCase("item-outage");
     const outage = await api(client, "role-turn", { key: "c5-cap-other", profile: "rater", text: "item-outage" });
     assert.ok(!roleCause(outage).startsWith("session-limit:"), `${label}: backend outage has no session-limit code`);
     const ids = ok(await api(client, "list"), `${label}: count stored sessions`);
