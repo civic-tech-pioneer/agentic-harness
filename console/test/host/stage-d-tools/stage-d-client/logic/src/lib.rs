@@ -25,7 +25,7 @@ impl Guest for Client {
             .map_err(|e| format!("{e:?}"))
     }
 
-    fn note(id: String) -> String {
+    async fn note(id: String) -> String {
         format!("preview tool result {id}")
     }
 }

@@ -459,7 +459,9 @@ async function main() {
     // Pre-grant only the fixture tool in this disposable home. Live approval is
     // deliberately unavailable in preview mode.
     writeFileSync(join(preview.home, "toolsets.json"), JSON.stringify({ "stage-d": [`${toolMod}:api.note`] }));
-    const catalogPath = join(preview.home, "installed.json");
+    const legacyCatalog = join(preview.home, "installed.json");
+    const catalogPath = existsSync(legacyCatalog) ? legacyCatalog : join(preview.home, "generations",
+      readFileSync(join(preview.home, "catalog.current"), "utf8").trim(), "installed.json");
     const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
     const agent = catalog.mods.find((mod) => mod.identity === "local/agent");
     ensure(agent, "missing kernel in the preview catalog");
@@ -470,7 +472,7 @@ async function main() {
       client.consents = [...(client.consents ?? []), { kind: "toolset", toolset: "stage-d", functions: [tool] }];
     }
     writeFileSync(catalogPath, JSON.stringify(catalog));
-    const profiles = { scratch: SCRATCH, Tools: JSON.stringify(TOOL), Sort: JSON.stringify(SORT), Tidy: JSON.stringify(TIDY) };
+    const profiles = { scratch: SCRATCH, Sort: JSON.stringify(SORT), Tidy: JSON.stringify(TIDY), Tools: JSON.stringify(TOOL) };
     const index = Object.entries(profiles).map(([name, bytes]) => ({
       name, digest: createHash("sha256").update(bytes).digest("hex"), rev: 1, bytes: Buffer.byteLength(bytes),
     }));
@@ -603,9 +605,16 @@ async function main() {
 
         await check("redirect: the scripted 307 ends the turn as failed", async () => {
           const id = await ok("sessions.start", { key: keyOf(), profile: "Sort", overlay: "{}", input: "redirect check" });
-          await until(async () => (await transcript(id)).some((e) =>
-            e.kind === "turn" && /failed/.test(JSON.stringify(e.body)) && /307|redirect/i.test(JSON.stringify(e.body))),
-          10_000, "an idle failed turn naming the redirect");
+          const driving = post("sessions.drive", { session: id });
+          try {
+            await until(async () => (await transcript(id)).some((e) =>
+              e.kind === "turn" && e.body?.state === "idle" && /failed/.test(JSON.stringify(e.body))
+                && /307|redirect|HTTP request denied/i.test(JSON.stringify(e.body))),
+            10_000, "an idle failed turn for the blocked redirect");
+          } catch (error) {
+            throw new Error(`${error.message}: ${JSON.stringify(await transcript(id))}`);
+          }
+          await driving.catch(() => {});
           ensure(redirectsFollowed === 0, "a request reached the redirect target");
         });
         await check("AGT-F-26 AC1: origin without toolset consent is refused before invocation", async () => {
@@ -623,12 +632,16 @@ async function main() {
         });
         await check("AGT-F-26 AC1: the reserved tool reply survived the refused origin", async () => {
           const id = await ok("sessions.start", { key: keyOf(), profile: "Tools", overlay: "{}", input: "use the reserved tool reply" });
+          const driving = post("sessions.drive", { session: id });
           const entries = await until(async () => {
             const rows = await transcript(id);
-            return rows.some((entry) => entry.kind === "tool" && entry.body.status === "completed") && rows;
-          }, 10_000, "approved call using the reserved reply");
+            return rows.some((entry) => entry.kind === "turn" && entry.body?.state === "idle" && entry.body?.stop?.kind !== "awaiting-drive") && rows;
+          }, 15_000, "approved session using the reserved reply settles");
+          await driving.catch(() => {});
           ensure(entries.filter((entry) => entry.kind === "tool" && entry.body.status === "completed").length === 2,
             `the reserved reply was used before this check: ${JSON.stringify(entries)}`);
+          ensure(JSON.stringify(entries).includes("reserved tool reply was consumed"),
+            "the trailing reply did not follow the reserved tool step");
         });
       } finally { await page.close(); }
     }

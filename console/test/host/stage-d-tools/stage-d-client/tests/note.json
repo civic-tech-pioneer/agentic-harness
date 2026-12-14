@@ -1,0 +1,5 @@
+{
+  "steps": [
+    {"call": "api.note", "args": {"id": "call-1"}, "returns": "preview tool result call-1"}
+  ]
+}
