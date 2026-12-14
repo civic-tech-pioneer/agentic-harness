@@ -75,13 +75,17 @@ the kernel's page. It is there for three reasons:
   guesses nothing: no countdown without an expiry time, no plan without a plan event. A view whose
   backend is missing waits for it.
 
+## Trade-offs
+
+- V1, V4, V5 and V6 beat V3 when what other mods rely on and what a maker watches compete for time
+  or for a choice.
+
 ## Priorities
 
 1. **The backend and its quality** (V1, V4, V5, V6). The capabilities other mods rely on (sessions,
    asks, consent, limits, resume, both backends) and their quality come before anything else. That
    quality means: the boundaries hold; nothing is lost or doubled across a restart; every refusal
-   names its cause; each behaviour is tested at the lowest level that shows it. When the backend
-   and the console compete for time or for a choice, the backend wins.
+   names its cause; each behaviour is tested at the lowest level that shows it.
 2. **The console, built alongside** (V3). Each backend capability comes with the console's view of
    it, so the human can see it working. The console's first target is a polished chat, not a rich
    product: that target is the whole ambition for now, and anything past it waits until the
@@ -93,8 +97,8 @@ the kernel's page. It is there for three reasons:
 
 - A client mod starts a session with one profile on Claude and on ChatGPT, gets the same event
   format from both, answers an ask, and resumes after a restart of watane.
-- A hostile mod cannot widen a session past its profile, its consents and its grant: every probe of
-  the layer's security research holds on the real programs, and each breach found later becomes a
+- A hostile mod cannot widen a session past its profile, its consents and its grant: every known way to
+  widen a session's reach is refused on the real programs, and each breach found later becomes a
   regression test.
 - With the checked provider, a tool call that the judge calls unsafe does not run, and a judge that
   is slow or down denies.
@@ -102,5 +106,4 @@ the kernel's page. It is there for three reasons:
   withdraws each one.
 - The factory's roles (product owner, foreman, validator) run as sessions of mods in the host; the
   implementer is a Claude session with shell and web.
-- The console matches its design target, built on the client interface alone. In it the human has
-  watched every journey on the real programs.
+- The participant starts, watches and steers a session in the console. In it the human has watched every journey on the real programs.

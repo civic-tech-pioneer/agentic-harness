@@ -11,7 +11,7 @@ None beyond the index's.
 
 ## Requirements
 
-### 3.11 The console (serves V3, V5, V7)
+### 3.11 The console (serves V3, V5)
 
 The console's first target is the design canvas row "Revision 2" of "watane agent frontend". Each
 requirement here is met by what the backend requirements it traces give, and
