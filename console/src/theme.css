@@ -80,7 +80,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .g-idle { border: 1.5px solid var(--muted); }
 .g-pause { border-radius: 0; width: 8px; background: linear-gradient(90deg, var(--muted) 0 3px, transparent 3px 5px, var(--muted) 5px); }
 .g-unknown { border: 1.5px dashed var(--muted); }
-.g-failed { border: 1.5px solid var(--danger); transform: rotate(45deg); border-radius: 1px; }
+.g-failed { width: 10px; height: 10px; border: 0; border-radius: 0; background: var(--danger); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 @media (max-width: 759.98px) {
   .wa-app { grid-template-columns: minmax(0, 1fr); }
   .wa-sidebar { display: none; }
@@ -151,6 +151,8 @@ button.wa-plan-head { min-height: 32px; border: 0; background: transparent; box-
 .wa-send-err { margin: 0; color: var(--danger); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wa-composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .wa-composer textarea { min-width: 0; min-height: 48px; max-height: 160px; resize: none; border: 0; background: transparent; padding: 0; outline: 0; line-height: 1.5; }
+.wa-composer textarea:disabled { color: var(--muted); background: var(--off-bg); cursor: not-allowed; }
+.wa-composer:has(textarea:disabled) { background: var(--off-bg); border-color: var(--line); }
 .wa-irow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .wa-irow > .wa-control-reason { flex: 1 1 5rem; line-height: 1.25; }
 .wa-tag { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }

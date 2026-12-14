@@ -192,18 +192,6 @@ fn error_item(code: &str, message: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-fn events_error_code(owned: bool, found: bool, host_open: bool) -> Option<&'static str> {
-    if !owned {
-        Some("not-owner")
-    } else if !found {
-        Some("unknown-session")
-    } else if !host_open {
-        Some("gone")
-    } else {
-        None
-    }
-}
-
 fn not_owner_item() -> Vec<u8> {
     error_item("not-owner", "caller is not the kernel")
 }
@@ -295,18 +283,12 @@ impl Guest for Mod {
             return one_item(not_owner_item());
         }
         let Ok(session) = session(&id) else {
-            return one_item(error_item(
-                events_error_code(true, false, false).unwrap(),
-                "",
-            ));
+            return one_item(error_item("unknown-session", ""));
         };
         let Ok((mut host_events, ended)) = session.events() else {
             SESSIONS.lock().unwrap().remove(&id);
             disarm_start_watch(&id);
-            return one_item(error_item(
-                events_error_code(true, true, false).unwrap(),
-                "",
-            ));
+            return one_item(error_item("gone", ""));
         };
         disarm_start_watch(&id);
         let (mut writer, reader) = wit_stream::new();
@@ -372,16 +354,6 @@ export!(Mod);
 mod tests {
     use super::*;
 
-    #[test]
-    fn ac3_events_unknown_session_and_lost_host_have_in_band_codes() {
-        assert_eq!(
-            events_error_code(true, false, false),
-            Some("unknown-session")
-        );
-        assert_eq!(events_error_code(true, true, false), Some("gone"));
-        assert_eq!(events_error_code(true, true, true), None);
-        assert_eq!(events_error_code(false, false, false), Some("not-owner"));
-    }
     use std::cell::Cell;
     use std::future::Future;
     use std::pin::Pin;

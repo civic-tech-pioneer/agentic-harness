@@ -1741,9 +1741,10 @@ fn ac3_review_f1_2_second_drive_end_awaits_tools_after_answer() {
 #[test]
 fn ac2_drive_openai_end_with_no_earlier_tool_call_waits_for_ask() {
     let (mut k, id, turn) = asking_driven();
+    let expected = k.host.now + 50;
     assert!(matches!(
         k.drive_openai_end("alice", &id, turn, None).unwrap().value,
-        Some(agent_kernel::openai::OpenAiNext::WaitUntil(_))
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(at)) if at == expected
     ));
     assert_eq!(lp(&mut k, &id)["state"], "waiting");
     assert_eq!(slots(&mut k).job, 0);

@@ -21,11 +21,11 @@ const wasmSrc = join(root, "kernel", "wasm");
 const tmp = mkdtempSync(join(tmpdir(), "stage-d-"));
 const wasmDir = join(tmp, "agent"); // a copy: dev rewrites the staged world
 const script = join(tmp, "responses.json");
-const clientDir = join(tmp, "loadclient");
 const providerDir = join(tmp, "claude-code");
 const load = process.argv.includes("--load");
 const tool = load ? "loadclient_api_note" : "stagedclient_api_note";
 const toolMod = load ? "loadclient" : "stagedclient";
+const clientDir = join(tmp, toolMod);
 const controlledCut = load && process.argv.includes("--controlled-cut");
 const command = controlledCut ? "test:load:d:cut" : load ? "test:load:d" : "test:host:d";
 const clock = join(tmp, "load-clock");
@@ -69,7 +69,7 @@ function serve() {
   }
   const page = res.pages.find((entry) => entry.slug === "agent" || entry.local === "agent");
   ensure(page, `missing agent page in ${JSON.stringify(res.pages)}`);
-  const client = res.pages.find((entry) => entry.slug === "loadclient");
+  const client = res.pages.find((entry) => entry.slug === toolMod || entry.local === toolMod);
   ensure(client, "missing client page in the preview");
   preview = { url: page.url, clientUrl: client.url, home: res.home, log: res.log };
 }
@@ -572,18 +572,6 @@ async function main() {
           ensure(completed.some((entry) => JSON.stringify(entry.body).includes("preview tool result one")), "first call outcome missing");
           ensure(completed.some((entry) => JSON.stringify(entry.body).includes("preview tool result two")), "second call outcome missing");
         });
-        await check("AGT-F-26 AC1: origin without toolset consent is refused before invocation", async () => {
-          const id = await ok("api.start", { key: keyOf(), input: "try the approved tool" }, preview.clientUrl);
-          const driving = post("api.drive", { session: id }, preview.clientUrl);
-          const entries = await until(async () => {
-            const raw = await ok("api.read", { session: id }, preview.clientUrl);
-            const entries = raw.map((entry) => typeof entry === "string" ? JSON.parse(entry) : entry);
-            return entries.some((entry) => /consent|refus|denied/i.test(JSON.stringify(entry.body))) && entries;
-          }, 10_000, "unapproved origin toolset refusal");
-          ensure(!entries.some((entry) => entry.kind === "tool" && entry.body.status === "completed"),
-            `unapproved origin invoked a tool: ${JSON.stringify(entries)}`);
-          await driving.catch(() => {});
-        });
         await check("meter: context used reflects the scripted usage", async () => {
           const meter = page.getByRole("meter", { name: "Context used" });
           await meter.waitFor({ timeout: 10_000 });
@@ -615,6 +603,19 @@ async function main() {
             e.kind === "turn" && /failed/.test(JSON.stringify(e.body)) && /307|redirect/i.test(JSON.stringify(e.body))),
           10_000, "an idle failed turn naming the redirect");
           ensure(redirectsFollowed === 0, "a request reached the redirect target");
+        });
+        await check("AGT-F-26 AC1: origin without toolset consent is refused before invocation", async () => {
+          const id = await ok("api.start", { key: keyOf(), input: "try the approved tool" }, preview.clientUrl);
+          const driving = post("api.drive", { session: id }, preview.clientUrl);
+          const entries = await until(async () => {
+            const raw = await ok("api.read", { session: id }, preview.clientUrl);
+            const entries = raw.map((entry) => typeof entry === "string" ? JSON.parse(entry) : entry);
+            return entries.some((entry) => entry.kind === "turn" && entry.body?.state === "idle"
+              && /consent-refused/.test(JSON.stringify(entry.body.stop))) && entries;
+          }, 10_000, "unapproved origin toolset refusal");
+          ensure(!entries.some((entry) => entry.kind === "tool"),
+            `unapproved origin reached a tool: ${JSON.stringify(entries)}`);
+          await driving.catch(() => {});
         });
       } finally { await page.close(); }
     }
