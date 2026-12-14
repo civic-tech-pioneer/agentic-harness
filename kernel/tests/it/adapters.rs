@@ -7,6 +7,24 @@ use agent_client_protocol_schema::v1::SessionUpdate;
 use agent_kernel::adapters::{claude::ClaudeAdapter, cut_output, responses, unknown, Kind, Out};
 use serde_json::{json, Value};
 
+#[test]
+fn ac1_claude_api_error_uses_fixed_cause_but_preserves_error_subtypes() {
+    for (subtype, expected) in [
+        ("success", "claude-error"),
+        ("other", "claude-error"),
+        ("error_during_execution", "error_during_execution"),
+    ] {
+        let mut adapter = ClaudeAdapter::new();
+        let result = json!({"type":"result", "subtype":subtype, "is_error":true,
+            "duration_ms":1, "duration_api_ms":1, "num_turns":1, "session_id":"s",
+            "total_cost_usd":0, "usage":{}});
+        adapter.line(result.to_string().as_bytes(), 1);
+        let idle = json!({"type":"system", "subtype":"session_state_changed", "state":"idle"});
+        let outs = adapter.line(idle.to_string().as_bytes(), 2);
+        assert_eq!(outs[0].failure.as_deref(), Some(expected), "{subtype}");
+    }
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
