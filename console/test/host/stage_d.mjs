@@ -443,6 +443,9 @@ async function main() {
     { "usage-limit": { resets_in_s: 5 } },
     reply("I continued after the limit."),
     { redirect: `https://127.0.0.1:${redirectTarget.address().port}/never` },
+    // Reserve a function call for the unapproved origin. If consent regresses,
+    // this reply reaches the tool path and the no-tool assertion can fail.
+    toolReply,
   ] }));
 
   let browser;
