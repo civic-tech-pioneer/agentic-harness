@@ -69,6 +69,12 @@ try {
     return turn?.state === "idle" ? turn : null;
   }, 8_000);
   assert.equal(turn.stop?.kind, "interrupted", `ask and drive remained open after tab close: ${JSON.stringify(turn)}`);
+  assert.equal(await back.getByRole("button", { name: "Allow once" }).count(), 0,
+    `#320 P2.8: dropped page left an answerable ask: ${JSON.stringify(turn)}`);
+  // This journey needs a fresh home and a scripted provider; folding it into
+  // console_s425 would share that script with its own live-ask cases. The native
+  // s424_6_stop_and_cancel_release_claude_drive_capacity test observes the slot
+  // counter directly; the host sessions API exposes no slot counter.
   console.log("PASS F1.2 dropped page ends the open ask and drive");
 } catch (error) {
   const notRun = error instanceof NotRun;
