@@ -200,6 +200,28 @@ fn agt_f_10_stale_checked_activity_is_not_shown_after_a_boot_change() {
 }
 
 #[test]
+fn s512_ac1_restart_removes_the_stale_checked_activity_key() {
+    let (mut k, id, stream) = session(false);
+    feed(&mut k, &stream, r#"{"type":"checking","on":"input/2"}"#);
+    let key = format!("live/{id}/check");
+    assert!(k.state.get(&key).is_some());
+
+    k.host.generation += 1;
+    k.rename("alice", &id, "after restart").unwrap();
+    assert!(
+        k.state.get(&key).is_none(),
+        "#316 P2.5: restart must release the stale check charge"
+    );
+    assert!(k
+        .attach_snapshot("alice", &id, 0)
+        .unwrap()
+        .turn
+        .to_json()
+        .get("activity")
+        .is_none());
+}
+
+#[test]
 fn adv_s471_live_check_is_charged_to_the_owner() {
     let (mut k, id, stream) = session(false);
     let before = Usage::load(&mut k.state, "quota/alice").bytes;
