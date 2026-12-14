@@ -28,13 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S512 agentic-harness upkeep: AGT-F-26 pinned; S503, S480, S471 and S424 polish (#300, #324, #320, #316, #291)
-Upkeep lane. Issues: #300 (core) first, then the polish #324, #320, #316, #291. Exempt from the size rule (upkeep).
-1. A test names each AGT-F-26 id it checks, and each id with no behaviour behind it is reported on #300 (#300).
-2. Each item of #324, #320, #316 and #291 holds as its issue states it, or the PR says which it leaves and why (`Refs`); an item already fixed on main is closed with the commit that fixed it. Accepted-risk lines (R1.1, R1.2, R3.1, R3.2) are written where their issue says.
-- Touches: this repository only, the folders the issues name. Interfaces: none changed.
-- Protects: core (#300), polish (the rest).
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
