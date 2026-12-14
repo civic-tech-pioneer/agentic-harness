@@ -1,0 +1,17 @@
+package mods:stagedclient@0.2.0;
+
+/// Stage D's second origin and the tool mod reached through the kernel.
+interface api {
+  start: async func(key: string, input: string) -> result<string, string>;
+  drive: async func(session: string) -> result<_, string>;
+  read: async func(session: string) -> result<list<string>, string>;
+  /// @parallel
+  /// @idempotent
+  note: func(id: string) -> string;
+}
+
+world client {
+  import mods:agent/sessions@0.2.0;
+  import watane:host/caller@0.2.0;
+  export api;
+}
