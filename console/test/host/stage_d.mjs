@@ -606,6 +606,7 @@ async function main() {
         await check("redirect: the scripted 307 ends the turn as failed", async () => {
           const id = await ok("sessions.start", { key: keyOf(), profile: "Sort", overlay: "{}", input: "redirect check" });
           const driving = post("sessions.drive", { session: id });
+          driving.catch(() => {}); // The assertion below awaits the original promise after polling.
           try {
             await until(async () => (await transcript(id)).some((e) =>
               e.kind === "turn" && e.body?.state === "idle" && /failed/.test(JSON.stringify(e.body))
@@ -615,11 +616,14 @@ async function main() {
             throw new Error(`${error.message}: ${JSON.stringify(await transcript(id))}`);
           }
           await driving.catch(() => {});
+          // A generic host denial alone is ambiguous. If it denied before the 307,
+          // the queued redirect fixture would break the reserved-reply check below.
           ensure(redirectsFollowed === 0, "a request reached the redirect target");
         });
         await check("AGT-F-26 AC1: origin without toolset consent is refused before invocation", async () => {
           const id = await ok("api.start", { key: keyOf(), input: "try the approved tool" }, preview.clientUrl);
           const driving = post("api.drive", { session: id }, preview.clientUrl);
+          driving.catch(() => {});
           const entries = await until(async () => {
             const raw = await ok("api.read", { session: id }, preview.clientUrl);
             const entries = raw.map((entry) => typeof entry === "string" ? JSON.parse(entry) : entry);
@@ -633,6 +637,7 @@ async function main() {
         await check("AGT-F-26 AC1: the reserved tool reply survived the refused origin", async () => {
           const id = await ok("sessions.start", { key: keyOf(), profile: "Tools", overlay: "{}", input: "use the reserved tool reply" });
           const driving = post("sessions.drive", { session: id });
+          driving.catch(() => {});
           const entries = await until(async () => {
             const rows = await transcript(id);
             return rows.some((entry) => entry.kind === "turn" && entry.body?.state === "idle" && entry.body?.stop?.kind !== "awaiting-drive") && rows;
