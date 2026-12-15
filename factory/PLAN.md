@@ -28,19 +28,13 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S543: a role session's slot is freed by its owner, and the cap says so (async-first M2d; #347, #348, #349)
-Main line (async-first AF5/AF2, D-AF5s). Sketched 2026-12-15 by Deputy Rock, without its own spec-check: the contract below was agreed in decompose on 2026-12-15, and attitudes already builds on it (S540, attitudes#181, merged). Builder Codex, reviewer Claude; the adversary runs (TECHNICAL 14: a caller's `delete` must free only its own sessions).
-Initiative part: async-first / M2d (ledger [initiatives/async-first.md](https://github.com/civic-tech-pioneer/watane-mods/blob/9a6732a/initiatives/async-first.md), commit 9a6732a), verbatim: `| AF5, AF2 | agentic-harness | M2d (new 2026-12-15, D-AF5s): the C5-async change below in the kernel's and the mock's spec, words and tests: the stored-session cap stated as what it counts and what frees it, `session-limit`'s cause in words that can come true, a role session deletable by its owner once finished, and a test of more sequential role turns than the cap with each deleted | owns "the capabilities other mods rely on: sessions, asks, consent, limits, resume, both backends" | M2 | no | agreed 2026-12-15 (round 1 ACCEPT; NARROW on "any number" settled: the byte quota stays) | |`
-Contract, verbatim: `| C5-async change (2026-12-15) | agentic-harness | attitudes (and any C5 caller) | in addition to C5-async: a role turn's session stays stored after its answer and counts toward the owner's stored-session cap (64 per calling mod, with its other sessions) until the owner deletes it; `delete` on a finished role session frees its slot and keeps the turn's key result, so a repeated key still returns the stored answer; the kernel deletes nothing on its own (AGT-F-13); `session-limit`'s cause names the stored-session cap and that deleting a session frees a slot. A caller that runs many turns deletes each role session once it has used the answer | owned by agentic-harness: a mock and kernel test of more sequential role turns than the cap, each deleted, and one that the cap still refuses kept sessions | agreed 2026-12-15 (round 1, both parties ACCEPT) |`
-
-1. On the mock and on the kernel, a caller runs more sequential role turns than the stored-session cap, deleting each role session after using its answer, and none is refused; a repeated key after the delete still returns the stored answer.
-2. With finished role sessions kept (not deleted), the cap still refuses the next turn with `session-limit`, and its cause names the stored-session cap and that deleting a session frees a slot.
-3. The kernel's and mock's spec state what the cap counts and what frees it, that the kernel deletes nothing on its own (AGT-F-13), and (#347) when a session reads `idle`: only once its turn's answer is ready, never between the steps of one turn, so a caller may rely on deleting `idle` sessions.
-4. A caller can delete only its own sessions; another mod's delete of them is refused as before.
-5. #348 and #349: the Stage F row names its toolchain and exit codes; the manager's lingering notices and rows, the raw kernel client, and the Offers section while a collect failed read as those issues say, where cheap.
-- Touches: the kernel's session store and `delete` path, the mock, their tests, `design/` FUNCTIONAL and TECHNICAL where C5 and the cap are stated, `AGENTS.md` (Stage F row), `manager/` (#349). Interfaces: C5-async as the contract says; no WIT signature changes unless the delete path needs one (then say so in the PR).
-- Constraints: the byte quota stays (NARROW settled). The kernel never frees a session on its own.
-- Protects: main line; #348 #349 polish. PR body: `Fixes #347`, and `Fixes`/`Refs` for #348 #349; `Refs` the ledger part.
+### S546: agentic-harness upkeep (#353, #300, polish)
+Upkeep lane. Sketched 2026-12-15 by Deputy Paper, without a spec-check (upkeep: each item is an issue's own check). Builder Codex, reviewer Claude.
+1. Core first: #353 (mock: deleting a running role session can allow a second turn for the same key) and #300 (pin AGT-F-26: a test names each id it checks; report an id with no behaviour behind it).
+2. Then the S543 polish #354 #355 #356 #357, then #342, #339, #338, #335, #320, #291 where cheap. #336 and #337 ask for wording in merged PRs' bodies: edit the body if it still helps a reader, else close as not planned with why.
+- Touches: `kernel/`, the mock, `manager/`, `console/`, `design/`, `factory/PARTIAL-PINS.md`, `AGENTS.md`. Interfaces: none changed.
+- Protects: core (#353, #300), else polish.
+- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part; close one found already fixed on main with its commit.
 
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
