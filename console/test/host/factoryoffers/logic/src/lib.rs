@@ -16,9 +16,9 @@ struct Factory;
 export!(Factory);
 
 impl Offers for Factory {
-    fn profiles() -> Vec<OfferedProfile> {
-        let changed = state::get("changed").is_some();
-        vec![
+    async fn profiles() -> Result<Vec<OfferedProfile>, watane::host::refusal::Code> {
+        let changed = state::get("changed").is_ok_and(|v| v.is_some());
+        Ok(vec![
             OfferedProfile {
                 name: "implementer".into(),
                 description: "Claude with file tools (read and edit)".into(),
@@ -29,12 +29,12 @@ impl Offers for Factory {
                 description: "ChatGPT, no tools".into(),
                 profile: REVIEWER.into(),
             },
-        ]
+        ])
     }
 }
 
 impl Guest for Factory {
-    fn change() {
-        state::put("changed", b"1");
+    async fn change() {
+        let _ = state::put("changed", b"1");
     }
 }

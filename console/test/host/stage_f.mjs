@@ -69,6 +69,7 @@ try {
   cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
   dev(agent, "add", join(root, "provider"));
   dev(offers, "add", agent);
+  execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), offers], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
   dev(client, "add", agent);
   dev(client, "add", offers);
 
@@ -83,7 +84,14 @@ try {
   let factory = await browser.newPage();
   const api = async (fn, args = {}) => factory.evaluate(([fn, args]) => window.watane.call(`api.${fn}`, args), [fn, args]);
   const profiles = async () => { const r = await api("profiles"); const list = Array.isArray(r) ? r : r?.ok; assert.ok(Array.isArray(list), `api.profiles: ${JSON.stringify(r)}`); return list.filter((n) => n !== "scratch"); };
-  const start = (key, profile) => api("start", { key, profile, input: "work" });
+  const start = async (key, profile) => {
+    const r = await api("start", { key, profile, input: "work" });
+    if (r.ok) await factory.evaluate((session) => {
+      window.pendingDrives ??= {};
+      window.pendingDrives[session] = window.watane.call("api.drive", { session });
+    }, r.ok);
+    return r;
+  };
   const refused = (r, reason) => assert.ok(r.err && r.err.includes(reason), `expected refused (${reason}): ${JSON.stringify(r)}`);
   await factory.goto(urls.factory);
   await factory.waitForFunction(() => window.watane);
@@ -114,6 +122,11 @@ try {
   };
   await openManager();
   await until("two offers", async () => (await manager.locator("li[data-offer]").count()) === 2);
+  const offered = manager.locator('li[data-offer="implementer"]');
+  assert.match(await offered.textContent(), /Claude with file tools/);
+  assert.doesNotMatch(await offered.textContent(), /factoryoffers|local\//, "offers name no source");
+  await offered.getByRole("button", { name: "View" }).click();
+  await manager.locator("pre.wm-offer-text").getByText('"tools":["Read","Edit"]', { exact: false }).waitFor();
   await adopt("implementer", async () => (await stored("implementer").getByText("adopted from an offer").count()) === 1);
   await adopt("reviewer", async () => (await stored("reviewer").count()) === 1);
   assert.deepEqual(await profiles(), [], "adopting allows nothing");
@@ -149,7 +162,12 @@ try {
   await allow("implementer");
   await until("allowed again", async () => JSON.stringify(await profiles()) === '["implementer"]');
   assert.ok((await api("say", { session: first, key: "k4", input: "more" })).err, "the session started before stays refused");
-  assert.ok((await start("k5", "implementer")).ok, "a new start");
+  const second = (await start("k5", "implementer")).ok;
+  assert.ok(second, "a new start");
+  await api("cancel", { session: first });
+  await api("cancel", { session: second });
+  await until("earlier turns ended", async () =>
+    (await api("turn", { session: first })).ok?.includes("idle") && (await api("turn", { session: second })).ok?.includes("idle"));
   console.log("PASS AGT-J7 6: adopted and allowed again; the earlier session stays refused");
 
   // Step 5: she edits it (a deny rule); hers now, no longer linked; refused until she allows the edit.

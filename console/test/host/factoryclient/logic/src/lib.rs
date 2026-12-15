@@ -9,23 +9,39 @@ struct Factory;
 export!(Factory);
 
 impl Guest for Factory {
-    fn profiles() -> Vec<String> {
-        sessions::profiles().into_iter().map(|p| p.name).collect()
+    async fn profiles() -> Vec<String> {
+        sessions::profiles()
+            .await
+            .into_iter()
+            .map(|p| p.name)
+            .collect()
     }
-    fn start(key: String, profile: String, input: String) -> Result<String, String> {
-        sessions::start(&key, &profile, "{}", &input).map_err(|e| format!("{e:?}"))
+    async fn start(key: String, profile: String, input: String) -> Result<String, String> {
+        sessions::start(key, profile, "{}".into(), input)
+            .await
+            .map_err(|e| format!("{e:?}"))
     }
-    fn say(session: String, key: String, input: String) -> Result<u64, String> {
-        sessions::say(&session, &key, &input).map_err(|e| format!("{e:?}"))
+    async fn say(session: String, key: String, input: String) -> Result<u64, String> {
+        sessions::say(session, key, input)
+            .await
+            .map_err(|e| format!("{e:?}"))
     }
-    fn turn(session: String) -> Result<String, String> {
-        let list = sessions::list(None, 64).map_err(|e| format!("{e:?}"))?;
+    async fn drive(session: String) -> Result<(), String> {
+        sessions::drive(session).await.map_err(|e| format!("{e:?}"))
+    }
+    async fn cancel(session: String) {
+        sessions::cancel(session).await;
+    }
+    async fn turn(session: String) -> Result<String, String> {
+        let list = sessions::list(None, 64)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
         list.into_iter()
             .find(|s| s.id == session)
             .map(|s| s.turn)
             .ok_or_else(|| "unlisted".into())
     }
-    fn change_offer() {
-        mods::factoryoffers::api::change();
+    async fn change_offer() {
+        mods::factoryoffers::api::change().await;
     }
 }
