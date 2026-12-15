@@ -28,14 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S546: agentic-harness upkeep (#353, #300, polish)
-Upkeep lane. Sketched 2026-12-15 by Deputy Paper, without a spec-check (upkeep: each item is an issue's own check). Builder Codex, reviewer Claude.
-1. Core first: #353 (mock: deleting a running role session can allow a second turn for the same key) and #300 (pin AGT-F-26: a test names each id it checks; report an id with no behaviour behind it).
-2. Then the S543 polish #354 #355 #356 #357, then #342, #339, #338, #335, #320, #291 where cheap. #336 and #337 ask for wording in merged PRs' bodies: edit the body if it still helps a reader, else close as not planned with why.
-- Touches: `kernel/`, the mock, `manager/`, `console/`, `design/`, `factory/PARTIAL-PINS.md`, `AGENTS.md`. Interfaces: none changed.
-- Protects: core (#353, #300), else polish.
-- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part; close one found already fixed on main with its commit.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
