@@ -67,10 +67,10 @@ jobs:
       - name: watane-dev from watane's Linux release (a mod's gate needs it)
         if: needs.scope.outputs.code != 'false' && hashFiles('kernel/wasm/wit/world.wit') != ''
         env:
-          WATANE_VERSION: 0.1.5-rc.6
+          WATANE_VERSION: 0.1.5-rc.10
           # The archive's digest, pinned here: release assets can be replaced, a commit here cannot (S281 F1.1).
           # A new version: take its line from that release's SHA256SUMS, after checking the archive yourself.
-          WATANE_SHA256: b55a7bec1149a20fde25e27d12feb920b66b9ad4e680677fdd3bda0b63638819
+          WATANE_SHA256: b93b1cdf8c521e7ba1b594df166792aee1092de5d916478afb4c22547c9d61f6
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -84,12 +84,12 @@ jobs:
           rustup target add wasm32-wasip2 --toolchain stable  # doctor checks stable (ranking S249)
           # check.sh runs `cargo +nightly fmt`; a fresh nightly may come without rustfmt (ranking S249).
           rustup component add rustfmt --toolchain nightly
-      - name: Build watane-dev with the rc.6 host 0.2 WIT
+      - name: Build watane-dev with the rc.10 host 0.2 WIT
         if: needs.scope.outputs.code != 'false' && hashFiles('kernel/wasm/wit/world.wit') != ''
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9463e83821677e12b37a4643f487032971d2f1af
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 7c02128abfe1367719f458d3abe44b42cb4a28c7
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
           cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
