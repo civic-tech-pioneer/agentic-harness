@@ -106,7 +106,7 @@ export TEST_KEY="$key" TEST_CHANNEL="$loop"
 : > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
 test "$(wc -l < "$case_dir/out")" -eq 2
-! grep -q -- '--push' "$TEST_LOG"
+if grep -q -- '--push' "$TEST_LOG"; then exit 1; fi
 grep -q "identity=$key/agent" "$TEST_LOG"
 # An interrupted agent publish resumes from the provider release.
 rm -f "$case_dir"/agent-0.2.0
@@ -123,14 +123,14 @@ sed -i 's/package mods:claude-code@0.2.0;/package mods:claude-code@0.2.1;/' "$ca
 sed -i 's/package mods:agent@0.2.0;/package mods:agent@0.2.1;/; s/mods:claude-code\/sessions@0.2.0/mods:claude-code\/sessions@0.2.1/' "$case_dir/repo/kernel/wasm/wit/world.wit"
 # Bumping the mod releases must leave the pinned host ABI at 0.2.0.
 grep -q 'import watane:host/state@0.2.0' "$case_dir/repo/kernel/wasm/wit/world.wit"
-! grep -q 'watane:host/.*@0.2.1' "$case_dir/repo/kernel/wasm/wit/world.wit"
+if grep -q 'watane:host/.*@0.2.1' "$case_dir/repo/kernel/wasm/wit/world.wit"; then exit 1; fi
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out"
 grep -q 'agent .*@0.2.1 ' "$case_dir/out"
 # A missing import update is refused before signing the new provider.
 sed -i 's/sessions@0.2.1/sessions@0.2.0/' "$case_dir/repo/kernel/wasm/wit/world.wit"
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$loop" --loopback > "$case_dir/out" 2>/dev/null; then exit 1; fi
-! grep -q 'dev publish' "$TEST_LOG"
+if grep -q 'dev publish' "$TEST_LOG"; then exit 1; fi
 sed -i 's/sessions@0.2.0/sessions@0.2.1/' "$case_dir/repo/kernel/wasm/wit/world.wit"
 # Public mode signs first, checks the own link, then pushes the site.
 export TEST_CHANNEL="$public"
@@ -139,7 +139,7 @@ export TEST_CHANNEL="$public"
 grep -Fqx "claude-code $key/claude-code@0.2.1 $public#claude-code" "$case_dir/out"
 grep -Fqx "agent $key/agent@0.2.1 $public#agent" "$case_dir/out"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
-! grep -q -- '--push' "$TEST_LOG"
+if grep -q -- '--push' "$TEST_LOG"; then exit 1; fi
 node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8"); const p=s.indexOf("dev publish"); const a=s.indexOf("dev add"); const q=s.lastIndexOf("dev publish"); const g=s.indexOf("git "); if (!(p>=0 && a>p && q>a && g>p)) process.exit(1)' "$TEST_LOG"
 # A failed push is recoverable by rerunning the same signed release.
 rm -f "$case_dir"/claude-code-0.2.1
@@ -157,13 +157,17 @@ rm -f "$case_dir"/claude-code-0.2.1
 export WRONG_LINK=yes
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$public" > "$case_dir/out"; then exit 1; fi
-! grep -q 'git .*push' "$TEST_LOG"
+if grep -q 'git .*push' "$TEST_LOG"; then exit 1; fi
 unset WRONG_LINK
 # ac1: a named repository and Pages site publish to the named destination.
 export TEST_CHANNEL="$pages" TEST_REPO=civic-tech-pioneer/watane-apps
 rm -rf "$case_dir/home/dist/site/.git"
+rm -f "$case_dir"/claude-code-0.2.1 "$case_dir"/agent-0.2.1
 : > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out"
+grep -Fqx "claude-code $key/claude-code@0.2.1 $pages#claude-code" "$case_dir/out"
+grep -Fqx "agent $key/agent@0.2.1 $pages#agent" "$case_dir/out"
+test -f "$case_dir/agent-0.2.1"
 grep -q 'gh repo view civic-tech-pioneer/watane-apps' "$TEST_LOG"
 grep -q 'remote add origin https://github.com/civic-tech-pioneer/watane-apps.git' "$TEST_LOG"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
@@ -173,8 +177,24 @@ if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_R
 grep -Fq "$pages_site" "$case_dir/err"
 grep -Fq 'https://other.example/' "$case_dir/err"
 test ! -s "$TEST_LOG"
-unset TEST_REPO
 # Bad arguments fail before a build or signature.
+for args in '--repo' '--site' '--repo one/repo --repo two/repo' '--site https://example.test/ --site https://other.test/'; do
+  : > "$TEST_LOG"
+  # The fixture contains no shell metacharacters; word splitting supplies the option words.
+  read -ra words <<< "$args"
+  if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" "${words[@]}" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+  grep -Fq 'Usage:' "$case_dir/err"
+  test ! -s "$TEST_LOG"
+done
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --loopback --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq 'Loopback takes neither --repo nor --site' "$case_dir/err"
+test ! -s "$TEST_LOG"
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://example.test/no-slash > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq 'trailing slash' "$case_dir/err"
+test ! -s "$TEST_LOG"
+unset TEST_REPO
 for args in 'bad' "watane:$key@http://example.test/"; do
   : > "$TEST_LOG"
   if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$args" > "$case_dir/out" 2>/dev/null; then exit 1; fi
