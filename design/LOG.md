@@ -1,8 +1,28 @@
 # Spec log
 
-A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newest first. The
-project has not run `spec-adopt` yet, so its config has only the older `spec = [...]` list and no
-`spec-lint`; entries cite sections, not ids.
+A record (`AGENTS.md`, "Contracts and records"): why the contracts changed, newest first.
+
+## 2026-12-14: spec-adopt; history out; split check; console split off
+
+- Adopted the spec skills: `[spec]` in `factory/config.toml`; FUNCTIONAL in the rule vocabulary;
+  watane ids cited as watane `F-..`; the probe ids of TECHNICAL 16 written as code so that they are
+  not read as goals.
+- History out of TECHNICAL: slice ids, review rounds, dates and "as built" labels removed; the
+  stage A probe (9.9), the build plan's stage table, stage F's slices, the V8 and budget records
+  and the 0.1 migration note moved whole to `NOTES.md`. Section 17 keeps the stages, the budgets
+  and the release rules.
+- split: agentic-harness into console (FUNCTIONAL 3.11, TECHNICAL 18, `design/console/`).
+  - cohesion: one line covers it: the console shows the participant the sessions the kernel's
+    page owns and lets them start, watch and steer them.
+  - coupling: it reaches the rest only through the kernel interface (2.3) and the state rules that
+    interface names (9.x); section 18 cites about 15 numbers outside itself, all of them 2.3, 9.x,
+    14 or 16, and the rest cites 18 nine times (layout and test lines). Nothing depends on it.
+  - code: `console/` and `manager/`, built into `ui/`.
+  - complexity: a console slice is built from section 18, 3.11 and the kernel interface; console
+    slices already were (S139 and S156 touched `console/` only, `factory/DONE.md`).
+- split check on the rest: none (coupling: the kernel (9, 11 to 13), the providers (2.2, 10) and
+  the host parts (3 to 8) cite each other more than they cite inside any one of them; the
+  providers' section 10 is cited 40 times from 4 and 14). The rest stays in the index.
 
 ## 2026-12-14: S512-8, host liveness and provider outcomes
 
