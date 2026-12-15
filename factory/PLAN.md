@@ -28,14 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S549: agentic-harness upkeep (#362, #300, polish)
-Upkeep lane. Sketched 2026-12-15 by Deputy Scissors, without a spec-check (upkeep: each item is its issue's own check). Builder Codex, reviewer Claude. The main line waits on watane (#311, #301, #267 need its app or host; #343 waits for TECHNICAL 9.2's skill record).
-1. Core first: #362 (record S546's accepted risks R1.1 and R1.2 where the issue says, or fix R1.1 as #353 suggested if that is smaller) and #300 (the AGT-F-26 and AGT-F-36 pins S546 left open: a test names each id it checks; report an id with no behaviour behind it in `factory/PARTIAL-PINS.md`).
-2. Then the polish #361 (S546 r1 P1.1 to P1.6), then #320, #291 and #280 where cheap; close an item found already fixed on main with its commit.
-- Touches: `kernel/`, the mock, `manager/`, `factory/PARTIAL-PINS.md`, `design/TECHNICAL.md`, `factory/regress_A2_release.sh`. Interfaces: none changed.
-- Protects: core (#362, #300), else polish.
-- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,

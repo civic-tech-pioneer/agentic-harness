@@ -1404,3 +1404,12 @@ Upkeep lane. Sketched 2026-12-15 by Deputy Paper, without a spec-check (upkeep: 
 - Protects: core (#353, #300), else polish.
 - PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part; close one found already fixed on main with its commit.
 - Done 2026-12-15 (PR #359, merged by Deputy Paper after c5_repeats ran green on its second try (GitHub macOS runner shortage); builder Codex, reviewer Claude, 1 round: r1 0/6; adversary HELD, user-sim ACCEPTED). #353 fixed for held sessions; #300 Refs (gap in PARTIAL-PINS); #336 #337 closed not planned. Polish #361; accepted R1.1 R1.2 -> #362.
+
+### S549: agentic-harness upkeep (#362, #300, polish)
+Upkeep lane. Sketched 2026-12-15 by Deputy Scissors, without a spec-check (upkeep: each item is its issue's own check). Builder Codex, reviewer Claude. The main line waits on watane (#311, #301, #267 need its app or host; #343 waits for TECHNICAL 9.2's skill record).
+1. Core first: #362 (record S546's accepted risks R1.1 and R1.2 where the issue says, or fix R1.1 as #353 suggested if that is smaller) and #300 (the AGT-F-26 and AGT-F-36 pins S546 left open: a test names each id it checks; report an id with no behaviour behind it in `factory/PARTIAL-PINS.md`).
+2. Then the polish #361 (S546 r1 P1.1 to P1.6), then #320, #291 and #280 where cheap; close an item found already fixed on main with its commit.
+- Touches: `kernel/`, the mock, `manager/`, `factory/PARTIAL-PINS.md`, `design/TECHNICAL.md`, `factory/regress_A2_release.sh`. Interfaces: none changed.
+- Protects: core (#362, #300), else polish.
+- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part.
+- Done 2026-12-15 (PR #364, rebase 79f71254; builder Codex, reviewer Claude, 2 rounds: r1 1/6, r2 1/1, the r2 blocker a macOS runner cancel, re-run; user-sim ACCEPTED). Accepted: TECHNICAL 19 mock same-key, TECHNICAL 17 empty release option. Leftovers #365.
