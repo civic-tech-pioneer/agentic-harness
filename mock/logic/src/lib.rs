@@ -787,14 +787,23 @@ impl Guest for Mock {
         user_turn(&mut s, &text);
         d.sessions.push(s);
         let is_held = held(&d, &profile, &text);
-        #[cfg(all(target_arch = "wasm32", not(test)))]
         if is_held {
             d.pending.push(PendingRole {
                 id: id.clone(),
                 owner: who.clone(),
                 key: key.clone(),
-                beat_ms: clock_ms(),
+                beat_ms: {
+                    #[cfg(all(target_arch = "wasm32", not(test)))]
+                    {
+                        clock_ms()
+                    }
+                    #[cfg(any(test, not(target_arch = "wasm32")))]
+                    {
+                        0
+                    }
+                },
             });
+            #[cfg(all(target_arch = "wasm32", not(test)))]
             timers::after(&id, 1_000)
                 .map_err(|e| RoleError::Unavailable(format!("timer: {e:?}")))?;
         }
@@ -1828,14 +1837,10 @@ mod review_tests {
         assert!(future.as_mut().poll(&mut cx).is_pending());
         assert!(future.as_mut().poll(&mut cx).is_pending());
         let id = load().sessions[0].id.clone();
-        let mut d = load();
-        d.pending.push(PendingRole {
-            id: id.clone(),
-            owner: "local/c5client".into(),
-            key: "same".into(),
-            beat_ms: 0,
-        });
-        save(&d);
+        assert!(load()
+            .pending
+            .iter()
+            .any(|p| p.id == id && p.owner == "local/c5client" && p.key == "same"));
         ready(<Mock as Guest>::delete(id.clone())).unwrap();
         assert_eq!(
             load().keys.len(),
