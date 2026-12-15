@@ -836,11 +836,35 @@ fn ac1_agt_f_58_owner_session_cap_only_names_session_limit() {
         panic!("first role did not start")
     };
     assert!(
-        matches!(k.role_turn_begin("alice", "second", "p", "hello"), Err(RoleFailure::Unavailable(cause)) if cause.starts_with("session-limit: 1 sessions per owner"))
+        matches!(k.role_turn_begin("alice", "second", "p", "hello"), Err(RoleFailure::Unavailable(cause)) if cause.starts_with("session-limit: 1 stored sessions per owner") && cause.contains("delete"))
     );
     k.delete("alice", &session).unwrap();
     assert!(matches!(
         k.role_turn_begin("alice", "second", "p", "hello"),
         Ok(RoleBegin::Pending { .. })
     ));
+}
+
+#[test]
+fn ac1_agt_f_58_deleted_role_sessions_reuse_owner_slot_and_key() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    k.limits.owner_sessions = 64;
+    for n in 0..65 {
+        let key = format!("role-{n}");
+        let RoleBegin::Pending { session, turn, .. } =
+            k.role_turn_begin("alice", &key, "p", "hello").unwrap()
+        else {
+            panic!("role did not start")
+        };
+        k.drive_begin("alice", &session).unwrap();
+        let answer = k
+            .role_turn_finish("alice", &key, &session, turn, Ok("ready".into()))
+            .unwrap();
+        assert!(matches!(k.delete("bob", &session), Err(_))); // AGT-F-7
+        k.delete("alice", &session).unwrap();
+        assert_eq!(
+            k.role_turn_begin("alice", &key, "p", "hello").unwrap(),
+            RoleBegin::Replay(Ok(answer))
+        );
+    }
 }

@@ -243,9 +243,9 @@ impl RoleFailure {
 
     pub fn from_kernel(error: KernelError) -> Self {
         match error {
-            KernelError::OwnerSessionLimit(cap) => {
-                Self::Unavailable(format!("session-limit: {cap} sessions per owner"))
-            }
+            KernelError::OwnerSessionLimit(cap) => Self::Unavailable(format!(
+                "session-limit: {cap} stored sessions per owner; delete a session to free a slot"
+            )),
             KernelError::Quota(_)
             | KernelError::Busy(_)
             | KernelError::Capacity(_)
