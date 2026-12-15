@@ -163,6 +163,20 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
     if (sparePage) {
       console.log(`C5 ${label}: checking dropped caller`);
       await prepareCase("item-cancel");
+      if (label === "mock") {
+        const beforeDelete = ok(await api(client, "list"), `${label}: list before held delete`);
+        await sparePage.evaluate(() => { window.__c5deleted = window.watane.call("api.role-turn", { key: "c5-delete-held", profile: "rater", text: "item-cancel" }); });
+        const deletedId = await until(`${label}: held role session before delete`, async () => {
+          const ids = ok(await api(client, "list"), `${label}: list held`);
+          return ids.find((id) => !beforeDelete.includes(id));
+        });
+        ok(await api(client, "delete", { session: deletedId }), `${label}: delete held session`);
+        const original = await bounded(`${label}: deleted held caller result`, () => sparePage.evaluate(() => window.__c5deleted), 10_000);
+        assert.equal(errorKind(original), "failed", `${label}: original held caller sees deletion`);
+        const repeatDelete = await api(client, "role-turn", { key: "c5-delete-held", profile: "rater", text: "item-cancel" });
+        assert.equal(errorKind(repeatDelete), "failed", `${label}: deleted held key replays failure`);
+        assert.deepEqual(ok(await api(client, "list"), `${label}: list after held replay`), beforeDelete, `${label}: replay starts no session`);
+      }
       const before = ok(await api(client, "list"), `${label}: list before cancellation`);
       await sparePage.evaluate(() => { window.__c5pending = window.watane.call("api.role-turn", { key: "c5-cancel", profile: "rater", text: "item-cancel" }); });
       const pendingId = await until(`${label}: pending role session`, async () => {
