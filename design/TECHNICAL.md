@@ -3193,6 +3193,9 @@ the repository must already have Pages (or equivalent site hosting) enabled.
 A rerun after changing `--site` can report the new link for a version signed
 under the old site. The publisher key stays the same, but confirm the signed
 version and site before publishing again.
+An empty first `--repo ''` or `--site ''` can be followed by the same option
+again. Destination format and site matching still run before building or
+signing, so this does not change the pinned release destination.
 Without `--repo` and `--site`, the script retains the signed-in GitHub user's
 `watane-channel` repository and its raw.githubusercontent.com site.
 A public HTTPS channel uses
@@ -3220,11 +3223,6 @@ beyond loopback and no real provider, exits 0 on pass and non-zero on fail,
 and prints a one-line result last. The deputy schedules it; no workflow runs
 it, and its failure blocks no merge.
 
-A manager Refresh that started before a Save or Adopt refusal can finish
-after it and clear the fresh refusal from the page. The proposed text remains
-in the editor; no profile or access is granted by this display race
-(S546 R1.2, `manager/src/manager.ts`).
-
 ## 19. Scripted sessions test mod
 
 Realises: – (a test mod for clients of the kernel interface)
@@ -3245,8 +3243,13 @@ different caller cannot delete it; the mock deletes none on its own. Deletion
 frees the slot but keeps the role key result for a repeated call. A non-held
 role turn yields once after committing its session; if its owner deletes that
 session in the yield window, the turn may fail before storing its role key. A
-repeat of that key can start another turn (S546 R1.1, mock only). Its
-`session-limit` cause names the cap and deletion as the way to free a slot.
+repeat of that key can start another turn (S546 R1.1, mock only).
+Two concurrent mock role turns with the same key can both pass the kept-key
+check and store results. A repeat reads the first result; if its session is
+deleted while held, the other caller can report a missing pending role instead
+of that stored `deleted:` failure. This also needs a same-key race and owner
+deletion, and is a mock-only limit.
+Its `session-limit` cause names the cap and deletion as the way to free a slot.
 
 Its own page installs fixture answers through `mods:agent@0.2.0/script`:
 `install(profile, subject, answer, failed)` and `clear()`. Only the mod's page

@@ -41,6 +41,10 @@ say (layout, spacing, words).
   read "no longer offered" until it answers again. A host-level collect error
   shows its cause and writes nothing; the manager stays usable. It never
   presents a failed offer as adopted or starts a session from it.
+- A manager Refresh that started before a Save or Adopt refusal can finish
+  after it and clear the fresh refusal from the page. The proposed text remains
+  in the editor; no profile or access is granted by this display race
+  (S546 R1.2, `manager/src/manager.ts`).
 
 ### 18.2 Stack
 
