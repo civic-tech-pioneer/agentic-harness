@@ -4,6 +4,7 @@
 use crate::exports::mods::agent::{manage, owner_reader, sessions};
 use crate::exports::watane::host::timer_sink;
 use crate::map;
+use crate::mods::agent::offers;
 use crate::mods::claude_code::sessions as provider;
 use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{Fields, Method, Request as HttpRequest, Response, Scheme};
@@ -540,6 +541,7 @@ enum AccessMode {
 struct WitHost {
     access: AccessMode,
     effect_error: Option<String>,
+    offered_profiles: Vec<agent_kernel::manage::OfferedProfile>,
 }
 
 impl Default for WitHost {
@@ -547,6 +549,7 @@ impl Default for WitHost {
         Self {
             access: AccessMode::Unavailable,
             effect_error: None,
+            offered_profiles: Vec::new(),
         }
     }
 }
@@ -610,7 +613,7 @@ impl Host for WitHost {
         }
     }
     fn offers_profiles(&mut self) -> Vec<agent_kernel::manage::OfferedProfile> {
-        Vec::new() // The offers collect is deferred pending the host's 0.2 offering contract.
+        self.offered_profiles.clone()
     }
     fn request(&mut self, request: Request) {
         if self.is_probe() {
@@ -681,6 +684,34 @@ fn run<T>(
     }
 }
 
+/// Verify the page lease before invoking any offering mod. A failed collect does not
+/// enter the state-changing crate call, so it cannot mark an adoption gone.
+async fn run_offers<T>(
+    f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+) -> Result<T, KernelError> {
+    run(|k| k.manage_profiles(&me(), None, 1).map(|_| ()))?;
+    let offered = offers::profiles()
+        .await
+        .map_err(|code| KernelError::Backend(format!("offers collect: {code:?}")))?
+        .into_iter()
+        .map(|o| agent_kernel::manage::OfferedProfile {
+            name: o.name,
+            description: o.description,
+            profile: o.profile,
+        })
+        .collect();
+    let host = WitHost {
+        offered_profiles: offered,
+        ..WitHost::default()
+    };
+    let (result, _, host) = call::run(WitState::default(), host, f);
+    match (result, host.effect_error) {
+        (Err(error @ KernelError::State(_)), _) => Err(error),
+        (_, Some(cause)) => Err(KernelError::Backend(cause)),
+        (result, None) => result,
+    }
+}
+
 static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
 
 fn access_question(q: agent_kernel::manage::AccessQuestion) -> agent_access::Question {
@@ -715,15 +746,27 @@ fn access_error(error: agent_access::AccessError) -> KernelError {
 async fn run_access<T>(
     f: impl Fn(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
+    run_access_with_offers(f, Vec::new()).await
+}
+
+async fn run_access_with_offers<T>(
+    f: impl Fn(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+    offered_profiles: Vec<agent_kernel::manage::OfferedProfile>,
+) -> Result<T, KernelError> {
     let captured = Rc::new(RefCell::new(None));
     let probe = WitHost {
         access: AccessMode::Probe(captured.clone()),
         effect_error: None,
+        offered_profiles: offered_profiles.clone(),
     };
     let (_, _, _) = call::run(WitState::preview(), probe, &f);
     let question = captured.borrow_mut().take();
     let Some(question) = question else {
-        return run(f);
+        let host = WitHost {
+            offered_profiles,
+            ..WitHost::default()
+        };
+        return call::run(WitState::default(), host, f).0;
     };
     let mut reader = agent_access::ask(access_question(question.clone()))
         .await
@@ -736,6 +779,7 @@ async fn run_access<T>(
     let host = WitHost {
         access: AccessMode::Granted(question, id.clone()),
         effect_error: None,
+        offered_profiles,
     };
     let (result, _, host) = call::run(WitState::default(), host, f);
     let result = match host.effect_error {
@@ -2239,16 +2283,31 @@ impl manage::Guest for Export {
         run(|k| k.manage_withdraw(&me(), &client, &profile)).map_err(map::error)
     }
     async fn offers(after: u32, max: u32) -> Result<Vec<manage::OfferInfo>, sessions::Error> {
-        let _ = (after, max);
-        Err(sessions::Error::Backend("offers-unavailable".into()))
+        run_offers(|k| k.manage_offers(&me(), after, max))
+            .await
+            .map(|v| v.into_iter().map(map::offer_info).collect())
+            .map_err(map::error)
     }
     async fn offer_text(offer: String, digest: String) -> Result<String, sessions::Error> {
-        let _ = (offer, digest);
-        Err(sessions::Error::Backend("offers-unavailable".into()))
+        run_offers(|k| k.manage_offer_text(&me(), &offer, &digest))
+            .await
+            .map_err(map::error)
     }
     async fn adopt(offer: String, digest: String, as_: String) -> Result<String, sessions::Error> {
-        let _ = (offer, digest, as_);
-        Err(sessions::Error::Backend("offers-unavailable".into()))
+        run(|k| k.manage_profiles(&me(), None, 1).map(|_| ())).map_err(map::error)?;
+        let offered = offers::profiles()
+            .await
+            .map_err(|code| sessions::Error::Backend(format!("offers collect: {code:?}")))?
+            .into_iter()
+            .map(|o| agent_kernel::manage::OfferedProfile {
+                name: o.name,
+                description: o.description,
+                profile: o.profile,
+            })
+            .collect();
+        run_access_with_offers(|k| k.manage_adopt(&me(), &offer, &digest, &as_), offered)
+            .await
+            .map_err(map::error)
     }
 }
 
