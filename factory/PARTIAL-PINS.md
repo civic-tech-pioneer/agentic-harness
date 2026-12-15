@@ -30,3 +30,9 @@ Stage D on Watane rc.6 (`9463e838`) exits 1 overall: 9 checks pass and 2 fail
 (context meter and live usage-resume chunk). Those failures are separate from
 AGT-F-26's three passing checks and need their own Stage D repair before the
 whole served fixture is green.
+The recorded rc.6 source build used a temporary Cargo vendor tree. To reproduce
+that build when Cargo cannot resolve its dependencies directly, run `cargo vendor`
+in the Watane checkout and point Cargo's crates.io source replacement at that
+temporary tree for `cargo build -p watane-dev -p watane-host --bins`; remove the
+source replacement after the build. The fixture also needs `fake-claude`, `openssl`,
+and the `wasm32-wasip2` Rust target (AGENTS.md Stage D row).

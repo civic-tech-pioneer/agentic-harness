@@ -123,7 +123,9 @@ describe("S425-17 direct async attachment", () => {
 
 describe("S425-18 async turns", () => {
   it("s480_r1_reloaded_page_drives_an_inherited_awaiting_turn_once", async () => {
-    const f = fakeWatane({ "owner-reader.attach": () => ({ reader: 2, body: { stream: "st" } }), "sessions.drive": () => new Promise(() => {}) });
+    let finishDrive!: (value: unknown) => void;
+    const drive = new Promise((resolve) => { finishDrive = resolve; });
+    const f = fakeWatane({ "owner-reader.attach": () => ({ reader: 2, body: { stream: "st" } }), "sessions.drive": () => drive });
     const k = wataneKernel(f.w);
     const opening = k.attach("s1", 0, noop, noop);
     await Promise.resolve();
@@ -131,6 +133,7 @@ describe("S425-18 async turns", () => {
     f.push(direct("st", 1, synced(1)));
     expect(await opening).toEqual({ ok: true });
     await vi.waitFor(() => expect(f.calls.filter((c) => c.fn === "sessions.drive")).toEqual([{ fn: "sessions.drive", args: { session: "s1" } }]));
+    finishDrive({ ok: null });
     for (let i = 0; i < 4; i++) await Promise.resolve();
     expect(f.calls.filter((c) => c.fn === "sessions.drive")).toHaveLength(1);
   });
