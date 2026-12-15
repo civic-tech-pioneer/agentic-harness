@@ -1549,7 +1549,10 @@ mod review_tests {
             .unwrap();
             assert_eq!(answer.answer, "rated");
             fake::who("local/other");
-            assert!(ready(<Mock as Guest>::delete(answer.session.clone())).is_err()); // AGT-F-7
+            assert!(matches!(
+                ready(<Mock as Guest>::delete(answer.session.clone())),
+                Err(Error::NotOwner)
+            )); // AGT-F-7
             fake::who("local/rating");
             ready(<Mock as Guest>::delete(answer.session.clone())).unwrap();
             assert_eq!(
@@ -1563,6 +1566,43 @@ mod review_tests {
                 answer.session
             );
         }
+    }
+    #[test]
+    fn ac2_kept_role_sessions_fill_owner_cap() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "prompt".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::allow("local/rating".into(), "rater".into()).unwrap();
+        fake::who("local/rating");
+        for n in 0..64 {
+            ready(<Mock as Guest>::role_turn(
+                format!("k{n}"),
+                "rater".into(),
+                "prompt".into(),
+            ))
+            .unwrap();
+        }
+        let capped = ready(<Mock as Guest>::role_turn(
+            "over".into(),
+            "rater".into(),
+            "prompt".into(),
+        ));
+        assert!(
+            matches!(capped, Err(RoleError::Unavailable(ref c)) if c == "session-limit: 64 stored sessions per owner; delete a session to free a slot"),
+            "{capped:?}"
+        );
+        let kept = ready(<Mock as Guest>::list(None, 100)).unwrap();
+        assert_eq!(kept.len(), 64);
+        fake::who("local/other");
+        assert!(matches!(
+            ready(<Mock as Guest>::delete(kept[0].id.clone())),
+            Err(Error::NotOwner)
+        ));
     }
     #[test]
     fn ac3_script_failure_is_named_and_role_errors_are_typed() {
