@@ -860,7 +860,7 @@ fn ac1_agt_f_58_deleted_role_sessions_reuse_owner_slot_and_key() {
         let answer = k
             .role_turn_finish("alice", &key, &session, turn, Ok("ready".into()))
             .unwrap();
-        assert!(matches!(k.delete("bob", &session), Err(_))); // AGT-F-7
+        assert!(k.delete("bob", &session).is_err()); // AGT-F-7
         k.delete("alice", &session).unwrap();
         assert_eq!(
             k.role_turn_begin("alice", &key, "p", "hello").unwrap(),
