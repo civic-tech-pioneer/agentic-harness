@@ -1138,6 +1138,23 @@ impl Guest for Mock {
     async fn delete(session: String) -> Result<(), Error> {
         let mut d = load();
         get(&d, &session)?;
+        if let Some(pos) = d.pending.iter().position(|p| p.id == session) {
+            let pending = d.pending.remove(pos);
+            if kept(&d, &pending.owner, &pending.key).is_none() {
+                d.keys.push(Kept {
+                    owner: pending.owner,
+                    key: pending.key,
+                    call: "role-turn".into(),
+                    session: Some(session.clone()),
+                    value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                        "deleted: owner deleted the running role session".into(),
+                    )))
+                    .unwrap(),
+                });
+            }
+            #[cfg(all(target_arch = "wasm32", not(test)))]
+            let _ = timers::cancel(&session);
+        }
         d.sessions.retain(|s| s.id != session);
         save(&d);
         close_live(&session);
@@ -1772,6 +1789,49 @@ mod review_tests {
             )),
             Err(RoleError::Failed(_))
         ));
+    }
+    #[test]
+    fn s546_ac1_deleted_held_role_replays_failure_without_starting_again() {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "held".into(), "[]".into(), false).unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        let mut future = Box::pin(<Mock as Guest>::role_turn(
+            "same".into(),
+            "rater".into(),
+            "held".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        let id = load().sessions[0].id.clone();
+        let mut d = load();
+        d.pending.push(PendingRole {
+            id: id.clone(),
+            owner: "local/c5client".into(),
+            key: "same".into(),
+            beat_ms: 0,
+        });
+        save(&d);
+        ready(<Mock as Guest>::delete(id.clone())).unwrap();
+        assert_eq!(
+            load().keys.len(),
+            1,
+            "delete must settle the pending role key"
+        );
+        assert!(
+            matches!(ready(<Mock as Guest>::role_turn("same".into(), "rater".into(), "held".into())), Err(RoleError::Failed(cause)) if cause.starts_with("deleted:"))
+        );
+        assert!(load().sessions.is_empty());
+        let mut d = load();
+        assert!(!settle_stale_role(&mut d, &id, 3_000));
+        assert_eq!(d.keys.len(), 1);
+        drop(future);
+        assert_eq!(load().keys.len(), 1);
     }
     #[test]
     fn ac2_dropped_role_turn_records_interruption_and_replay_failure() {
