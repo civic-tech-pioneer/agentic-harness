@@ -86,9 +86,16 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     try {
       const profiles = first ?? (await loadProfiles());
       const clients = await loadClients();
-      const offers = await loadOffers();
+      let offers: Offer[] = [];
+      let offerError: unknown;
+      try { offers = await loadOffers(); }
+      catch (e) {
+        if (e instanceof Failure && e.kind === "not-owner") throw e;
+        offerError = e;
+      }
       if (mine !== run || dead) return;
       s.profiles = profiles; s.clients = clients; s.offers = offers; s.phase = "open";
+      if (offerError) fail(offerError);
     } catch (e) { if (mine === run && !dead) fail(e); }
     draw();
   }

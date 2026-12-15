@@ -122,6 +122,18 @@ describe("the manager", () => {
     expect(root.textContent).toContain("Confirm in the app");
   });
 
+  it("s539_ac4_failed_collect_keeps_stored_profiles_and_manager_actions", async () => {
+    const f = new Fake();
+    f.replies["manage.profiles"] = { ok: [sp("mine")] };
+    f.replies["manage.offers"] = { err: { backend: "offers collect: NoMod" } };
+    await open(f);
+    expect(root.textContent).toContain("Stored profiles"); // AGT-F-2 failed collect does not block the manager
+    expect(root.querySelector('[data-profile="mine"]')).not.toBeNull();
+    expect(root.textContent).toContain("offers collect: NoMod");
+    expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toContain("Save");
+    expect(root.querySelectorAll("[data-offer]")).toHaveLength(0);
+  });
+
   const clientOf = () => ({ identity: "local/fac", allowed: [{ profile: "impl", digest: "e".repeat(64), standing: "changed" }], asking: ["q1", "q2"] });
   it("ac5_clients_allow_withdraw_forget", async () => {
     const f = new Fake();

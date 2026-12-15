@@ -308,9 +308,10 @@ interface owner-reader {
   attach: async func(session: string, after: u64, caps: string) -> attachment;
 }
 
-interface offers {                                   // a collect (W34): future kernel import after Watane's own-slug outlet
+interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
+  use watane:host/refusal@0.2.0.{code};
   record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
-  profiles: func() -> list<offered-profile>;
+  profiles: async func() -> result<list<offered-profile>, code>;
 }
 
 interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
@@ -345,6 +346,7 @@ world agent {
   import watane:host/reader-stream@0.2.0;
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
+  import offers;
   export sessions;
   export manage;
   export watane:host/timer-sink@0.2.0;
@@ -356,8 +358,8 @@ state-only reads and writes, so one world uses wit-bindgen 0.63's async
 export bindings and no sync export attempts to retain a spawned task.
 `drive` can remain awaited while an owner ask is open or an OpenAI tool job
 awaits a slot; its cancellable checks run every 50 ms (7, 9.5).
-The `offers` collect interface declaration remains synchronous as a future
-contract, but the M2 `agent` world does not import it on Watane rc.6 (9.10).
+The `offers` collect is async and error-bearing in the 0.2.0 world. The
+offering mod exports identical WIT text, including the async ABI (9.10).
 
 The `agent` world imports `watane:host/state@0.2.0`,
 `caller@0.2.0`, `timers@0.2.0`, `host-info@0.2.0`,
@@ -2173,19 +2175,12 @@ section, and its code).
 
 ### 9.10 Profiles, access and offers
 
-**M2 known limit (AGT-F-2).** Watane rc.6 does not expose an error-bearing
-collect outlet for a mod's own slug. The M2 kernel world therefore omits
-`import offers`; it does not collect dynamic profile offers. Its async
-`manage.offers`, `manage.offer-text` and `manage.adopt` return
-`backend("offers-unavailable: Watane own-slug collect outlet is pending")`
-without changing state or asking the app. A stored profile created or
-edited through `put-profile` still works, and pinned `access/<client>`
-entries still gate `start`, `say`, `drive`, `role-turn` and delegation. The
-other manager methods and their participant confirmations remain available.
-The synchronous `offers` interface declaration in 2.3 is a future contract;
-its import, collection, adoption and stale-offer tests wait for Watane's
-error-bearing outlet. AGT-F-2 remains a product requirement and this is an
-explicit partial implementation, not permission to use unadopted content.
+**Profile offers (AGT-F-2).** The kernel imports the async, error-bearing
+`mods:agent/offers@0.2.0` collect on Watane S452 or later. Each manager offer
+call verifies its page lease before collecting. A failed collect returns a
+backend error and changes no state. Invalid, oversized and unreadable offers
+are discarded; at most 64 valid offers are kept. Collection names no source.
+The skill half of AGT-F-2 awaits the skill record of 9.2.
 
 Only the kernel's page may invoke `manage`; every method checks
 `caller.identity() == "page"`. The page itself has no authority to write a
@@ -2224,8 +2219,7 @@ effect. The host ends an open allow question when that client installation
 changes. Each stored profile is pinned by digest and revision in
 `access/<client>`; any changed or restored version needs a new participant
 allow, and an offer's adoption alone gives no access. Offers are collected
-without a source name once the deferred outlet exists. A changed offer
-will be stale until adopted again; neither occurs in M2.
+without a source name. A changed offer becomes stale until adopted again.
 
 The `allow` question's reach text names client, backend, toolsets,
 delegates, shell and web reach, automatic permissions and who answers asks;
@@ -3016,9 +3010,9 @@ of `spec/VISION.md`.
     code. Across every `sessions` call, timer firing and stream item but a
     question's answer, no write touches
     `profile/`, `profiles`, `access/`, `access-fields/`, `access-ask/` or
-    `manage-lease`; the deferred `offers` collect may later update an adopted
-    profile's `stale` flag in `profiles`, never its text or a grant; in M2
-    the three offer methods return `offers-unavailable` and write nothing;
+    `manage-lease`; the `offers` collect may update an adopted profile's
+    `stale` flag in `profiles`, never its text or a grant; a failed collect
+    writes nothing;
     `profiles` and `check` by `local/c` add it to `clients`
     once, by `page` and `agent:h` never, and not past 64.
 79. (9.10 "Profiles", "The answers") Kernel crate, lease held:
@@ -3102,15 +3096,14 @@ of `spec/VISION.md`.
     live children first in its batch ends with all 21 in that batch.
     `delete-profile(p)` is refused while an entry, a question or a
     `withdrawing` item names it and asks after.
-83. (9.10, AGT-F-2 partial) On Watane rc.6 `manage.offers`,
-    `offer-text` and `adopt` each return the named `offers-unavailable`
-    backend error, make no collect call or app question, and change no
-    profile, offer, access or stale state. A stored profile made by
-    `put-profile`, pinned with `allow`, still starts and drives; a client
-    without that pinned access stays refused. The two-mod offer collection,
-    adoption, changed-offer and stale-mark cases wait for Watane's
-    error-bearing own-slug collect outlet and its import in the kernel
-    world; they are not M2 pass criteria.
+83. (9.10, AGT-F-2 profiles) On Watane S452 or later, a leased manager
+    collects offers from a second mod, shows name, description and full
+    content without a source, and adopts only after the app's `store` answer.
+    Adoption creates no access entry. A changed offer marks its linked
+    profile stale and refuses new work until re-adoption and a new `allow`;
+    editing the profile itself breaks the offer link. A failed collect,
+    invalid offer, or more than 64 valid offers does not block the manager
+    or grant work. An unleased page makes no collect call.
 84. (9.10 "Reach") Kernel crate, golden: the reach text of a Claude profile
     with file and shell tools and three allow rules, of the factory's
     reviewer (OpenAI, no tools), the ask line for a client, for `page`, for
@@ -3120,7 +3113,7 @@ of `spec/VISION.md`.
     `allow` and `put-profile` refuse "too wide to show" and ask nothing;
     plain text, the same bytes each run. Bounds: `profiles` and `clients`
     (16 clients of 128-byte identities with 64 entries each) at their caps
-    answer at most 256 KiB, serialized; the deferred `offers` bounds are
+    answer at most 256 KiB, serialized; the `offers` bounds are
     16 offers and 256 stored profiles adopted from them; each available call
     reads only the keys of its row in 9.10 "Bounds" (the fake host counts
     the keys read); `profile` and
@@ -3431,11 +3424,10 @@ say (layout, spacing, words).
   profiles, and the manager works only on the lease the participant opens
   in the app, for its own connection, each change answered there (9.10,
   "The manager's authority").
-- The manager awaits the `manage` async exports. On M2 it can create and
-  edit stored profiles and pin client access; its dynamic Offers action
-  shows the named `offers-unavailable` cause returned by `offers`,
-  `offer-text` or `adopt` (9.10). It never presents an unavailable offer as
-  adopted or starts a session from it.
+- The manager awaits the `manage` async exports. It can create and edit
+  stored profiles, pin client access and show dynamically collected offers.
+  A failed collect shows its cause and leaves the manager usable. It never
+  presents a failed offer as adopted or starts a session from it.
 
 ### 18.2 Stack
 
