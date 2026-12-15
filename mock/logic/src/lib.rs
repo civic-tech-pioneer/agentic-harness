@@ -252,6 +252,16 @@ fn kept<'a>(d: &'a Data, who: &str, key: &str) -> Option<&'a Kept> {
 fn key_used() -> Error {
     refusal("key", "this key was used by another call")
 }
+fn deleted_role_failure(d: &Data, who: &str, key: &str, id: &str) -> Option<RoleError> {
+    let item = kept(d, who, key)?;
+    if item.call != "role-turn" || item.session.as_deref() != Some(id) {
+        return None;
+    }
+    let RoleKeptWire::Err(failure) = serde_json::from_str(&item.value).ok()? else {
+        return None;
+    };
+    Some(failure.into_error())
+}
 
 fn run(s: &mut Session, script: &Script) {
     let content: serde_json::Value =
@@ -852,7 +862,11 @@ impl Guest for Mock {
                     break;
                 }
                 let Some(p) = d.pending.iter_mut().find(|p| p.id == id) else {
-                    return Err(RoleError::Failed("cancelled: pending role expired".into()));
+                    return Err(
+                        deleted_role_failure(&d, &who, &key, &id).unwrap_or_else(|| {
+                            RoleError::Failed("cancelled: pending role expired".into())
+                        }),
+                    );
                 };
                 p.beat_ms = clock_ms();
                 save(&d);
@@ -867,8 +881,11 @@ impl Guest for Mock {
             ));
         }
         let mut d = load();
-        let s = get_mut(&mut d, &id)
-            .map_err(|_| RoleError::Failed("session: pending turn missing".into()))?;
+        if get_mut(&mut d, &id).is_err() {
+            return Err(deleted_role_failure(&d, &who, &key, &id)
+                .unwrap_or_else(|| RoleError::Failed("session: pending turn missing".into())));
+        }
+        let s = get_mut(&mut d, &id).expect("session checked above");
         let before = s.entries.len();
         run(s, &script);
         let content: serde_json::Value = serde_json::from_str(&script.answer)
@@ -1827,6 +1844,12 @@ mod review_tests {
             matches!(ready(<Mock as Guest>::role_turn("same".into(), "rater".into(), "held".into())), Err(RoleError::Failed(cause)) if cause.starts_with("deleted:"))
         );
         assert!(load().sessions.is_empty());
+        fake::who("page");
+        <Mock as ScriptGuest>::release("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(
+            matches!(future.as_mut().poll(&mut cx), Poll::Ready(Err(RoleError::Failed(cause))) if cause == "deleted: owner deleted the running role session")
+        );
         let mut d = load();
         assert!(!settle_stale_role(&mut d, &id, 3_000));
         assert_eq!(d.keys.len(), 1);
