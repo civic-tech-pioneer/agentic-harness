@@ -756,7 +756,8 @@ impl Guest for Mock {
         })?;
         if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
             return Err(RoleError::Unavailable(
-                "session-limit: 64 sessions per owner".into(),
+                "session-limit: 64 stored sessions per owner; delete a session to free a slot"
+                    .into(),
             ));
         }
         if script.outage {
@@ -1484,7 +1485,7 @@ mod review_tests {
             "prompt".into(),
         ));
         assert!(
-            matches!(capped, Err(RoleError::Unavailable(cause)) if cause.starts_with("session-limit: "))
+            matches!(capped, Err(RoleError::Unavailable(cause)) if cause.starts_with("session-limit: 64 stored sessions per owner") && cause.contains("delete"))
         );
         assert!(matches!(
             ready(<Mock as Guest>::start(
@@ -1525,6 +1526,43 @@ mod review_tests {
             "prompt".into()
         ))
         .is_ok());
+    }
+    #[test]
+    fn ac1_agt_f_58_deleted_role_sessions_reuse_owner_slot_and_key() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "prompt".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::allow("local/rating".into(), "rater".into()).unwrap();
+        fake::who("local/rating");
+        for n in 0..65 {
+            let key = format!("role-{n}");
+            let answer = ready(<Mock as Guest>::role_turn(
+                key.clone(),
+                "rater".into(),
+                "prompt".into(),
+            ))
+            .unwrap();
+            assert_eq!(answer.answer, "rated");
+            fake::who("local/other");
+            assert!(ready(<Mock as Guest>::delete(answer.session.clone())).is_err()); // AGT-F-7
+            fake::who("local/rating");
+            ready(<Mock as Guest>::delete(answer.session.clone())).unwrap();
+            assert_eq!(
+                ready(<Mock as Guest>::role_turn(
+                    key,
+                    "rater".into(),
+                    "prompt".into()
+                ))
+                .unwrap()
+                .session,
+                answer.session
+            );
+        }
     }
     #[test]
     fn ac3_script_failure_is_named_and_role_errors_are_typed() {
