@@ -691,15 +691,13 @@ fn run_with_host<T>(
     }
 }
 
-/// Verify the page lease before invoking any offering mod. A failed collect does not
-/// enter the state-changing crate call, so it cannot mark an adoption gone.
-async fn run_offers<T>(
-    f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
-) -> Result<T, KernelError> {
+/// Verify the page lease before collecting. A host-level collect error cannot
+/// mark an adoption gone; the host skips an individual failing offering mod.
+async fn collect_offers() -> Result<Vec<agent_kernel::manage::OfferedProfile>, KernelError> {
     run(|k| k.manage_profiles(&me(), None, 1).map(|_| ()))?;
     let offered = offers::profiles()
         .await
-        .map_err(|code| KernelError::Backend(format!("offers collect: {code:?}")))?
+        .map_err(|code| KernelError::Backend(format!("offers collect: {}", refusal_name(code))))?
         .into_iter()
         .map(|o| agent_kernel::manage::OfferedProfile {
             name: o.name,
@@ -707,6 +705,13 @@ async fn run_offers<T>(
             profile: o.profile,
         })
         .collect();
+    Ok(offered)
+}
+
+async fn run_offers<T>(
+    f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+) -> Result<T, KernelError> {
+    let offered = collect_offers().await?;
     let host = WitHost {
         offered_profiles: offered,
         ..WitHost::default()
@@ -2296,17 +2301,7 @@ impl manage::Guest for Export {
             .map_err(map::error)
     }
     async fn adopt(offer: String, digest: String, as_: String) -> Result<String, sessions::Error> {
-        run(|k| k.manage_profiles(&me(), None, 1).map(|_| ())).map_err(map::error)?;
-        let offered = offers::profiles()
-            .await
-            .map_err(|code| sessions::Error::Backend(format!("offers collect: {code:?}")))?
-            .into_iter()
-            .map(|o| agent_kernel::manage::OfferedProfile {
-                name: o.name,
-                description: o.description,
-                profile: o.profile,
-            })
-            .collect();
+        let offered = collect_offers().await.map_err(map::error)?;
         run_access_with_offers(|k| k.manage_adopt(&me(), &offer, &digest, &as_), offered)
             .await
             .map_err(map::error)

@@ -10,8 +10,14 @@ export!(Bad);
 
 impl Offers for Bad {
     async fn profiles() -> Result<Vec<OfferedProfile>, refusal::Code> {
-        let mode = state::get("mode").ok().flatten().and_then(|v| v.first().copied()).unwrap_or(0);
-        if mode == 0 { return Err(refusal::Code::Internal); }
+        let mode = state::get("mode")
+            .ok()
+            .flatten()
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0);
+        if mode == 0 {
+            return Err(refusal::Code::Internal);
+        }
         Ok(vec![OfferedProfile {
             name: "flaky".into(),
             description: "Intermittent offer".into(),

@@ -74,8 +74,8 @@ in the same commit):
   the wrapper exports `manage` and routes an access stream's items and end to
   9.10's answers (`kernel/wasm/src/map.rs`). World `agent` links against host 19 with
   watane F-P2 (S172, `094804b8`): 2.1's `agent-access` and `caller.connection`, and the
-  `offers` collect in the earlier ABI; M2 omits that import until Watane
-  provides the error-bearing own-slug outlet (9.10)
+  `offers` collect in the earlier ABI. M2c imports the async, error-bearing
+  `mods:agent/offers@0.2.0` collect on Watane rc.10 (9.10)
 - planned: `kernel/src/broker.rs` (9.6, session allows) and
   `kernel/src/delegation.rs` (9.7: delegates, limits, counters)
 - built (S40): `kernel/src/openai/` (9.5: `wire.rs` the wire history,
@@ -2177,9 +2177,13 @@ section, and its code).
 
 **Profile offers (AGT-F-2).** The kernel imports the async, error-bearing
 `mods:agent/offers@0.2.0` collect on Watane S452 or later. Each manager offer
-call verifies its page lease before collecting. A failed collect returns a
-backend error and changes no state. Invalid, oversized and unreadable offers
-are discarded; at most 64 valid offers are kept. Collection names no source.
+call verifies its page lease before collecting. The host skips a failing
+offering mod (refusal or trap); its offers are absent from this collect, and
+its adopted profiles read "no longer offered" until it answers again. Only
+a host-level collect error returns a backend error and writes nothing.
+Invalid, oversized and unreadable offers are discarded; at most 64 valid
+offers are kept. Collection names no source. A changed offer is observed
+only on a manager collect; until then the approved old text can still start.
 The skill half of AGT-F-2 awaits the skill record of 9.2.
 
 Only the kernel's page may invoke `manage`; every method checks
@@ -2524,6 +2528,10 @@ parts read mid-group shows one unknown row that can only expire. A failed restar
 can leave duplicate lines on a timer firing (the real host rolls a call back
 whole). There is no migration for the changed `allows` shape because nothing
 was deployed.
+
+Not protected (S539 r1 R1.1): if offering mod A fails during collect and B offers A's adopted name with different text, the adoption becomes stale and stays stale when A answers again until the participant re-adopts; no access is gained.
+Not protected (S539 r1 R1.3): the 64-offer cap is shared by all offering mods in local-name order. One mod can crowd out another mod's offers, so the latter's adoptions show "no longer offered".
+Not protected (S539 r1 R1.4): an offering mod's description can imitate manager state in its own text; the app's consent words are host-owned. This is page spoofing only.
 
 **Not protected (continued):** Work already compiled when its profile is edited, goes stale or is withdrawn: a Claude turn running on its start's launch flags and an OpenAI tool job already dispatched, and FIFO jobs of a pre-stage-F loop on an edited profile, go on to their end (no new input or launch follows, 9.10), except that `withdraw` ends them, in batches (9.10 "The batch": at most 16 turns, or 21 when a batch's first cascade alone passes 16) that the kernel's own timer completes, so ending them all can take several firings; a script in the kernel's page, or a loopback client acting as it (V27), can at any time ask the app to open the profile manager, and the participant may grant it believing the manager asked; while the participant holds the profile manager open, a script running in its page or a client on the same page connection can read what the manager shows (profiles, clients, entries, offers) and raise questions, so the participant may be asked a question she did not start (the pairing code shows which window asks; a `store` question names the changed fields, not their values, which the manager shows); the manager and the console are documents of one origin, so a script in the console can open or script the manager's window and call through its connection: the connection binding stops a second client (a loopback agent), not a script of the kernel's own origin; such an agent can keep raising `manage` questions, and each of the participant's own `open` calls cancels its question and asks hers, so a loop costs her only refusals, and disabling the client's mod in the app ends it; a script in the page can end the lease or take access away (`withdraw`, `forget`) while the lease is open, never widen anything; a manager action whose answer arrives after the participant pressed Close asks for the clients again, so the closed view gives way to a lease error (`manager/src/manager.ts` line 123, the action crossing Close; it shows an error, grants nothing; S170 r1); a client is its watane identity: an update of the mod under the same identity keeps its entries (as watane keeps its own consents across an update, 8), and a mod that later takes a `local/<slug>` identity a removed mod held inherits that identity's entries, since the kernel hears of no removal (an open question ends at the host; a granted entry stays until withdrawn; install-generation binding, S133 P1.12, later); a superseding `allow` at the host's stream cap is refused `too-many` and the old question stays open (9.10 "Allowing" step 3), failing closed; the participant's own answer to a wide profile, shown whole; a changed offer is seen only when the page collects, and until then the adopted text she answered for runs (9.10); a same-name offer from another mod can mark an adoption stale, failing closed, or, by offering the old text again, keep a changed offer looking unchanged, since a collect names no source (AGT-F-2 holds per offered text: the adopted text never changes without her answer); a hostile offering mod can crowd the 64 offers a collect keeps; the judge account reaches any `POST` path of the origin the
 participant entered; `claude` itself within its limits; a prompt injection within
@@ -3011,8 +3019,9 @@ of `spec/VISION.md`.
     question's answer, no write touches
     `profile/`, `profiles`, `access/`, `access-fields/`, `access-ask/` or
     `manage-lease`; the `offers` collect may update an adopted profile's
-    `stale` flag in `profiles`, never its text or a grant; a failed collect
-    writes nothing;
+    `stale` flag in `profiles`, never its text or a grant; a failing offering
+    mod is omitted and its adopted profiles become "no longer offered"; only
+    a host-level collect error writes nothing;
     `profiles` and `check` by `local/c` add it to `clients`
     once, by `page` and `agent:h` never, and not past 64.
 79. (9.10 "Profiles", "The answers") Kernel crate, lease held:
@@ -3101,9 +3110,11 @@ of `spec/VISION.md`.
     content without a source, and adopts only after the app's `store` answer.
     Adoption creates no access entry. A changed offer marks its linked
     profile stale and refuses new work until re-adoption and a new `allow`;
-    editing the profile itself breaks the offer link. A failed collect,
-    invalid offer, or more than 64 valid offers does not block the manager
-    or grant work. An unleased page makes no collect call.
+    editing the profile itself breaks the offer link. A failing offering
+    mod is skipped by the host; its adopted profiles read "no longer offered"
+    until it answers again. Only a host-level collect error returns a backend
+    error and writes nothing. An invalid offer or more than 64 valid offers
+    does not block the manager or grant work. An unleased page makes no collect call.
 84. (9.10 "Reach") Kernel crate, golden: the reach text of a Claude profile
     with file and shell tools and three allow rules, of the factory's
     reviewer (OpenAI, no tools), the ask line for a client, for `page`, for
@@ -3426,7 +3437,9 @@ say (layout, spacing, words).
   "The manager's authority").
 - The manager awaits the `manage` async exports. It can create and edit
   stored profiles, pin client access and show dynamically collected offers.
-  A failed collect shows its cause and leaves the manager usable. It never
+  A failing offering mod is omitted from the collect; its adopted profiles
+  read "no longer offered" until it answers again. A host-level collect error
+  shows its cause and writes nothing; the manager stays usable. It never
   presents a failed offer as adopted or starts a session from it.
 
 ### 18.2 Stack

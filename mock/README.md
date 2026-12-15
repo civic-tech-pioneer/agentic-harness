@@ -4,8 +4,8 @@ Test-only Watane mod exporting async `mods:agent/sessions@0.2.0`. It is installe
 
 The mod's own page installs an answer with `script.install(profile, subject, answer, failed)`. `profile` is the capability role; `subject` is the exact `input` argument to `sessions.start` or `say`: ACP content blocks, or any other text, which is written as one text block. `answer` is the exact JSON ACP content block array returned in the agent message. An empty answer array is allowed. `script.clear` removes scripts and sessions. `sessions.profiles` lists the installed roles. A start for an unknown role or subject is refused. Each accepted start or `say` writes the user `message` and a running `turn` before the scripted agent `message` and `idle` `turn`, as the kernel does; input that is not a JSON array is written as one text block. `failed=true` writes `idle {failed}`. Scripts are shared fixture data, while sessions and keys belong to the calling client identity.
 
-To build and run its Watane contract test, use watane-dev built from Watane v0.1.5-rc.6
-(commit 9463e83821677e12b37a4643f487032971d2f1af). The source build embeds the
+To build and run its Watane contract test, use watane-dev built from Watane v0.1.5-rc.10
+(commit 7c02128abfe1367719f458d3abe44b42cb4a28c7). The source build embeds the
 host 0.2.0 WIT used by the mock. `watane-dev` builds the mock
 from vendored crates. A release install finds them beside its binary (`share/watane-dev/vendor`).
 A watane-dev built from source, or a release that lacks that folder (watane-dev then reports

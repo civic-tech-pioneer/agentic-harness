@@ -211,12 +211,14 @@ try {
   await adopt("flaky", async () => (await stored("flaky").count()) === 1);
   await api("badmode", { mode: 0 });
   const failed = await manager.evaluate(() => window.watane.call("manage.offers", { after: 0, max: 64 }));
-  assert.ok(failed.err, `failing offering mod should fail the collect: ${JSON.stringify(failed)}`);
+  assert.ok(failed.ok, `the host skips a failing offering mod: ${JSON.stringify(failed)}`);
+  assert.ok(failed.ok.some((o) => o.name === "implementer"), "the healthy mod still answers");
+  assert.ok(!failed.ok.some((o) => o.name === "flaky"), "the failed mod is omitted");
   await refresh();
-  assert.equal(await stored("flaky").getByText("no longer offered").count(), 0);
+  await until("flaky gone", async () => (await stored("flaky").getByText("no longer offered").count()) === 1);
   await api("badmode", { mode: 4 });
-  await refresh();
-  assert.equal(await stored("flaky").getByText("no longer offered").count(), 0);
+  await until("flaky recovered", async () => { await refresh(); return (await stored("flaky").getByText("no longer offered").count()) === 0; });
+  console.log("PASS S539 r1: a failing offering mod is omitted, its adoption is gone, and recovery clears gone");
 } catch (e) {
   const notRun = e instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:f: ${e.stack ?? e}`);
