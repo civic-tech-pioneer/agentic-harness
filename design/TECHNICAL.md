@@ -1,19 +1,17 @@
 # Agentic harness: technical specification
 
-How the agent layer does what `FUNCTIONAL.md` says. It is the last of the
-spec chain (`VISION.md`, `FUNCTIONAL.md`, then this); code follows it, and
-where this file disagrees with the two above, this file is fixed.
-`ARCHITECTURE-PROPOSAL.md` (revision 4) is the record of why; this file
-states the rules. The human answered the open points of the proposal
-(section 15, `N<n>`, and N11 of `FUNCTIONAL.md`) on 2026-11-20, and N5 on
-2026-11-27 ((a), 17); each answer is a rule in the section that owns its
-fact, cited as `(N<n>, the human, <date>)`.
+How the agent layer does what `FUNCTIONAL.md` says. Each answer to an open point of the proposal
+(`N<n>`, `R<n>`) is a rule in the section that owns its fact, cited by its id. Origin:
+`ARCHITECTURE-PROPOSAL.md` (revision 4) and `NOTES.md`.
 
-Sections 1 to 17 are the backend, which comes first. Section 18 is the
-console. It uses only the kernel interface of 2.3, and a console slice that
-needs more adds it to the backend sections first (17).
+Sections 1 to 17 and 19 are the backend, which comes first, and are in this file. Section 18 is
+the console, a capability with its own documents in [`console/`](console/TECHNICAL.md). It uses
+only the kernel interface of 2.3, and a console slice that needs more adds it to the backend
+sections first.
 
 ## 1. Parts and layout
+
+Realises: – (the parts of the layer and where each lives; VB1)
 
 | Part | Where | Owns |
 |---|---|---|
@@ -27,82 +25,64 @@ needs more adds it to the backend sections first (17).
 | WIT | Watane `host/wit/v0.2.0/` | the host interfaces of section 2 |
 | pkg | pkg 4.5, 5.1, 7.2 | import and export rows, two grant kinds (15) |
 | dev | `dev/` | a fake `claude` and a scripted Responses server, which also serves a judge origin (the judge fake, 16), for previews and tests (12) |
-| M2 Kernel | mod `mods:agent`, this repository (R1, the human, 2026-11-20) | profiles, offers, sessions, transcripts, broker, OpenAI loop, delegation (9) |
-| M1 Providers | two mods `mods:claude-code`, from two publishers: both in this repository, the unchecked one in `provider/`, the checked one in `provider-checked/` (R-B1, the human, 2026-11-23) | unchecked: start and hand off; checked: judge then forward (10) |
+| M2 Kernel | mod `mods:agent`, this repository (R1) | profiles, offers, sessions, transcripts, broker, OpenAI loop, delegation (9) |
+| M1 Providers | two mods `mods:claude-code`, from two publishers: both in this repository, the unchecked one in `provider/`, the checked one in `provider-checked/` (R-B1) | unchecked: start and hand off; checked: judge then forward (10) |
 | C1 Console | the kernel's page, `ui/`, built from `console/` in this repository | starting sessions, the transcript, the status line, asks, the queue, the session list (18) |
 
-**This repository** is the kernel `mods:agent` and its console (R1, the human,
-2026-11-20), and both providers: the unchecked one in `provider/`, the
-checked one in `provider-checked/` (R-B1, the human, 2026-11-23). A provider
-may move to its own repository later if there is evidence it should; that is
-an option, not a rule (R-B1, the human, 2026-11-23). The kernel's pure logic is a plain Rust crate, `kernel/`
-(`agent-kernel`, serde only), with its own tests; the WASM mod wraps the crate
-later (PLAN, deputy decision "The kernel's pure logic is a plain Rust crate").
-Layout: the files marked built exist; the others are planned (the first build
-slice that touches one may rename it; if it does, it updates sections 1 and 14
-in the same commit):
+**Capabilities.** One part of this unit has its own documents; the rest of the unit (the kernel,
+the providers and the host parts) stays in this file, because its sections cite each other more
+than any line between them would save.
 
-- built: `kernel/src/lib.rs` (exports), `kernel/src/error.rs` (12: codes,
-  problems, refusals), `kernel/src/profile.rs` (4.1, 4.2, 9.2: parsing and
-  grammar), `kernel/src/overlay.rs` (9.2: overlays that only narrow),
-  `kernel/src/refuse.rs` (11), `kernel/src/check.rs` (9.2 `check`: every
-  refusal at once), `kernel/examples/check.rs` (the maker's command) and
-  `kernel/tests/it/` (the tests)
-- built: `mod.toml` at the root
-- built (S32): `kernel/wasm/wit/world.wit` (2.3, the imports and
-  exports of 2.1) with `kernel/wasm/wit/deps/watane-host/host.wit` (host
-  19.1's text, 2.1 "Exact text"); they move to `wit/` at the root, where
-  `check-mod.sh` checks them, once the watane-dev that CI installs links host
-  19 (watane S96 and a release: before it, watane-dev refuses
-  `watane:host/streams`); `kernel/wasm/` (`agent-mod`, the WASM wrapper: its
-  `src/lib.rs` holds the exports, the owner checks by `caller.identity()`
-  and the host and state over the imports; 14); `kernel/wasm/logic.wasm`,
-  built from it by `factory/gate.sh` and git-ignored. It is prebuilt logic
-  (watane dev 7.1): dev's builder takes only `logic/src` and the crates of
-  its allowlist (dev 6.2: `wit-bindgen`, `serde`, `serde_json`), and the
-  kernel needs the crates of 13
-- planned: `kernel/src/sessions.rs` (9.3: records, keys, queue, quota) and
-  `kernel/src/transcript.rs` (9.4: entries, attach, `synced`); built:
-  `kernel/src/quota.rs` (9.3 Quota: the limits, the accounts, the metered
-  state that charges each write)
-- built (S168): `kernel/src/manage.rs` (9.10: native manager authority,
-  questions and answers, and reach text), `kernel/src/access.rs` (pinned
-  entries and profile index), `kernel/src/offers.rs` (collect, adoption and
-  stale marks), and `kernel/src/withdraw.rs` (grant removal and timer);
-  built (S170): `manager/` (the profile manager view of the kernel's page,
-  built into `ui/manager/` by the console's toolchain, `console/vite.manager.config.ts`; 18.1);
-  the wrapper exports `manage` and routes an access stream's items and end to
-  9.10's answers (`kernel/wasm/src/map.rs`). World `agent` links against host 19 with
-  watane F-P2 (S172, `094804b8`): 2.1's `agent-access` and `caller.connection`, and the
-  `offers` collect in the earlier ABI. M2c imports the async, error-bearing
-  `mods:agent/offers@0.2.0` collect on Watane rc.10 (9.10)
-- planned: `kernel/src/broker.rs` (9.6, session allows) and
-  `kernel/src/delegation.rs` (9.7: delegates, limits, counters)
-- built (S40): `kernel/src/openai/` (9.5: `wire.rs` the wire history,
-  repair, the body and its budget; `answer.rs` the host's https items
-  classified; `run.rs` the loop's states, requests, retries, pauses, slots
-  and restart; `tools.rs` toolsets, the broker's OpenAI asks and the jobs;
-  `skill.rs` the listing and read of compiled skill files, 11)
-  and `kernel/src/named.rs` (2.3 `profiles` and `check` by name, 9.1
-  `access/`); `kernel/src/adapters/` (9.8); the WASM mod's exports and owner checks by
-  `caller.identity()` (9.3) are in `kernel/wasm/src/lib.rs` (S32, 14)
-- `console/` (source) and `ui/` (built from it), 18
+| Capability | Sections | Code | Depends on |
+|---|---|---|---|
+| [console](console/TECHNICAL.md) | 18 | `console/`, `manager/`, built into `ui/` | the kernel interface (2.3) and the state rules it names (9.x); nothing depends on it |
 
-A provider holds `mods:claude-code` with `src/lib.rs`; the checked one,
-built in `provider-checked/` of this repository (S127, R-B1), also
-`logic/src/judge.rs` (10: the System One request, its reading and the
-threshold mapping), a self-contained mod like the unchecked one under the
-same boundary list: `mod.toml` (`[http]`: the judge's host), `wit/world.wit`
-(`sessions`, `settings`, and the sink, producer and timer exports),
-`logic/src/lib.rs` (the owner check, the judged sequence of 10 and the
-breaker, behind a `Host` trait tested natively), `ui/` (the thresholds page),
-`BOUNDARIES.md` (a copy of its rows of 14). The unchecked provider is
-`provider/` of this repository (S35, R-B1), a self-contained mod: its own `mod.toml`, `wit/world.wit`, `logic/`
-crate and tests, no path into `kernel/` or `console/`. Its boundaries are
-the provider rows of 14, in this repository's one boundary list
-(`factory/config.toml` `boundaries`); `provider/BOUNDARIES.md` is a copy of
-those rows beside it. The kernel links it as a local provider (`kernel/wasm/deps.json`,
-`kernel/wasm/wit/deps/claude-code/`, written by `watane-dev add`).
+**This repository** is the kernel `mods:agent` and its console (R1), and both providers: the
+unchecked one in `provider/`, the checked one in `provider-checked/` (R-B1). A provider may move to
+its own repository later if there is evidence it should; that is an option, not a rule (R-B1). The
+kernel's pure logic is a plain Rust crate, `kernel/` (`agent-kernel`, serde only), with its own
+tests; the WASM mod `kernel/wasm/` wraps it. Layout (a slice that renames a file updates sections 1
+and 14 in the same commit):
+
+- `kernel/src/`: `lib.rs` (exports), `error.rs` (12: codes, problems, refusals), `profile.rs`
+  (4.1, 4.2, 9.2: parsing and grammar), `overlay.rs` (9.2: overlays that only narrow), `refuse.rs`
+  (11), `check.rs` (9.2 `check`: every refusal at once), `named.rs` (2.3 `profiles` and `check` by
+  name, 9.1 `access/`), `sessions.rs`, `queue.rs`, `record.rs`, `state.rs`, `active.rs`, `transcript.rs` and
+  `quota.rs` (9.1, 9.3, 9.4: records, keys, queue, quota, entries, attach), `launch.rs` (4.1, 4.6,
+  9.2: the launch document), `call.rs` (2.1: one exported call), `broker.rs` and `rules.rs` (9.6,
+  session allows), `delegation.rs` (9.7), `manage.rs`, `access.rs`, `offers.rs` and `withdraw.rs` (9.10:
+  manager authority, pinned entries, offers, withdrawal), `openai/` (9.5: `wire.rs` the wire
+  history, repair, the body and its budget; `answer.rs` the host's https items classified;
+  `run.rs` the loop's states, requests, retries, pauses, slots and restart; `tools.rs` toolsets,
+  the broker's OpenAI asks and the jobs; `task.rs` delegation; `skill.rs` the listing and read of
+  compiled skill files, 11), `adapters/` (9.8); `kernel/examples/check.rs` (the maker's command)
+  and `kernel/tests/it/` (the tests).
+- `mod.toml` at the root.
+- `kernel/wasm/` (`agent-mod`, the WASM wrapper): `wit/world.wit` (2.3, the imports and exports of
+  2.1) with `wit/deps/watane-host/` (2.1, "Exact text"); `src/lib.rs` (the exports, the owner
+  checks by `caller.identity()`, the host and state over the imports; 14), `src/map.rs` (routing,
+  including an access stream's items and end to 9.10's answers) and `src/component.rs`;
+  `logic.wasm`, built from it by `factory/gate.sh` and git-ignored. It is prebuilt logic (watane
+  dev 7.1): dev's builder takes only `logic/src` and the crates of its allowlist (dev 6.2:
+  `wit-bindgen`, `serde`, `serde_json`), and the kernel needs the crates of 13.
+  World `agent` imports the async, error-bearing `mods:agent/offers@0.2.0`
+  collect on Watane rc.10 (9.10).
+- `manager/`: the profile manager view of the kernel's page, built into `ui/manager/` by the
+  console's toolchain (`console/vite.manager.config.ts`; 18.1).
+- `console/` (source) and `ui/` (built from it), 18.
+- `mock/`: a test-only mod that exports the same `sessions` WIT as the kernel, against scripted
+  answers (2.3).
+
+A provider holds `mods:claude-code` with `logic/src/lib.rs`. Each is a self-contained mod: its own
+`mod.toml`, `wit/world.wit`, `logic/` crate and tests, no path into `kernel/` or `console/`. The
+checked one, `provider-checked/`, also holds `logic/src/judge.rs` (10: the System One request, its
+reading and the threshold mapping), `mod.toml` with `[http]` for the judge's host, `wit/world.wit`
+(`sessions`, `settings`, and the sink, producer and timer exports), `logic/src/lib.rs` (the owner
+check, the judged sequence of 10 and the breaker, behind a `Host` trait tested natively) and `ui/`
+(the thresholds page). The boundaries of both are the provider rows of 14, in this repository's one
+boundary list (`factory/config.toml` `boundaries`); each provider's `BOUNDARIES.md` is a copy of
+those rows beside it. The kernel links the unchecked provider as a local provider
+(`kernel/wasm/deps.json`, `kernel/wasm/wit/deps/claude-code/`, written by `watane-dev add`).
 
 `factory/release.sh <publisher-home> <publisher-channel-link> --loopback`
 (wrapped by `factory/publish-test-mods.sh` in the installed journey)
@@ -118,6 +98,8 @@ A new source file starts with a `//!` line that cites its section here, as
 every watane file does.
 
 ## 2. Interfaces
+
+Realises: AGT-F-6, AGT-F-7, AGT-F-8, AGT-F-9, AGT-F-10, AGT-F-11, AGT-F-12, AGT-F-13, AGT-F-14, AGT-F-15, AGT-F-32, AGT-F-41, AGT-F-54, AGT-F-58, AGT-F-59
 
 ### 2.1 Host (`watane:host@0.2.0`)
 
@@ -228,7 +210,7 @@ opaque session id to the kernel. Both providers keep the host start's
 while `start` waits. The kernel polls `consent(request)` every 50 ms during that
 wait and shows `consent {what}` in the live attachment. The entry is cleared
 when start resolves or its caller drops; `consent` returns `none` to a non-kernel
-caller. Two starts with the same request string can share this display-only consent entry; only one session is started (S471 R3.1). The typed `start-error` is retained; a refused start sends
+caller. Two starts with the same request string can share this display-only consent entry; only one session is started. The typed `start-error` is retained; a refused start sends
 no first input or judge request. `events` is a direct byte stream: a writer
 in the provider instance copies host event items in order. Each item is one
 UTF-8 JSON object. A non-kernel caller receives exactly one
@@ -268,7 +250,7 @@ resource across a mod link: Watane 0.2.0 does not pipe mod-defined resources.
 package mods:agent@0.2.0;
 
 // The agent kernel (TECHNICAL 2.3). World `agent` links against host 19 with watane F-P2's
-// `agent-access` and `caller.connection` (TECHNICAL 15, S151-H; watane S172).
+// `agent-access` and `caller.connection` (TECHNICAL 15).
 
 interface sessions {
 
@@ -372,16 +354,15 @@ imports `state`, `caller`, `claude-code` (or `claude-code-shell`),
 it exports `mods:claude-code/sessions@0.2.0`. The mock exports the exact
 `mods:agent/sessions@0.2.0` interface and implements the same direct attach
 stream and awaited role turn against scripted answers. The WIT files of the
-kernel, providers and mock copy these declarations verbatim (S424-2 to -16).
+kernel, providers and mock copy these declarations verbatim.
 
-`sessions` retains its other parameters and result types; S151 changes what `start`,
-`start-in-folder`, `check` and `profiles` read (the pinned entries of 9.10)
-and lets `profiles` and `check` add the caller to `clients`. `digest` is the
+`start`, `start-in-folder`, `check` and `profiles` read the pinned entries of 9.10,
+and `profiles` and `check` add the caller to `clients`. `digest` is the
 SHA-256 of a profile's stored bytes, 64 lowercase hex. Every `manage`
 response is at most 256 KiB, `profile`'s and `offer-text`'s aside (one text,
 at most 1 MiB and 64 KiB; 9.10 "Bounds").
 
-**Async-first session lifetime (S424).** `start` and `start-in-folder`
+**Session lifetime.** `start` and `start-in-folder`
 validate and commit a new session with its first input pending, then return its
 id. `say` commits a later input. Neither call starts provider or account work.
 The owner calls `drive(session)` to run one pending turn. At most one drive
@@ -416,16 +397,16 @@ once even when a drive commits during attach. Dropping the stream removes
 only this attachment. A second attach of the owner closes its predecessor. Backpressure
 bounds the writer and ends a lagging attachment. In M2 the attachment writer checks for committed
 updates every 50 ms; the host reader stream reports drop and replacement, and bounds each write.
-Known limit (S425 R1.3): a racing duplicate `role-turn` can store a successful
+Known limit: a racing duplicate `role-turn` can store a successful
 answer before the original records a later drive failure; the first stored
 result wins for that owner and key.
 
-S424 A3.1 is fixed by S425: a duplicate arriving after a completed role
-turn's Stop commit, but before the original's finish, returns the completed
-answer instead of storing a permanent `failed`. The answer stays in the
+A duplicate arriving after a completed role turn's Stop commit, but before
+the original's finish, returns the completed answer instead of storing a
+permanent `failed`. The answer stays in the
 transcript.
 
-Known limit (S424 A3.2, accepted): if finishing a role turn is refused at the
+Known limit: if finishing a role turn is refused at the
 full state byte cap, an owner `say` into that role session before the retry
 can let the retry claim the next turn or poll `busy` until its caller gives
 up. On the claim path, `role_drive_begin` has already set `drive_active`;
@@ -485,6 +466,8 @@ entry (9.4). `too-large(u64)` carries the limit in bytes, always (9.3). `busy`: 
 
 ## 3. Component-model pipes (Watane 0.2.0)
 
+Realises: AGT-F-38, AGT-F-59
+
 Host 0.2.0 futures and streams replace the host 0.1 stream table. A linked
 or page-facing pipe carries only `future<list<u8>>`, `stream<u8>` or
 `stream<list<u8>>`, directly in a function result; this layer uses the last.
@@ -504,6 +487,8 @@ beyond its call: every action still checks owner, origin, grant and consent.
 
 ## 4. Claude Code (H2)
 
+Realises: AGT-F-17, AGT-F-18, AGT-F-19, AGT-F-20, AGT-F-21, AGT-F-22
+
 ### 4.1 The launch document
 
 JSON with `"version": 1`, parsed into a Rust type that refuses unknown
@@ -511,7 +496,7 @@ fields. Each value goes out as one `--flag=value` argument.
 
 | Field | Grammar or rule | Goes to `claude` as |
 |---|---|---|
-| `profile` | the session's kernel profile name (9.2), set by the kernel: `[A-Za-z0-9._-]{1,64}` as host 19.3 takes it; the kernel leaves the field out for a name outside it | nothing: the host uses it only in the workspace consent's words (8, "{profile}"), never as an argument (watane S95) |
+| `profile` | the session's kernel profile name (9.2), set by the kernel: `[A-Za-z0-9._-]{1,64}` as host 19.3 takes it; the kernel leaves the field out for a name outside it | nothing: the host uses it only in the workspace consent's words (8, "{profile}"), never as an argument |
 | `workspace` | a workspace id the origin client holds (8), or `scratch` for a new scratch workspace (4.6) | cwd |
 | `extra-workspaces` | workspace ids, the same rule except that `scratch` is refused | `--add-dir=` each |
 | `model` | `[A-Za-z0-9.\-\[\]]{1,64}` | `--model=` |
@@ -521,13 +506,13 @@ fields. Each value goes out as one `--flag=value` argument.
 | `tools` | names from the grant's allowlist (4.2); an absent `tools` and `[]` both mean no built-in tools | `--tools=` |
 | `allow`, `deny` | `Name` or `Name(arg)`, `arg` without parentheses, no control character anywhere; Name from the allowlist or `mcp__watane__<tool>`; no comma, space or leading `-` outside the parentheses; an allow `Bash(…)` follows the grammar below; under the shell grant no `WebFetch` allow (those come from the sandbox's domain list, 4.2) | `--allowedTools=`, `--disallowedTools=` each |
 | `mode` | `manual`, `accept-edits`, `plan`, `dont-ask` | `--permission-mode=` |
-| `ask` | bool; `true` refused under the shell grant, which has no permission prompt tool (watane S220) | `--permission-prompts=host --permission-prompt-tool=stdio`, or `--permission-prompts=none` |
+| `ask` | bool; `true` refused under the shell grant, which has no permission prompt tool | `--permission-prompts=host --permission-prompt-tool=stdio`, or `--permission-prompts=none` |
 | `pre-tool-check` | `{timeout-s: 5..120}` | the host's PreToolUse callback in `initialize` (4.5) |
 | `agent-handle` | a handle the origin client holds | `--mcp-config=/dev/fd/3` |
-| `subagents` | each exactly `{name [a-z0-9-]{1,64}, description, prompt, tools ⊆ tools, model}`; any other key is refused by name; 64 KiB in all (N9, the human, 2026-11-20: subagents stay `--agents=` flags) | `--agents=` |
+| `subagents` | each exactly `{name [a-z0-9-]{1,64}, description, prompt, tools ⊆ tools, model}`; any other key is refused by name; 64 KiB in all (subagents stay `--agents=` flags, N9) | `--agents=` |
 | `subagent-depth` | 0..3, default 1; 0 also removes `Task` | env `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` |
 | `skills` | `{name [a-z0-9-]{1,64}, files}`; paths under the skill folder, no `..`, 1 MiB in all; a `SKILL.md` that starts with `---` has strict frontmatter, below | the run folder's plugin, `--plugin-dir=` |
-| `sandbox` | the typed record of 4.2, `{enabled: true, network?: {allowedDomains: [<plain domain>, …]}}` and no other key; required with the shell grant and refused without it (a profile whose tools hold no shell tool is refused with one; an overlay whose `tools-` takes every shell tool away drops it, so the launch is one `claude-code.start` takes; S221) | the host's `--settings=`, which writes every other sandbox setting itself, `allowUnsandboxedCommands: false` among them: Claude's default is `true`, so "none of" in 4.2 means the key is written `false`, never left out (PLAN S33) |
+| `sandbox` | the typed record of 4.2, `{enabled: true, network?: {allowedDomains: [<plain domain>, …]}}` and no other key; required with the shell grant and refused without it (a profile whose tools hold no shell tool is refused with one; an overlay whose `tools-` takes every shell tool away drops it, so the launch is one `claude-code.start` takes) | the host's `--settings=`, which writes every other sandbox setting itself, `allowUnsandboxedCommands: false` among them: Claude's default is `true`, so "none of" in 4.2 means the key is written `false`, never left out |
 | `json-schema` | at most 64 KiB, valid JSON Schema | `--json-schema=` |
 | `max-turns` | 1..1000 | `--max-turns=` |
 | `max-budget-usd` | positive | `--max-budget-usd=` |
@@ -570,7 +555,7 @@ The `skills` frontmatter rule, for each file of a skill named `SKILL.md` in
 any case and any folder. Frontmatter starts with `---` and a newline at
 byte 0 (leading white space or a byte order mark before `---` is refused). It
 ends at a line `---`. Its keys are `name` and `description`, each once; an
-indented line continues the key above it and may not contain `:`; any other line is refused. Every
+indented line continues the key above it and must not contain `:`; any other line is refused. Every
 character is printable ASCII (space to `~`). A description has at most
 1,024 characters before escaping. Trim the value and each continuation
 and count one space between them, including when the `description:` value
@@ -581,13 +566,13 @@ is empty before its first continuation. Each refusal names its reason.
 | Grant | Built-in tools | Required |
 |---|---|---|
 | Claude Code (unchecked), `claude-code` | `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit`, `Skill`, `Task`, `TodoWrite` | a workspace |
-| Claude Code with shell and web (unchecked), `claude-code-shell` | the above and `Bash`, `WebFetch`, `WebSearch` | a workspace; `sandbox.enabled: true`; writes only in the workspaces; loopback denied only while no allowlisted domain names or resolves to a loopback address (V27, 14); none of `excludedCommands`, `allowUnsandboxedCommands`, `allowUnixSockets`, `allowLocalBinding`; a network allowlist of plain domain names |
+| Claude Code with shell and web (unchecked), `claude-code-shell` | the above and `Bash`, `WebFetch`, `WebSearch` | a workspace; `sandbox.enabled: true`; writes only in the workspaces; loopback denied only while no allowlisted domain names or resolves to a loopback address (probe `V27`, 14); none of `excludedCommands`, `allowUnsandboxedCommands`, `allowUnixSockets`, `allowLocalBinding`; a network allowlist of plain domain names |
 
-There are two grants (N1, the human, 2026-11-20): `claude-code`, file tools in
+There are two grants (N1): `claude-code`, file tools in
 confined folders, and `claude-code-shell`, shell and web inside Claude's
 sandbox.
 
-**The shell grant as watane S220 builds it** (host 19.3; S221 is its client).
+**The shell grant** (host 19.3; the unchecked provider is its client).
 A profile names only `sandbox.enabled: true` and, optionally,
 `sandbox.network.allowedDomains`: at most 64 plain domain names (1 to 253
 bytes, no IP address, no leading or trailing dot, labels of 1 to 63
@@ -600,10 +585,9 @@ blocked). The same list confines in-process `WebFetch`: the host writes one
 `WebFetch` allow, and the run has no permission prompt tool, so a fetch of
 any other host is denied (a redirect to another host returns its URL to
 Claude, and the next fetch needs its own rule). `WebSearch` runs on
-Anthropic's backend and reaches no host from the participant's machine (the
-deputy's ruling on S220, 2026-11-30). So a shell launch is refused with
+Anthropic's backend and reaches no host from the participant's machine. So a shell launch is refused with
 `ask: true` or with an `allow` rule on `WebFetch`. The kernel refuses each of
-these before any start and before any profile question (11, S221), and the
+these before any start and before any profile question (11), and the
 unchecked provider starts a launch whose `tools` hold `Bash`, `WebFetch` or
 `WebSearch` through `claude-code-shell.start` (10).
 
@@ -622,7 +606,7 @@ and `.husky/**`. No launch can remove them.
   --system-prompt-snapshot=off` and the host's `--settings=`. Never
   `--safe-mode`, `--bare`, `--plugin-url`, `--worktree`, `--bg`, `--cloud`,
   `--remote-control`, `--chrome`, `--ide`, `--file`, `--betas`, `auto` or a
-  bypass mode (N2, the human, 2026-11-20: `auto` stays out).
+  bypass mode (`auto` stays out, N2).
 - **Binary.** The one the participant picked in Settings, at or above the
   minimum version: the first that answers `initialize` with
   `hook_on_failure_supported` and has the protected-path symlink fixes
@@ -665,7 +649,7 @@ and `.husky/**`. No launch can remove them.
 | a line that is not valid UTF-8, not exactly one JSON object, or that has a duplicate key at the top level | the same `wrapped` item (a byte that is not UTF-8 becomes U+FFFD in `line`; the kernel keeps this `line` as it is; the `\xNN` form of 9.8 is only for bytes that reach the kernel without the host, as in its fixtures): the host decides on the parsed value, so the kernel and the host never read one line two ways |
 | any other line, known or not | the line unchanged |
 
-   **`path`** (watane S100; host 19.3 step 4): an `ask` or `check` of `Read`,
+   **`path`** (host 19.3 step 4): an `ask` or `check` of `Read`,
    `Glob`, `Grep`, `Edit`, `Write` or `NotebookEdit` carries `"path"` after
    `input`: the tool's own path input (`file_path` for `Read`, `Edit`, `Write`;
    `path` for `Glob`, `Grep`; `notebook_path` for `NotebookEdit`), resolved by
@@ -720,7 +704,7 @@ and `.husky/**`. No launch can remove them.
   recorded process groups are killed.
 - **Scratch workspace** `<home>/scratch/<random>/`, named by the host, owned
   by the origin client; a mod sees its id. It asks no consent (8): no participant folder is in it.
-  As host 19.3 "Folders" states it (watane S99; no WIT change):
+  As host 19.3 "Folders" states it:
   - **Made by the launch.** `workspace: "scratch"` makes a new one when the
     start applies; its id is `scratch:<32 hex>`.
   - **Seen in `initialized`.** The host's `initialized` item names the
@@ -759,6 +743,8 @@ and `.husky/**`. No launch can remove them.
 
 ## 5. HTTPS and accounts (H3, H6)
 
+Realises: AGT-F-23, AGT-F-24, AGT-F-25
+
 The kernel calls `watane:host/accounts@0.2.0.send("openai", request)` with a
 WASI HTTP request to `POST https://api.openai.com/v1/responses`, then awaits
 the returned `sending.response` future and reads the response body stream.
@@ -783,6 +769,8 @@ removed in the app; removing a key ends dependent judge work.
 
 ## 6. Agent tools (H4)
 
+Realises: AGT-F-26, AGT-F-27, AGT-F-55
+
 `agent-tools.open(toolsets)` returns `opening`: a consent progress stream and
 a future for one host-owned `toolset` resource. The drive task awaits the
 future; a participant's answer can therefore be pending while the kernel
@@ -799,6 +787,8 @@ Manager functions are unavailable through a toolset by default.
 
 ## 7. Transactions, durability and timers
 
+Realises: AGT-F-38, AGT-F-40
+
 Watane 0.2.0 keeps a transaction per root task. A call's writes commit when
 it returns its value; a long async turn calls `state.commit()` before its
 first external effect and after each completed state transition. A nested
@@ -808,8 +798,7 @@ a durable intent before each effect, and never retries a non-idempotent
 effect after a conflict or restart. A `state-error.conflict` causes a bounded
 read and retry of the state step; host refusal or cancellation fails closed.
 Live events become visible only after the commit of their entries (2.3,
-9.4). The host's writer keeps full durability for every commit (N4, the
-human, 2026-11-20).
+9.4). The host's writer keeps full durability for every commit (N4).
 An awaited drive checks an open owner ask and OpenAI job-slot capacity at
 50 ms intervals (2.3, 9.5). These cancellable waits neither retry nor
 duplicate an external effect.
@@ -826,14 +815,16 @@ limit or failure rather than leaving a turn running without a driver.
 
 ## 8. Consent (H6)
 
+Realises: AGT-F-28, AGT-F-29, AGT-F-30, AGT-F-31, AGT-F-56
+
 | Consent | Asked when | Kept for | Words |
 |---|---|---|---|
 | Workspace | a launch names a folder new for the origin client | as watane host 19.7 keeps it (watane Q38, open: whether the key also names the provider) | "Let {origin client} have agents work in {folder} ({profile}, through {provider})?" |
 | Account | an `accounts.send("openai", request)` new for the origin client (the `judge` account asks none: entering its key is the consent, 5) | as watane host 19.7 keeps it (watane Q38, open: whether the key also names the provider) | "Let {origin client} use your ChatGPT plan?" |
 | Toolset | `agent-tools.open` with a toolset new for the origin client | (origin client, toolset) | "Let {origin client}'s agents call: {functions}?" |
-| Profile manager (S151-H accepted, watane implementation pending) | the kernel's `manage.open` (9.10) through `agent-access.ask(manage)` (2.1), from its page | by the kernel, as `manage-lease` bound to that page connection, until the participant ends it in the app, the connection closes, or 30 minutes (9.10); the host keeps nothing | "Open {kernel}'s profile manager with the code {code}? Grant it only if your manager window shows {code}. It shows your agent profiles and which mods may use them. Each change asks you here." ({code}: the pairing code of 9.10) |
-| Profile access (S151-H accepted, watane implementation pending) | the kernel's `manage.allow` (9.10) through `agent-access.ask(allow)` (2.1), for a client and a version of a profile the client has no entry for | by the kernel, as a pinned entry of `access/<client>` (9.10); the host keeps nothing | "Let {client} start agents with {kernel}'s profile "{profile}"? It can: {reach}" ({client} and {kernel} the names watane shows for those mods, "the agent console" for `page`; {reach} as plain text, 9.10) |
-| Profile change (S151-H accepted, watane implementation pending) | the kernel's `manage.put-profile`, `adopt` or `delete-profile` (9.10) through `agent-access.ask(store)` or `ask(remove)` (2.1) | applied once by the kernel (9.10); the host keeps nothing | "Save {kernel}'s profile "{profile}"? It can: {reach}. Changed: {fields}" (or "New profile", "Adopted from an offer; watane does not say which mod offered it"); "Delete {kernel}'s profile "{profile}"?" |
+| Profile manager | the kernel's `manage.open` (9.10) through `agent-access.ask(manage)` (2.1), from its page | by the kernel, as `manage-lease` bound to that page connection, until the participant ends it in the app, the connection closes, or 30 minutes (9.10); the host keeps nothing | "Open {kernel}'s profile manager with the code {code}? Grant it only if your manager window shows {code}. It shows your agent profiles and which mods may use them. Each change asks you here." ({code}: the pairing code of 9.10) |
+| Profile access | the kernel's `manage.allow` (9.10) through `agent-access.ask(allow)` (2.1), for a client and a version of a profile the client has no entry for | by the kernel, as a pinned entry of `access/<client>` (9.10); the host keeps nothing | "Let {client} start agents with {kernel}'s profile "{profile}"? It can: {reach}" ({client} and {kernel} the names watane shows for those mods, "the agent console" for `page`; {reach} as plain text, 9.10) |
+| Profile change | the kernel's `manage.put-profile`, `adopt` or `delete-profile` (9.10) through `agent-access.ask(store)` or `ask(remove)` (2.1) | applied once by the kernel (9.10); the host keeps nothing | "Save {kernel}'s profile "{profile}"? It can: {reach}. Changed: {fields}" (or "New profile", "Adopted from an offer; watane does not say which mod offered it"); "Delete {kernel}'s profile "{profile}"?" |
 
 - **Origin client:** the page's mod for a page call; the mod of the handle
   for an agent's call; for an item, job or timer, the origin of the call that
@@ -858,6 +849,8 @@ limit or failure rather than leaving a turn running without a driver.
   only the app's answer authorizes (9.10, "The manager's authority").
 
 ## 9. The kernel (M2)
+
+Realises: AGT-F-1, AGT-F-2, AGT-F-3, AGT-F-4, AGT-F-5, AGT-F-6, AGT-F-7, AGT-F-8, AGT-F-9, AGT-F-10, AGT-F-11, AGT-F-12, AGT-F-13, AGT-F-14, AGT-F-15, AGT-F-16, AGT-F-36, AGT-F-37, AGT-F-41, AGT-F-42, AGT-F-43, AGT-F-44, AGT-F-54, AGT-F-57, AGT-F-58, AGT-F-59, AGT-F-60
 
 ### 9.1 State
 
@@ -894,7 +887,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | Key | Value |
 |---|---|
 | `profile/<name>` | a profile (9.2) |
-| `access/<identity>` | since S151, a JSON array of pinned entries `{"profile", "digest", "rev"}`, at most 64, written only as 9.10 says; a name is allowed only while its entry holds: its digest and `rev` are the stored profile's and the profile is not stale (9.10), and any other value, an array of names included, is unreadable. The rest of this cell names an entry's profile as "the profile names". Before S151: a JSON array of the profile names this client may use. `<identity>` is the caller's identity as `caller.identity()` gives it (2.1). An absent or unreadable value (since S151: not a JSON array of pinned entries, 9.10) allows none: fail closed, with one exception, the console's first run (S35): for the identity `page` only, an absent `access/page` allows the built-in profile `scratch` and nothing else (an unreadable one still allows none). `profile/scratch` absent reads as the built-in `{"backend":"claude","partial":true,"ask":true}`: Claude's default model, no built-in tools, mode `manual` with its asks sent to the owner (`ask: true`, 4.1: without it the host denies every `can_use_tool` at once and pushes no ask, host 19.3; S36), no allow rule, in a scratch workspace by default (4.6), which is less than any profile the participant can make: with no built-in tool and no `agent-handle`, `claude` has no tool to ask about, and every allow is the owner's own answer to one call. The first-run allowance covers only that built-in: a stored `profile/scratch` is a profile like any other and needs `access/page` to list it (S35 adversary), and a stored `access/page` replaces the allowance `start` and `check` (2.3) check it before they read `profile/<name>` and refuse a name not listed with one refusal `{field: "profile"}` and one reason, whether or not the profile exists, so a client learns nothing about profiles it may not use (a listed name with no profile is refused `{field: "profile", reason: "no such profile"}`; `check` takes the profile by name, and an OpenAI profile without a model is refused `{field: "model"}`). `profiles()` lists the names the caller may use in this key's order, at most 64, each with the `backend` (default `claude`) and `model` of its stored profile, a name with no stored profile left out; it reads this key and at most 64 `profile/` keys, and for `page` with no `access/page` it lists the built-in `scratch`. A child session's profile needs no separate entry (9.7). Each call that gives a session more work reads it again (9.7, "Revoking") |
+| `access/<identity>` | a JSON array of pinned entries `{"profile", "digest", "rev"}`, at most 64, written only as 9.10 says; a name is allowed only while its entry holds: its digest and `rev` are the stored profile's and the profile is not stale (9.10), and any other value, an array of names included, is unreadable. The rest of this cell names an entry's profile as "the profile names". `<identity>` is the caller's identity as `caller.identity()` gives it (2.1). An absent or unreadable value (not a JSON array of pinned entries, 9.10) allows none: fail closed, with one exception, the console's first run: for the identity `page` only, an absent `access/page` allows the built-in profile `scratch` and nothing else (an unreadable one still allows none). `profile/scratch` absent reads as the built-in `{"backend":"claude","partial":true,"ask":true}`: Claude's default model, no built-in tools, mode `manual` with its asks sent to the owner (`ask: true`, 4.1: without it the host denies every `can_use_tool` at once and pushes no ask, host 19.3), no allow rule, in a scratch workspace by default (4.6), which is less than any profile the participant can make: with no built-in tool and no `agent-handle`, `claude` has no tool to ask about, and every allow is the owner's own answer to one call. The first-run allowance covers only that built-in: a stored `profile/scratch` is a profile like any other and needs `access/page` to list it, and a stored `access/page` replaces the allowance `start` and `check` (2.3) check it before they read `profile/<name>` and refuse a name not listed with one refusal `{field: "profile"}` and one reason, whether or not the profile exists, so a client learns nothing about profiles it is not allowed to use (a listed name with no profile is refused `{field: "profile", reason: "no such profile"}`; `check` takes the profile by name, and an OpenAI profile without a model is refused `{field: "model"}`). `profiles()` lists the names the caller may use in this key's order, at most 64, each with the `backend` (default `claude`) and `model` of its stored profile, a name with no stored profile left out; it reads this key and at most 64 `profile/` keys, and for `page` with no `access/page` it lists the built-in `scratch`. A child session's profile needs no separate entry (9.7). Each call that gives a session more work reads it again (9.7, "Revoking") |
 | `adopted/<offer id>` | `{content hash, content}`: an adopted skill offer (9.2). An adopted profile offer is a `profile/<name>` with a link in `profiles` (9.10) |
 | `profiles` | the profile manager's index (9.10): a JSON array of at most 256 `{name, digest, rev, bytes, offer?: {name, digest}, stale?, gone?}` of at most 448 bytes each, in the order stored; `digest` and `bytes` are the stored profile's, `rev` the count of granted `store` answers for the name; written only by the answer to a `store` or `remove` question and by `manage.offers` (the stale and gone flags) |
 | `clients` | the identities the participant may allow (9.10): a JSON array of at most 64, in the order of their first `profiles` or `check` call; `page` and `agent:` identities never in it |
@@ -906,7 +899,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `key/<owner>/<key>` | `<owner>` is written percent-encoded as one path segment (`%` to `%25`, then `/` to `%2F`), because identities contain `/` (2.1) and the raw form is not one key per (owner, key). The value is `{call, owner, session?, value}`: `call` is `start`, `say` or `answer`; `session` the session a `say` or `answer` acted on; `value` the result returned. The result of the first call with that key that changed something; kept after a delete. A call that fails and changes nothing (any error of 2.3: `busy`, `queue-full`, `quota`, `too-large`, `refused`, `paused`, ...) is not kept, so a retry with the same key can succeed. The same key with another call kind, owner or session is refused, one refusal `{field: "key"}`; a kept result is never overwritten |
 | `session/<id>` | the session record (9.3) |
 | `page-origin` | the installed mod identity reported by the reserved page-origin timer (9.5); absent until the host supplies it |
-| `next-id` | the decimal number of the next session id `s<n>` (the WASM wrapper's `new_id`, S32-2): one write per new id; absent reads as 1 |
+| `next-id` | the decimal number of the next session id `s<n>` (the WASM wrapper's `new_id`): one write per new id; absent reads as 1 |
 | `owner/<owner>/<n>` | page n of the owner's session ids, a JSON array of at most 256; `<owner>` percent-encoded as in `key/` above. `start` adds the id to the first page with room (by the page counts of `quota/<owner>`), opening page `pages.len()` when none has room; the record's `owner-page` names its page, so `delete` reads only that page; an emptied page is deleted and its count stays 0. `list` reads the pages in order. The per-owner session cap (9.3 Quota, default 64) bounds the pages: one page by default |
 | `queue/<id>` | `{next, inputs: [{n, input}]}`: the session's queued inputs (9.3), apart from the record; `input` is the input JSON as a string, `next` the number the next input takes. An emptied queue keeps `next`, so a number is never used twice in one session |
 | `entries/<id>/<n>` | chunk n of the transcript: at most 256 entries and at most 64 KiB, or exactly one entry when that entry is over 64 KiB (an entry is at most 256 KiB, 9.4); an append that would take the last chunk past 64 KiB starts a new chunk, so an append rewrites at most 64 KiB plus the entry and earlier chunks are never rewritten; the session record's `chunks` lists the first index of each, so a read starts at the right chunk without reading the ones before |
@@ -929,7 +922,7 @@ A profile holds the launch fields of 4.1 that are not chosen per session
 is the kernel's, its own name), plus
 `backend` (`claude` or `openai`), `toolsets`, `delegates` (profile names),
 `max-tool-errors`, `max-tokens`, `ask-expiry` and `subagent-limits`.
-Stage F accepts `delegates` and `subagent-limits` only on OpenAI profiles.
+The kernel accepts `delegates` and `subagent-limits` only on OpenAI profiles.
 `subagent-limits` (it limits OpenAI child sessions, not Claude subagents, 9.7) is an object with optional `live` (1..20, default 4)
 and `depth` (only 1, the default). Depth counts edges from the root. Other
 values and unknown keys are refused by field. Neither field can be set
@@ -958,7 +951,7 @@ permission mode), `system-prompt` (replaces the instructions); any other key
 is "not an overlay field".
 
 No profile field reads workspace instructions (`AGENTS.md`, `CLAUDE.md`)
-(N7, the human, 2026-11-20); an opt-in profile field is later
+(N7); an opt-in profile field is later
 (`FUNCTIONAL.md` section 5).
 
 Compilation: profile, then adopted offers it names, then the overlay; then the
@@ -993,7 +986,7 @@ as a detached task. Stop still commits
 
 
 Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `backend`, `title`,
-`workspace`, `requested-folder` (the launch path of a picked folder, for display and retry before initialization), `folder` (the workspace's own folder: the `cwd` of the first provider `system/init`, kept once when it is a plain absolute folder, 4.6; absent until then), `init-seen` (true once the first `system/init` was read: only that one sets `folder`, S36 r1), `claude-uuid`, `parent?`, `task-call?` (on a child: the root's `task` call id while its delegated first turn is outstanding, 9.7), `children`, `turn`,
+`workspace`, `requested-folder` (the launch path of a picked folder, for display and retry before initialization), `folder` (the workspace's own folder: the `cwd` of the first provider `system/init`, kept once when it is a plain absolute folder, 4.6; absent before it), `init-seen` (true once the first `system/init` was read: only that one sets `folder`), `claude-uuid`, `parent?`, `task-call?` (on a child: the root's `task` call id while its delegated first turn is outstanding, 9.7), `children`, `turn`,
 `boot` (the generation of the session's last restart step, or of its creation; "Restart" below), `owner-page` (the `owner/<owner>/<n>` page that lists it, 9.1), `bytes` (the bytes of the session's keys other than its record, 9.3 Quota, so `delete` frees them without reading them), `active-page` (the `active/` page that lists the session, absent when it is not listed; 9.1),
 `allows`
 (session allows `{id, tool, key}`, 9.6), `owed-idles` (the `idle` lines `claude` still owes for turns `interrupt` ended, below; absent when 0), `pending-answers` (Claude asks the kernel answered itself that the host has not yet closed: `{ask id: {i, toolCallId, kind, outcome, by, for?, reason?, input?}}`, the pending answers of 9.8 rule 4; `toolCallId` is the ask's call, kept so a later ask on the call is compared without reading every ask (9.8); `input` is the changed input an `allow` carried (2.3), shown in the decision entry and not counted in the 1 KiB; `i` and `kind` are the ask entry's index and its `ask` or `check`, so the decision entry can repeat the ask, and follow the kind rules of 9.8 rule 4, after a restart without the adapter; kept in the record so they survive a restart, charged as control records, 9.3),
@@ -1013,7 +1006,7 @@ inputs and 2 MiB in all, counted in stored bytes: each input as the JSON string 
 | `children` | live delegation only, at most 20 child ids (the originating `toolCallId` is the child's `task-call`, and the root's open call is `child {session}` in its loop state, 9.5), charged to the record byte cap; a finished child leaves the list, its id stays in the parent's transcript (9.7) | – |
 | `allows` | at most 64 session allows and 64 KiB in all, each at most 1 KiB (its tool and key) | an answer `for: session` is refused `too-large(65536)`; the ask stays open |
 | `chunks` | 16 384 chunk starts, 8 bytes each (u64), so 128 KiB of the 512 KiB record | the session is at its quota: the turn ends `stopped {limit: quota}` and new input is refused `quota` |
-| `overlay` | the overlay `start` was given, kept when it narrows anything, so a later launch (a new provider resource after idle release, provider loss or restart) narrows as the first did (4.1, 9.2; S35). A later launch is compiled and checked as `start` is (9.2 compilation and the refuse table, `check(profile, kept overlay)`): any refusal refuses the call that needed it (`say`, `interrupt` with a replacement) `refused(<the refusals>)`, and it writes nothing and starts no drive (S35 adversary) | the record's 512 KiB: `start` is refused `too-large` |
+| `overlay` | the overlay `start` was given, kept when it narrows anything, so a later launch (a new provider resource after idle release, provider loss or restart) narrows as the first did (4.1, 9.2). A later launch is compiled and checked as `start` is (9.2 compilation and the refuse table, `check(profile, kept overlay)`): any refusal refuses the call that needed it (`say`, `interrupt` with a replacement) `refused(<the refusals>)`, and it writes nothing and starts no drive | the record's 512 KiB: `start` is refused `too-large` |
 | `deadlines` | 64 | – (an open ask past the 61st is denied `timers`, below) |
 | `open` | one per open ask or check, with `{id, kind, i, toolCallId, expires-at?}`. An ask with a kernel deadline (the OpenAI loop's, `ask-expiry`) is bounded by `deadlines` (a 62nd is denied `timers`); a Claude ask or check takes no kernel deadline. At most 64 open asks and checks, the pending answers counted in (`open` + `pending-answers` <= 64); past it the ask is denied at once, `by: kernel`, reason `busy`, its ask and decision entries written in that call and a `Request::Answer` deny sent, so `cancel`, R4 and `ended` write at most 64 decisions in one call | – |
 | `pending-answers` | 64 (one per Claude ask the kernel answered that the host has not closed), each at most 1 KiB without `input` (the decision's input is bounded by the record's 512 KiB: a pending allow that would push the record past 512 KiB is refused `too-large(524288)` and writes nothing) | the kernel sends no further answer to a Claude ask of the session until one closes: the owner's `answer` is refused `busy` (2.3), and a session allow or the "no owner attachment" deny leaves the ask open for the host to close at its `expires-at` (4.5) |
@@ -1055,7 +1048,7 @@ The body of a `turn` entry (9.4) and the `state` of a `turn` item (9.4, "The
 wire") are this JSON; the entry has no `activity`.
 
 - `start` and `say` and `answer` check `key/<owner>/<key>` first: the key kept for another call kind, owner or session is refused, one refusal `{field: "key"}`, and a kept result is never overwritten (9.1).
-- An input whose first text block starts with `/` after white space (4.5's rule and its white space, host 19.3) is refused at `start`, `say` and an `interrupt` replacement, one refusal `{field: "input", reason: "slash-command"}`, before any write: the host would refuse the write to `claude` after the call committed, and the turn would never end (S35 user-sim, case 11).
+- An input whose first text block starts with `/` after white space (4.5's rule and its white space, host 19.3) is refused at `start`, `say` and an `interrupt` replacement, one refusal `{field: "input", reason: "slash-command"}`, before any write: the host would refuse the write to `claude` after the call committed, and the turn would never end (case 11).
 - `say` while `running` or `waiting` queues; `queue-full` past 32 inputs or 2 MiB. On `paused` with no `until`, `say` resumes (starts the turn); on a timed pause it queues. `say` reads `access/` again, whether it starts a turn or queues (9.7, "Revoking"). `queued`
   lists the queue; `unqueue` removes one input not yet taken, and refuses
   (`unknown-input`) one that is gone. Each change pushes `{"type":"queue",
@@ -1097,7 +1090,7 @@ wire") are this JSON; the entry has no `activity`.
   no time (the next `say` resumes it, as after retries ran out); an idle
   release, the provider resource released at once. Nothing waits for a timer
   slot. The checked provider's judge timers (10) are the provider's own 256,
-  for at most 8 sessions' streams: unchanged. As built (S26): the `idle`
+  for at most 8 sessions' streams: unchanged. The `idle`
   deadline (`now` + 10 minutes) is set when a Claude turn moves into `idle`
   while the session holds a live provider resource (not by `cancel`, which
   releases at once, nor by an end that starts the next queued input), and
@@ -1105,9 +1098,7 @@ wire") are this JSON; the entry has no `activity`.
   (`slots.timers`, `quota/<owner>` `timers`) follow the record: a session
   holds a counted timer while its `deadlines` is not empty. A firing with
   no due deadline changes nothing but the timer: it sets it again for the
-  earliest deadline (a deadline over 30 days ahead, 7). Until stage D, a due
-  deadline of a later stage (`ask`, `retry`, `resume`) stays and keeps its count but arms no
-  timer: the timer is set for the earliest deadline still in the future. A session firing cannot fail, as the restart
+  earliest deadline (a deadline over 30 days ahead, 7). A session firing cannot fail, as the restart
   firing (R2): one whose restart step (R6) fails still sets the timer again (for the earliest
   deadline in the future, else after the idle delay) and charges what the step wrote, and a firing
   charges what it wrote past the reserve too; the next call on the session does its step.
@@ -1125,7 +1116,7 @@ wire") are this JSON; the entry has no `activity`.
   running turn ends `stopped {limit: quota}`, written from the reserve. Only a
   `delete` frees bytes (kept keys stay). A `role-turn` refused at the owner's stored-session cap returns `unavailable` with leading `session-limit` (12). Byte and account quota refusals remain `unavailable` without that code. The 64 MiB per owner stays a kernel
   setting; with the 224 MiB account it can be set higher without one owner
-  taking the reserve. As built (S25):
+  taking the reserve.
   - *Bytes.* A key costs its name's bytes plus its value's. Charged to the
     owner of the session a call acts on (the caller for `start`): `session/`,
     `queue/`, `entries/`, `wire/`, `loop/`, `skills/`, `skill-revisions/` and `adapter/` of its sessions,
@@ -1135,13 +1126,12 @@ wire") are this JSON; the entry has no `activity`.
     in bytes of each charged key it writes or deletes to `quota/<owner>` and
     `quota`, and that of a session key other than the record to the record's
     `bytes`; `live/<id>/check` is charged to the owner and account only, and
-    clearing that display key returns its charge. During an upgrade, a pending check can be refunded twice; the display key is temporary and the account charge can be understated by those bytes (S471 R3.2). A call that changes no
+    clearing that display key returns its charge. During an upgrade, a pending check can be refunded twice; the display key is temporary and the account charge can be understated by those bytes. A call that changes no
     charged byte writes neither account. A `delete` frees the record and its
     `bytes` without reading the chunks.
   - *Past.* An owner is past its quota when its sessions are at the cap (for a
     new session) or its bytes are at or over its cap; the account is past when
-    its bytes are at or over 224 MiB. Each is read before the call writes (as built (S28):
-    the flag lives only in the accounts the call read, never between calls), so
+    its bytes are at or over 224 MiB. Each is read before the call writes (the flag lives only in the accounts the call read, never between calls), so
     a call that starts below a cap may end over it by its own writes (at most
     one input and what it records); the next call finds it past. No call
     takes the account past 256 MiB: one that would fails `quota` and, as
@@ -1149,7 +1139,7 @@ wire") are this JSON; the entry has no `activity`.
     the ceiling, since each ends a turn or closes a session's work and frees
     what it holds: a firing of the restart pass, provider event pipe closure, `cancel`, `interrupt` without a replacement, and a provider
     item while past (among them the one that ends the turn `stopped {limit:
-    quota}` and sends provider `interrupt`). As built (S29): what they
+    quota}` and sends provider `interrupt`). What they
     wrote, even a restart step that failed, is charged to both accounts and
     the record's `bytes`, and what they write is bounded in bytes: at most 64
     decisions and one `turn` entry beyond the record and the keys they
@@ -1233,9 +1223,9 @@ wire") are this JSON; the entry has no `activity`.
     | Backend, state | Becomes |
     |---|---|
     | Claude, `running` or `waiting` | each open ask or check is decided `deny`, `by: kernel`, reason `restart` (a Claude ask has no kernel deadline, 9.6; it expires only at the host, 4.5), and each ask with a pending answer is decided with that answer (9.8 rule 4); the turn becomes `unknown` (written as a `turn` entry and pushed) and the session leaves `active/`; the queue is kept. A tool call that was streamed but has no `tool` entry gets none: it ran inside `claude`, whose process is gone, and the kernel stores no open calls; the `unknown` turn entry after it ends the turn |
-    | OpenAI child, `paused` | drop and cancel its `resume` deadline, set the loop idle and the turn `unknown`, and leave the queue and transcript for explicit owner continuation (R5). This holds for every child, also one whose delegated call resolved long before (intended: a child resumes only on its owner's word after a restart, S134, P1.8 of S132) |
+    | OpenAI child, `paused` | drop and cancel its `resume` deadline, set the loop idle and the turn `unknown`, and leave the queue and transcript for explicit owner continuation (R5). This holds for every child, also one whose delegated call resolved long before (a child resumes only on its owner's word after a restart) |
     | Other `paused` sessions | unchanged; its `resume` deadline and timer are kept (7). Only the OpenAI loop writes `paused` (9.5); 9.8 gives nothing for a Claude rate limit, so a slice that adds one adds its row here |
-    | OpenAI, `running` (loop `requesting`, `ready` in the FIFO or not, `retrying` or `tools`) or `waiting` (a tool approval open) | the turn stops: each open ask is decided `deny`, `by: kernel`, reason `restart`, and its `ask` deadline goes; every open job and every `pending` call gets `aborted`, except an allowed call (open or `pending`) of a tool described `idempotent`, which is kept in `loop/<id>.calls` as `reissue` (case 22); the `retry` deadline goes; the loop goes to `idle` and the turn becomes `unknown` (written as a `turn` entry and pushed), with the transcript up to the last finished message, and the session leaves `active/`; the queue is kept. A `stopped {quota}` that recording the aborts gives stays. The step makes no model request, no toolset operation (open, describe or call) and no consent for it, whatever origin runs it (the pass runs under another owner's call); cancelling a stale timer is housekeeping it may do. An OpenAI turn does not continue by itself after a restart: a known limit (the deputy's cut, 2026-11-25); the owner's next message runs the kept calls again under their keys (9.5 "After a restart", S180). A message finished in the window between its transcript entry and `response.completed` when the host restarts is shown but is not in the model's history; the owner can repeat it: a known limit (the deputy, r4 F4.3) |
+    | OpenAI, `running` (loop `requesting`, `ready` in the FIFO or not, `retrying` or `tools`) or `waiting` (a tool approval open) | the turn stops: each open ask is decided `deny`, `by: kernel`, reason `restart`, and its `ask` deadline goes; every open job and every `pending` call gets `aborted`, except an allowed call (open or `pending`) of a tool described `idempotent`, which is kept in `loop/<id>.calls` as `reissue` (case 22); the `retry` deadline goes; the loop goes to `idle` and the turn becomes `unknown` (written as a `turn` entry and pushed), with the transcript up to the last finished message, and the session leaves `active/`; the queue is kept. A `stopped {quota}` that recording the aborts gives stays. The step makes no model request, no toolset operation (open, describe or call) and no consent for it, whatever origin runs it (the pass runs under another owner's call); cancelling a stale timer is housekeeping it may do. An OpenAI turn does not continue by itself after a restart: a known limit; the owner's next message runs the kept calls again under their keys (9.5 "After a restart"). A message finished in the window between its transcript entry and `response.completed` when the host restarts is shown but is not in the model's history; the owner can repeat it: a known limit (the deputy, r4 F4.3) |
     | `idle`, `unknown`, `resume-lost` (not listed; reached only by R6) | each Claude ask or check still open or pending (left by an `unknown` `ask-resolved`, or an `interrupt` that `claude` did not follow with `control_cancel_request`) is closed as in the Claude row above, in every state (as built), `restart` for an open one and its answer for a pending one, the turn kept; then only the stale keys go; a Claude session's provider routing token of an older boot is invalid, so its next `drive` obtains a new provider resource and resumes with `session {resume}` (`persist: false`: a fresh session), as after the idle release; no slot count is decremented for it (R1 zeroed older-boot reservations) |
 
     A restarted OpenAI parent aborts its outstanding `task` calls with the
@@ -1290,7 +1280,7 @@ An entry is JSON:
 | `tool` | an ACP ToolCall with its final status: `{"toolCallId","title","kind"?,"status","content"?,"locations"?,"rawInput"?,"rawOutput"?}`; output cut to 64 KiB, marked |
 | `ask` | the ask, below; later a decision entry that repeats it |
 | `allow` | `{"id":"<allow id>","tool":"<tool>","key":"<scope key>","reach":"<rule>","given":true\|false,"by":"<who>"}`: a session allow given or taken back (9.6); `reach` is the one its ask showed, `<tool>(<key>)` |
-| `verdict` | `{"on":"<ask id>"\|"input"\|"breaker","toolCallId":"<id>"?,"outcome":"safe"\|"unsafe"\|"unsure","reasons":[…],"by":"<provider>","denials-in-a-row":<n>?}`; `toolCallId` when `on` is an ask or check; `on` is `input` for the provider's `launch` and `input/<n>`, `breaker` for the breaker's item (10). An `unsafe` or `unsure` verdict on an input ends the turn `idle {failed {error: judge}}` (10 steps 4, 5). On a later input the queue advances as at any turn end; on `launch` it does not, and the kernel closes that provider resource at the verdict (its open asks closed and slot freed): a queued input stays queued, and a later `drive` obtains a new provider session (S127 r2 F2.2, r3 F3.1) |
+| `verdict` | `{"on":"<ask id>"\|"input"\|"breaker","toolCallId":"<id>"?,"outcome":"safe"\|"unsafe"\|"unsure","reasons":[…],"by":"<provider>","denials-in-a-row":<n>?}`; `toolCallId` when `on` is an ask or check; `on` is `input` for the provider's `launch` and `input/<n>`, `breaker` for the breaker's item (10). An `unsafe` or `unsure` verdict on an input ends the turn `idle {failed {error: judge}}` (10 steps 4, 5). On a later input the queue advances as at any turn end; on `launch` it does not, and the kernel closes that provider resource at the verdict (its open asks closed and slot freed): a queued input stays queued, and a later `drive` obtains a new provider session (r3 F3.1) |
 | `turn` | the turn JSON of 9.3 without `activity` |
 | `child` | `{"session":"<child id>","toolCallId":"<parent call id>"}`; one entry in the parent's transcript when the child starts (9.7) |
 | `compaction` | `{"tokens-before":<n>?}` |
@@ -1339,7 +1329,7 @@ Claude ask the host resolved: `reason` is the host's `by`, `expired` or
 `outcome` differs from its pending answer, has no `reason`, 9.8). Repeating the ask lets a page that starts at the decision show
 the card.
 
-**The short decision** (S29). A decision written while the owner or the
+**The short decision.** A decision written while the owner or the
 kernel's account is past (9.3 "Past"; counted at the decision's write, with
 the bytes the call has written so far, so a call that crosses the cap writes
 the decisions after the crossing short) does not repeat the ask. Its body is
@@ -1385,14 +1375,14 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   whole entry or part, and paging always makes progress. No content is cut by
   this rule (tool output stays cut at 64 KiB, as before).
   A joined group reads as `read` reads a stored line at its last part's
-  place: it takes that place's `i`, and any `i` in the joined text is ignored
-  (S14). A joined text that is not JSON, not an object, of an unknown kind or
-  of a newer `v` is `unreadable` with that `i` and the joined text as `raw`
-  (S14). A joined whole of kind `part` is `unreadable` (S19). A stored `part`
+  place: it takes that place's `i`, and any `i` in the joined text is ignored.
+  A joined text that is not JSON, not an object, of an unknown kind or
+  of a newer `v` is `unreadable` with that `i` and the joined text as `raw`.
+  A joined whole of kind `part` is `unreadable`. A stored `part`
   line, read alone, is still a `part`. A last part with no whole-number `i`
   never comes from `read` or replay, which give every line one; the joiner
   then yields the whole as parsed, and drops a whole of kind `part`, since an
-  `unreadable` entry needs an `i` (S19).
+  `unreadable` entry needs an `i`.
 - Reading an entry of an older `v` upgrades it in memory; an unknown `kind`
   or newer `v` reads as `{"kind": "unreadable", "raw": …}`. An `unreadable`
   entry is `{"v":<its v>,"i":<i>,"kind":"unreadable","at":<at>?,"raw":<the
@@ -1459,7 +1449,7 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   as a completed entry; reattachment reads the durable entry again.
   The unchecked provider's event stream still uses its existing direct pipe;
   its retained session on a quiet dropped kernel reader remains a separate
-  limit (S424 r1 A1.1).
+  limit.
 - **Chunk reads.** A `read` page (at most 256 entries and 2 MiB) reads at
   most one chunk per entry it returns, plus the partial chunk at each end:
   at most 258 chunks and at most 2 MiB + 320 KiB (a partial 64 KiB chunk at
@@ -1469,12 +1459,12 @@ id leaves `open` or `pending-answers` (as an `ask-resolved` does, 9.8 rule
   charged to the owner (7, "A call commits whole"; 9.3, Quota).
 - **No partial replay.** A message still being written is not replayed: its
   text so far lives only in the deltas already sent, and keeping it would cost
-  a state write per delta (V6). A client that attaches mid-message drops that
+  a state write per delta (probe `V6`). A client that attaches mid-message drops that
   message's later deltas and shows it whole when its entry arrives.
 - Live updates are ACP `SessionUpdate`s (v1), each with `_meta.watane.i` when
   it finishes an entry. The wire is ACP v1; the kernel adds its own entry ids
   (`_meta.watane.i`), turn state (`turn`) and replay end (`synced`); ACP v2 is
-  not used (N6, the human, 2026-11-20).
+  not used (N6).
 - Besides the entries, these go out live under `_meta.watane` and are not
   stored: `{"type":"turn"}` with every change of the turn state (9.3),
   `{"type":"queue"}` (9.3), and `{"type":"usage",…}` when the adapter has a sample (9.5, 9.7).
@@ -1496,16 +1486,16 @@ In the `queue` item, `input` is the input's JSON as a string (2.3
 - An ACP v1 `SessionUpdate` carries `_meta.watane.at` (ms, the kernel's clock
   when it adapted the line) on every live update, and `_meta.watane.i` on the
   update that finishes an entry (`message`, `tool`). A user `message`, which
-  has no live update, goes out as its `entry` item (S35 user-sim). The
+  has no live update, goes out as its `entry` item. The
   update that finishes an agent `message` carries the whole message, not a last delta: a client replaces
   the text it streamed for that message with it (so a client that attached
-  mid-message shows it whole, and nothing is doubled; S35).
+  mid-message shows it whole, and nothing is doubled).
 - An entry with no ACP form (`ask`, `allow`, `verdict`, `turn`, `compaction`,
   `child`, `unknown`, `part`) goes out as an `entry` item, live and in replay. In
   replay every entry goes out as an `entry` item; a client also accepts a bare
   entry object. An ask goes out once, as its `entry` item: there is no separate
   `ask` update.
-- `synced` ends the replay (accepted limit, S35: the Claude kernel does not set `writing` yet, since knowing that a message is being written would cost a state write on a delta-only item call, which case 56 and P09 rule out; an attach mid-message shows the turn's activity, Working, until the message's entry arrives; `kernel/tests/it/regress_s35.rs` `regress_s35_attach_mid_message_says_writing` keeps it, ignored, for the product owner). `writing` is true when a message was being written
+- `synced` ends the replay (accepted limit: the Claude kernel does not set `writing` yet, since knowing that a message is being written would cost a state write on a delta-only item call, which case 56 and P09 rule out; an attach mid-message shows the turn's activity, Working, until the message's entry arrives; `kernel/tests/it/regress_s35.rs` `regress_s35_attach_mid_message_says_writing` keeps it, ignored, for the product owner). `writing` is true when a message was being written
   at the attach (18.3, "Writing…"), absent otherwise.
 - Right after `synced`, before any live update, `attach` pushes the current
   `turn` item, the `queue` item, the current `usage` sample when there is one, and
@@ -1569,7 +1559,7 @@ usage limit can retain its old `drive-active` claim across a host restart.
 the paused turn does not resume automatically. This is a liveness limit,
 requiring both a usage pause and a restart, not authority to start work in
 another owner's call. Undo: reconcile the old claim on restart and allow the
-owner's next drive to take the recorded pause when it is due (S424 r1 A1.4).
+owner's next drive to take the recorded pause when it is due.
 
 At most eight model requests run across the kernel, four per origin client;
 a new drive beyond either cap returns `busy` naming the cap, without waiting.
@@ -1589,7 +1579,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   does not parse disables its tool. A tool that no rule names asks.
 - Matching for OpenAI: tool names, with `*` and `?` globs over names;
   path rules and `Name(arg)` rules are refused by the profile check.
-  Settled by S40-4: the name of a
+  The name of a
   rule may hold `*` and `?` (`notes_*`); it is replaced by the described
   tools whose names it matches before the rules compile, and the profile
   check accepts such a rule for `backend: "openai"` (the allowlist of Claude's
@@ -1615,7 +1605,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   An ask already open when the reader detaches waits for reattach or the host's
   deadline while its drive lives (AGT-F-59); detach alone ends only that reader.
 - For Claude, rules went in as flags; the broker sees only asks. The kernel's own answer to a Claude ask (the owner's, a session allow, the "no owner attachment" deny above) is kept as a pending answer; its decision entry is written when the ask closes (9.8 rule 4). A session holds at most 64 open asks and checks with the pending answers counted in (9.3); an ask past that is denied at once, `by: kernel`, reason `busy`.
-- **Session allows: scope keys** (the human, 2026-11-21: "Session allows
+- **Session allows: scope keys** (the human's words: "Session allows
   use a scope key per tool: a pure scope function turns a call's input into
   the smallest part that decides what it can reach and that a person can
   judge at a glance (Bash: the exact command; file edits: the workspace folder; a
@@ -1628,7 +1618,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   key or none`, pure, in `kernel/src/broker.rs`; the table below is the whole
   list, and a tool it does not name has none. The kernel computes the key
   when it stores a Claude ask, from that ask's `input` (the input that will
-  run) and, for a file tool, its `path` under the record's `folder` (S36),
+  run) and, for a file tool, its `path` under the record's `folder`,
   and shows it on the ask as `reach` (9.4): `<Tool>(<key>)`, or the
   bare `<Tool>` for an empty key. An answer `{allow, for: session}` stores
   the pair (tool, key) in the session's `allows`. A later ask is answered
@@ -1641,7 +1631,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
 
   | Tool | Input keys it knows | Key |
   |---|---|---|
-  | `Bash` | `command`, `description`, `timeout`, `run_in_background` | the exact command; then `; timeout=<n>` and `; run_in_background=<true\|false>` when the input has them (pinned, S33) |
+  | `Bash` | `command`, `description`, `timeout`, `run_in_background` | the exact command; then `; timeout=<n>` and `; run_in_background=<true\|false>` when the input has them (pinned) |
   | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Read`, `Glob`, `Grep` | the fields of that tool's input (below), and the ask's `path` | the workspace folder, `<ws>/**` |
   | `WebFetch` | `url`, `prompt` | `domain:<host>`, the URL's host after one parse |
   | `Skill` | `skill`, `args` | the skill's name |
@@ -1653,10 +1643,10 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   `mcp__watane__<tool>` until that tool names its own key (14). An input
   with a key the tool's scope function does not know gets no key (file
   tools too: the `_host` key that `claude` adds to run a tool on an attached
-  machine, PLAN S33 RISK 1), as does any value outside the rules below.
+  machine), as does any value outside the rules below.
   **Stage B's host** (15): the file keys need the path that runs, symlinks
   resolved, before the key is computed (a link `<ws>/l -> /etc` would
-  otherwise put `/etc` under `<ws>/**`). Since watane S100 the host gives
+  otherwise put `/etc` under `<ws>/**`). The host gives
   each file-tool `ask` and `check` item a top-level `path` so (4.5 step 4);
   the kernel reads that and never the `input`'s path. The workspace's own
   folder used for `<ws>/**` is the record's `folder` (4.6),
@@ -1666,12 +1656,12 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   write keys because they do not name a source tree. A session allow grants only the
   reach its ask was opened with: `answer` with `for: "session"` computes the
   key afresh and is refused `refused`/`decision` unless it renders to that
-  ask's `reach` exactly (S36 r1). A key for an
+  ask's `reach` exactly. A key for an
   `mcp__watane__<tool>` would rely on the host's `--strict-mcp-config`
   admitting only the `watane` server (4.4, 15), so that no other server's
   tool can carry that name.
 
-- **As built (S31; profile check fixed S166).** The OpenAI matcher is
+- **The OpenAI matcher.** It is
   `Rules::compile(allow, ask, deny)` and `Rules::decide(tool, arg)` in
   `kernel/src/rules.rs`; `kernel/src/openai/tools.rs` calls `decide` for
   tool calls in the loop of 9.5.
@@ -1686,7 +1676,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
   `arg` pattern reaches this matcher from a profile. For Claude
   (`kernel/src/broker.rs`,
   `kernel/src/sessions.rs`):
-  - **As built (S34): the scope functions.** The kernel sets an ask's
+  - **The scope functions.** The kernel sets an ask's
     `reach` when it stores the ask, replacing any `reach` the item carries;
     none for a check, an `agent:` owner, and every tool the table above does
     not name. A key exists only when all of these hold, else none:
@@ -1708,17 +1698,17 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
       has the key too; the other file tools get none for it. A `Glob` also needs a
       `pattern` that is a string not starting with `/` or `~`, with no `\`
       and no `..` segment (split on `/`), since `claude` searches an absolute
-      pattern's own folder and ignores `path` (adversary, S33-fix1). For
+      pattern's own folder and ignores `path`. For
       `Write`, `Edit`, `MultiEdit` and `NotebookEdit` no segment after the
       folder starts with `.` (`.git/config`, `.claude/`, `.mcp.json`,
       `.vscode/`, `.husky/`: a write there can make code run later) or holds
       a byte outside printable ASCII (a file system that folds Unicode case
       or drops ignorable code points opens `Ma\u{212A}efile` as `Makefile`
-      or `\u{200C}.git` as `.git`; adversary, S34-fix2), and the last
+      or `\u{200C}.git` as `.git`), and the last
       segment is none of `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
       `build.rs`, `package.json`, `Makefile`, `GNUmakefile` in any ASCII
       case (4.3); such a write always asks, on top of the host's protected
-      paths (adversary RISK 1, S34). This list is not complete (a build file
+      paths. This list is not complete (a build file
       such as `Cargo.toml` or `conftest.py` can also run code later): the
       shell grant's sandbox and the host's protected paths stay the limit
       (14). Key
@@ -1732,11 +1722,11 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
       timeout=5; run_in_background=true)`. An absent key and a key with
       Claude's default value are different keys; `description` is never
       part of it. So `dangerouslyDisableSandbox` (an unknown key) always goes
-      to the owner (S31-fix1). The key is the text of the command, not what
+      to the owner. The key is the text of the command, not what
       it reads: the same command can reach other files after an allowed
       `cd` moved `claude`'s shell folder, or after the agent changed files
       it reads (`git status` and `.git/config`); the sandbox is the boundary
-      (the human, 2026-11-21, (4); named in 14).
+      (the human's answer (4); named in 14).
     - *WebFetch.* `url` is a string of 1 to 2 048 bytes, printable ASCII
       only (no space, no control character, no `\`), parsed once as a
       WHATWG URL (the `url` crate, as Node's `URL` that `claude` runs); the
@@ -1750,7 +1740,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
       subdomain or a parent; except that `claude` itself follows a redirect
       from the allowed host to the same host with or without a leading
       `www.` (same scheme and port), so the allowed server, never the model,
-      can lead one fetch there (adversary RISK 2, S34; named in 14).
+      can lead one fetch there (named in 14).
     - *Skill.* `skill` is a name `[a-z0-9-]{1,64}`, or two such names joined
       by one `:` (a plugin's skill). Key the name: reach `Skill(pdf)`.
       `args` is not part of it.
@@ -1764,7 +1754,7 @@ cleanup only and records `timer-origin` where the turn needs an owner call.
     entry is charged like the calls of 9.3 "Past" that cannot fail).
   - A new Claude ask (kind `ask`, stored, under the cap of 64): a matching
     allow while `access/<owner>` still lists the profile (read again each
-    time, failing closed; PLAN S20) gives the pending answer `allow, by:
+    time, failing closed) gives the pending answer `allow, by:
     session-allow`; else an `agent:` owner or no live owner attachment gives
     `deny, by: kernel, reason: no-owner`; else it opens for the owner. A
     kernel-answered ask never enters `open` and makes no `waiting` turn.
@@ -1784,7 +1774,7 @@ has resolved (it ended, or the owner interrupted it, which resolves the
 call) is no longer live, even if the owner then gives it more work with
 `say` or a replacement: that work is the owner's, bounded by the owner's
 own session and slot caps (9.5), not by the root's live cap. This is
-intended (S134, P1.2 of S132). Claude uses its own launch `subagents` and
+intended. Claude uses its own launch `subagents` and
 `subagent-depth` (4.1, including depth 0 to disable `Task`). The kernel
 records their activity within that Claude session and allocates no child
 session or kernel child slots for them.
@@ -1976,7 +1966,7 @@ omits `compact-at`. Clear the prior Claude sample when a turn ends
 without a sample so the meter does not present it as current. Use
 `{"type":"usage","context-used":null,"context-window":null}` for this
 clear on live streams; attach replays only a current sample (9.4).
-Known limit (S134, P1.6 of S132): `num_turns` and `subtype` are on
+Known limit: `num_turns` and `subtype` are on
 record (the `result` fixture of 9.8 and `claude-codes` 2.1.330), but no
 probe in `proto/` has yet recorded `model_usage_since_last_result`; until
 `proto/claude-probes/probes.py` records it on the real `claude`, a
@@ -2026,14 +2016,14 @@ item it cannot parse is `unknown`, never an ask. An item that breaks a rule
 below is an `unknown` entry, never an ask or a decision.
 
 1. The `id` of `ask`, `check` and `ask-resolved` is a non-empty JSON string. A
-   number or another JSON value is `unknown` (S14), so `"7"` and `7` never
+   number or another JSON value is `unknown`, so `"7"` and `7` never
    name the same ask.
 2. The `tool` of an `ask` or `check` is a JSON string; any other value is
    `unknown`. `input` of an `ask` or `check` is a JSON object. Missing, `null` and any
-   other JSON value are `unknown`; `{}` is an object (S19).
+   other JSON value are `unknown`; `{}` is an object.
 3. `expires-at` is a JSON integer from 0 to 2^64 - 1. A negative or
    fractional value, `5.0`, `1e3`, a value past 2^64 - 1, a string and `null`
-   are `unknown` (S19).
+   are `unknown`.
 4. `ask-resolved` reads its `by`. A Claude ask or check gets **one**
    decision entry, written **once, when it closes**, never at the kernel's
    `answer`. When the kernel answers a Claude ask itself (the owner's
@@ -2047,7 +2037,7 @@ below is an `unknown` entry, never an ask or a decision.
    committed, the record can later show `allow, by: owner` although Claude
    never applied it; whether that answer took effect is not known. A native
    `answer_failed` transition that reconciles the pending answer and any
-   session allow is the undo (S424 r1 A1.3). The ask closes:
+   session allow is the undo. The ask closes:
    - at `answered` with an `outcome`: when it equals the pending answer's
      outcome, the decision entry is the pending answer (its `by`, `for`,
      `reason`); when it differs, the entry has the item's `outcome`, `by:
@@ -2066,7 +2056,7 @@ below is an `unknown` entry, never an ask or a decision.
      provider event pipe before `initialized` (reason `cancel`), and restart step R4
      (9.3) and the provider event pipe closure (3). The entry is the pending
      answer, what the kernel answered (whether it reached `claude` is not
-     known: the request may not have applied, or the checked provider may
+     known: the request might not have applied, or the checked provider might
      still have held it; 14, "Not protected"); an open ask or check with no
      pending answer gets `deny`, `by: kernel`, reason `cancel`, `restart` or
      `ended`. The `ended` closes every open or pending ask or check of the
@@ -2082,9 +2072,9 @@ below is an `unknown` entry, never an ask or a decision.
    `outcome` key; the ask stays as it was, open or pending. Any other or
    missing `by`, or one that is not a string, is `unknown`. An `unknown`
    item leaves the ask as it was, open or pending, so a later `expired` or
-   `cancelled` still gives its decision (S19). An `ask-resolved` whose `id` is not open or pending is
+   `cancelled` still gives its decision. An `ask-resolved` whose `id` is not open or pending is
    `unknown`. A kernel ask (OpenAI) is unchanged: its decision is written at
-   its answer. Stage E builds only the provider's side (10).
+   its answer. The checked provider's side is in 10.
 5. A line that is not valid UTF-8 is `unknown`. Its `raw` is the line as a
    JSON string: each byte that is not UTF-8 is written as the four characters
    `\xNN` (lowercase hex), and white space is trimmed from both ends. A
@@ -2133,45 +2123,6 @@ into the session record. Unknown Claude lines remain `unknown` entries.
 Libraries: `claude-codes` (types only) and `agent-client-protocol-schema`
 (v1). An unknown Claude line never fails: the adapter falls back to `unknown`
 when `claude-codes` cannot parse it.
-
-### 9.9 The stage A probe (removed)
-
-Removed in S35, when stage B linked the unchecked provider: the interface
-`probe` of 2.3, its code and tests, and the console's probe session. The
-rules below are the record of what stage A ran.
-
-Stage A has streams and timers but no provider (17), so no session of 9.3
-can run a turn. The probe gives the console a real kernel stream all the same:
-a session whose entries the kernel writes itself, one per timer firing. It
-is the kernel's part of V8 (16): host timer, kernel, owner stream, page. It
-is removed when stage B links a provider (the interface `probe` of 2.3, this
-section, and its code).
-
-- `probe.start(key, count, every-ms)` is an owner call like `start` (9.3):
-  the owner is `caller.identity()`, `key` a client key (9.1; a repeat with the
-  same key answers the same id and changes nothing), and it counts against
-  the owner's sessions and the quota as `start` does. `count` is 1 to 1 000
-  and `every-ms` 100 to 60 000, else `refused` with one refusal naming the
-  field. At the session-timer cap (9.3: 240 kernel-wide, 120 per owner) it is
-  refused `busy`, naming the cap, and writes nothing. It makes a session record with `backend` `probe`, `profile` empty,
-  `title` `Numbered items`, turn `idle`, no provider stream and no client
-  input, and the deadline `{what: "probe", at: now + every-ms}` on the session
-  timer (7, 9.3).
-- Each firing of the session timer with the `probe` deadline due appends the
-  next entry, `message` `{role: "agent", content: [{type: "text", text:
-  "Item <n> of <count>"}]}`, with `n` from 1, through the same store-and-push
-  path as a provider's finished entry (9.4: one write, then the push to the
-  session's live owner stream when there is one, with its index), and sets
-  the next deadline at `now + every-ms` until the `count`th entry. The
-  record keeps `n` and `count` (`probe {n, count, every-ms}`), so the firing
-  reads only the record.
-- `attach`, `read`, `list`, `rename`, `delete` and `cancel` act on a probe
-  session as on any (`cancel` drops its deadline, so no more items come).
-  `say`, `answer`, `interrupt`, `queued`, `unqueue` and `take-back` are
-  refused `backend("a probe session takes no input")`.
-- A firing during a full owner stream stores the entry and drops the live
-  stream `lagging` (9.4), as for a provider's entry; the page reattaches
-  after its last index and misses and doubles nothing.
 
 ### 9.10 Profiles, access and offers
 
@@ -2248,6 +2199,8 @@ changed proposal. A dropped page call cancels its question worker through
 
 ## 10. The providers (M1)
 
+Realises: AGT-F-32, AGT-F-33, AGT-F-34, AGT-F-35, AGT-F-53
+
 Both providers implement the exact `mods:claude-code/sessions@0.2.0`
 interface of 2.2. Every method compares `caller.identity()` with the kernel's
 single pinned identity before an effect, and otherwise refuses `not-owner`.
@@ -2308,6 +2261,8 @@ cancellation branch; no callback, stream hand-off or timer polls a verdict.
 
 ## 11. Refuse table
 
+Realises: AGT-F-3, AGT-F-4, AGT-F-5
+
 "Refused" is a `refusal {field, backend, model, reason}`; nothing is dropped.
 
 | Field | Claude | OpenAI |
@@ -2323,13 +2278,13 @@ cancellation branch; no callback, stream hand-off or timer polls a verdict.
 | `skills` | plugin folder | the `skill` function below. Each skill must contain exactly `SKILL.md`; missing or extra files are refused on `skills[i].files` |
 | `subagents`, `subagent-depth` | flags, env | refused |
 | `delegates`, `subagent-limits` | refused | stage F, `task` and root limits (9.7) |
-| `sandbox`, `workspace` | settings, cwd; with a shell tool (`Bash`, `WebFetch`, `WebSearch`) refused when the sandbox is absent or not the record of 4.2 (field `sandbox`), with `ask: true` (field `ask`) or with a `WebFetch` allow (field `allow`), as host 19.3 refuses them; without a shell tool a sandbox is refused (field `sandbox`, 4.1), and an overlay whose `tools-` takes every shell tool away drops it (S221) | refused unless absent |
+| `sandbox`, `workspace` | settings, cwd; with a shell tool (`Bash`, `WebFetch`, `WebSearch`) refused when the sandbox is absent or not the record of 4.2 (field `sandbox`), with `ask: true` (field `ask`) or with a `WebFetch` allow (field `allow`), as host 19.3 refuses them; without a shell tool a sandbox is refused (field `sandbox`, 4.1), and an overlay whose `tools-` takes every shell tool away drops it | refused unless absent |
 | `json-schema` | flag; the kernel checks the answer; a missing `structured_output` fails | `text.format`; a schema outside the strict subset refused; the kernel checks the answer |
 | `max-turns` | native flag; terminal code `model-steps` (9.7) | stage F, completed model steps |
 | `max-tool-errors`, `max-tokens` | refused | stage F, per-turn counters |
 | `max-budget-usd` | flag | refused |
 | `ask-expiry` | refused unless 600 (seconds) or absent | an `ask` deadline of the session timer (9.3) |
-| `persist` | flag | `false` keeps the transcript in memory only; not built for OpenAI yet (S134 r1): an OpenAI session stores its transcript and wire whatever `persist` says, a root and its children alike, a known limit until a slice builds it (PLAN, Upkeep) |
+| `persist` | flag | `false` keeps the transcript in memory only; not built for OpenAI yet: an OpenAI session stores its transcript and wire whatever `persist` says, a root and its children alike, a known limit until a slice builds it (PLAN, Upkeep) |
 
 On ordinary requests, a session with skills advertises `skill(name: string)`
 with exactly one required field. Its description lists the effective profile
@@ -2351,6 +2306,8 @@ the loop's existing trimming rules. A skill whose escaped body alone
 exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 
 ## 12. Errors
+
+Realises: – (every refusal and failure names its cause; watane `F-QUAL-3`)
 
 `role-turn` returns one of the five `role-error` cases in 2.3. For a payload
 in `code: prose` form, the leading code is the bytes before its first `:`;
@@ -2387,7 +2344,7 @@ returns `session-limit`; other causes retain their existing mappings.
 | `not-granted`, `unknown-handle`, `unknown-tool` | agent-tools | 6 |
 | `too-many`, `bad-id`, `bad-delay` | timers | 7 (`bad-delay`: a delay over 30 days) |
 | `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` (9.10) uses the same codes: `not-owner` for any caller but `page` |
-| `not-page`, `no-mod`, `too-large`, `too-many` | agent-access (S151-H accepted; watane pending) | 2.1, 9.10 |
+| `not-page`, `no-mod`, `too-large`, `too-many` | agent-access | 2.1, 9.10 |
 | `not-owner`, `not-direct` | providers | 2.2, 10 (`not-owner`: the caller is not the kernel) |
 | `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused` or `failed` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present; a checked-provider host `say` error maps to `failed` with `say:` detail unless the host reports `Gone` (cause `gone`) or a consent refusal (cause `consent-refused`) |
 | `provider-ended` with cause `unreadable` | kernel outcome when a provider pipe closes without a final item | 2.2, 9.3; no terminal JSON item was received or synthesized |
@@ -2396,9 +2353,11 @@ returns `session-limit`; other causes retain their existing mappings.
 | `failed {timers}`, ask denial `timers` | kernel turn outcome, ask reason | 9.3 (no timer slot at the cap of 240, or at the owner's 120) |
 | ask denial `expired` | kernel ask reason | 9.6 (a kernel ask reached its `ask-expiry`) |
 
-Each error also carries a message that names the cause (F-QUAL-3).
+Each error also carries a message that names the cause (watane `F-QUAL-3`).
 
 ## 13. Libraries
+
+Realises: – (the crates the kernel may use)
 
 | Use | Library | Where |
 |---|---|---|
@@ -2418,9 +2377,11 @@ history repair of Codex `core/src/context_manager/normalize.rs`
 parser and breaker (Apache-2.0); Restate `sdk-shared-core` `retries.rs`
 (MIT); Pi's compaction through rig-memory (MIT), if server compaction is ever
 refused. These ports rest on watane taking MIT OR Apache-2.0 for all of it
-(N8, the human, 2026-11-20; a change to watane, 15).
+(N8; a change to watane, 15).
 
 ## 14. Security properties
+
+Realises: AGT-F-1, AGT-F-7, AGT-F-28, AGT-F-30, AGT-F-45
 
 Each row names the files that hold it: "watane" paths are in the watane
 checkout, the others in this repository (layout in 1). A slice whose diff
@@ -2450,46 +2411,46 @@ stage E).
 | A repeated call changes nothing | owner-scoped idempotency keys and committed turn result; tool calls retain their own effect keys; no host effect before the durable intent commit (2.3, 7, 9.3) | `kernel/src/sessions.rs`, `kernel/src/call.rs`, `kernel/wasm/src/lib.rs`, `mock/logic/src/lib.rs`; Watane host `agent-tools` |
 | An ask shows the tool call that will run | the ask carries the call's own id and input as the adapter read them (4.5, 9.6, 9.8); the host's items carry `tool_use_id` and `expires-at`, and no stdout line passes as a host item (4.5); the kernel reads host items strictly (9.8) | `kernel/src/adapters/`, `kernel/src/broker.rs`, watane `host/src/agent/claude/control.rs` |
 | A session allow can be taken back | the kernel holds it, `claude` never gets it as a rule (9.6) | `kernel/src/broker.rs` |
-| A session allow covers only what the participant saw | each tool's scope function (9.6): a later call is allowed only when its key, computed afresh from the input that will run, equals a stored (tool, key) exactly; a tool with no scope function (`Task`, `WebSearch`, `mcp__watane__<tool>` until that tool names its key) and an input with a key the function does not know get no key and always ask; file keys rely on the host resolving symlinks first (the kernel reads only the item's resolved `path`, under the record's `folder` from the first `system/init`'s `cwd`, never the input's path; no `folder` or no `path`, no key); a session allow is refused unless its key renders to the `reach` its ask was opened with (S36 r1) and an `mcp__watane__` key on `--strict-mcp-config` (15) | `kernel/src/broker.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`; watane `host/src/agent/claude/control.rs`, `run.rs` |
+| A session allow covers only what the participant saw | each tool's scope function (9.6): a later call is allowed only when its key, computed afresh from the input that will run, equals a stored (tool, key) exactly; a tool with no scope function (`Task`, `WebSearch`, `mcp__watane__<tool>` until that tool names its key) and an input with a key the function does not know get no key and always ask; file keys rely on the host resolving symlinks first (the kernel reads only the item's resolved `path`, under the record's `folder` from the first `system/init`'s `cwd`, never the input's path; no `folder` or no `path`, no key); a session allow is refused unless its key renders to the `reach` its ask was opened with and an `mcp__watane__` key on `--strict-mcp-config` (15) | `kernel/src/broker.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`; watane `host/src/agent/claude/control.rs`, `run.rs` |
 | The console has no power a client lacks | its code calls `sessions` and the page-only `owner-reader` of 2.3 as the kernel's page identity (18.1); `owner-reader` supplies a host-verified reader generation, not new session authority. That identity holds no power over profiles or access: the profile manager in the same page reads and proposes only on a lease the participant opened in the app, bound to its page connection, and each change and each allowance takes effect only on the host's answer to a question about exactly it (9.10, "The manager's authority"), so a script in the page or a loopback client acting as it can raise questions, never answer one; its one first-run default, the built-in `scratch` profile for `page` while `access/page` is absent (9.1), grants less than any profile a participant makes (PLAN R-B4) | `wit/world.wit` (staged as `kernel/wasm/wit/world.wit`, 1), `mod.toml`, `kernel/src/lib.rs`, `kernel/src/manage.rs` (the lease check), `kernel/src/access.rs`, `kernel/src/offers.rs`, `kernel/wasm/src/lib.rs`, `kernel/wasm/src/component.rs` (`caller.connection()`, the `manage` export), `kernel/wasm/src/map.rs` (an awaited access question reaches only 9.10's answers), `kernel/src/call.rs` (the call's host passes the host's answers through), `console/`, `manager/`, `ui/` |
-| Only the participant gives a client a profile (S151) | one writer: `manage`, callable only by `page` on the participant's lease (9.10); a profile is stored, edited, restored, adopted or deleted only on the host's granted item of a `store` or `remove` question about that exact text, and an access entry only on a granted `allow` question whose words the app owns and which names the client and the installation as watane knows them, the profile and its reach (the host ends the question if that installation changes); a client is listed only by its own call; an entry pins the profile's version (its digest and the index's `rev`), and a changed, restored or stale profile allows no new input or launch until a new allow; capacity counts open questions, and a write past 64 entries writes nothing; absent or unreadable entries allow none; adopting an offer writes no entry; `withdraw` refuses new input at once, the kernel's own timer ends the running turns, children included, without the page, and until it completes no session it will end takes new work, a re-allow of the same version included (9.10, 9.7 "Revoking") | `kernel/src/manage.rs`, `kernel/src/access.rs` (pinned entries and profile index), `kernel/src/offers.rs` (adoption and stale state), `kernel/src/withdraw.rs` (grant removal and timer), `kernel/src/named.rs` (the pinned entries read by `start`, `check`, `profiles`), `kernel/src/sessions.rs` (`may_work`: the record's `profile-digest`; the `withdraw` timer), `kernel/wasm/src/lib.rs` (`manage`'s owner and lease check by `caller.identity()` and `caller.connection()`, the access stream's routing), `kernel/wasm/wit/world.wit`; watane `host/` (`agent-access`, `caller.connection`, planned), `app/` (its consent words) |
+| Only the participant gives a client a profile | one writer: `manage`, callable only by `page` on the participant's lease (9.10); a profile is stored, edited, restored, adopted or deleted only on the host's granted item of a `store` or `remove` question about that exact text, and an access entry only on a granted `allow` question whose words the app owns and which names the client and the installation as watane knows them, the profile and its reach (the host ends the question if that installation changes); a client is listed only by its own call; an entry pins the profile's version (its digest and the index's `rev`), and a changed, restored or stale profile allows no new input or launch until a new allow; capacity counts open questions, and a write past 64 entries writes nothing; absent or unreadable entries allow none; adopting an offer writes no entry; `withdraw` refuses new input at once, the kernel's own timer ends the running turns, children included, without the page, and until it completes no session it will end takes new work, a re-allow of the same version included (9.10, 9.7 "Revoking") | `kernel/src/manage.rs`, `kernel/src/access.rs` (pinned entries and profile index), `kernel/src/offers.rs` (adoption and stale state), `kernel/src/withdraw.rs` (grant removal and timer), `kernel/src/named.rs` (the pinned entries read by `start`, `check`, `profiles`), `kernel/src/sessions.rs` (`may_work`: the record's `profile-digest`; the `withdraw` timer), `kernel/wasm/src/lib.rs` (`manage`'s owner and lease check by `caller.identity()` and `caller.connection()`, the access stream's routing), `kernel/wasm/wit/world.wit`; watane `host/` (`agent-access`, `caller.connection`, planned), `app/` (its consent words) |
 | A profile or overlay cannot widen what the participant set | compilation and the refuse table (9.2, 11; AGT-F-3, AGT-F-4) | `kernel/src/profile.rs` (also the OpenAI rule names, 9.6), `kernel/src/overlay.rs`, `kernel/src/refuse.rs`, `kernel/src/check.rs`, `kernel/src/access.rs` (pinned versions), `kernel/src/named.rs` (`check` and `profiles` read `access/` first, 9.1), `kernel/src/error.rs` |
 
-Not protected (S467 R2.2): an unacknowledged detached interrupt may name a reused provider session id after a provider restart; provider ids start again at `p1`.
-Not protected (S467 R2.3): a broken or hostile trusted provider can leave one pending interrupt subtask per failed turn; the kernel does not cap them.
-Not protected (S480 R2.1): after Stop's bounded write times out, a provider that never acknowledges can leave the detached interrupt pending and keep working outside the released slot.
-Not protected (S480 R1.2): a close-time detach racing a fast re-open of the same session can close the newer reader, failing closed until the page attaches again.
-Not protected (S480 R1.3): reader generations rely on host uniqueness across close/open and restarts; each attach rewrites the claim before the page can answer.
-Not protected (S480 R3.1): page-drive and role heartbeats are keyed by session rather than claim. If a watched drive ends but its future remains alive while a newer drive starts in the same instance, an old heartbeat can renew the newer claim until its next checkpoint.
-Not protected (S503 r1 R1.1): `page_drive_finish` reads the claim and
+Not protected: an unacknowledged detached interrupt may name a reused provider session id after a provider restart; provider ids start again at `p1`.
+Not protected: a broken or hostile trusted provider can leave one pending interrupt subtask per failed turn; the kernel does not cap them.
+Not protected: after Stop's bounded write times out, a provider that never acknowledges can leave the detached interrupt pending and keep working outside the released slot.
+Not protected: a close-time detach racing a fast re-open of the same session can close the newer reader, failing closed until the page attaches again.
+Not protected: reader generations rely on host uniqueness across close/open and restarts; each attach rewrites the claim before the page can answer.
+Not protected: page-drive and role heartbeats are keyed by session rather than claim. If a watched drive ends but its future remains alive while a newer drive starts in the same instance, an old heartbeat can renew the newer claim until its next checkpoint.
+Not protected: `page_drive_finish` reads the claim and
 deletes it in two host state steps. A newer claim committed between them can
 be deleted by the older finish if the older drive's future stays alive. The
 same-session claim check does not make that read and delete atomic; undo
 requires a host compare-and-delete or an equivalent atomic claim operation.
-Not protected (S480 R3.2): a host state failure during Stop's heartbeat wait can end the turn `Failed` instead of `idle {interrupted}`. Drive cleanup still closes the turn and releases its slot.
+Not protected: a host state failure during Stop's heartbeat wait can end the turn `Failed` instead of `idle {interrupted}`. Drive cleanup still closes the turn and releases its slot.
 
-Not protected (S424 r1 A1.2): if a host `state.put` refuses after an earlier
+Not protected: if a host `state.put` refuses after an earlier
 put in the same async state step, that earlier write may remain staged; a
 later successful `state.commit` could make it durable. This requires a host
 state refusal mid-step. The older host's whole-invoke rollback promise does
 not establish that every refused async put poisons the transaction. Undo:
 poison or roll back the transaction on refusal, or ensure the kernel cannot
 commit after that refusal.
-Not protected (S503 r1 R1.2): its state steps have this same extra commit
-point and inherit the S424 A1.2 host refusal limit and undo above.
+Not protected: its state steps have this same extra commit
+point and inherit the host refusal limit and undo above.
 
-Not protected: an OpenAI session started before S166 keeps its stored loop
-policy until its next start; an argument rule that the old check let through
+Not protected: an OpenAI session keeps the loop policy stored at its last start
+until its next start; an argument rule that an older profile check let through
 is still skipped on that session until it is started again. `Name(arg)` has
 no second check at run time (undo: re-check stored loop policies on load). Esc on a stale view after the kernel ended a turn can
-interrupt the next turn, including its queued input (S145 A1.1: `interrupt` has no turn id, so the next turn can receive it), or cancel a launch whose folder consent was already granted but whose page has not caught up (`cancel` ends the whole run); `persist: false` is not
+interrupt the next turn, including its queued input (`interrupt` has no turn id, so the next turn can receive it), or cancel a launch whose folder consent was already granted but whose page has not caught up (`cancel` ends the whole run); `persist: false` is not
 built for OpenAI root or child sessions; a message finished between its
 transcript write and `response.completed` can be shown after a host restart
 yet be missing from model history; after restart, open OpenAI tool jobs are
 aborted, except idempotent ones, which run again only at the owner's next message (no reissue
 without her call: a turn does not continue by itself); which calls are kept is decided by the
 description of the earlier boot, so a toolset that changed a tool's `idempotent` mark or meaning
-across the restart has the kept call run again as first described (S180 r1); a
+across the restart has the kept call run again as first described; a
 full kernel-facing stream at a launch deadline or an early Claude ending can
 lose the reason text, though denial or cancellation is immediate; a
 hand-published provider release that bypasses `release.sh` may
@@ -2504,9 +2465,9 @@ cancelled, by a kernel `interrupt` before initialization; skill outputs have no 
 budget (owner byte quota and `BODY_MAX` bound them); the skill listing is
 not trimmed (the owner's own profile); a malformed skill call is answered
 before broker rules; a torn wire stamp that still reads as a number can
-hide a lost batch in Stage D metrics (S145 P1.2); the Stage D load
+hide a lost batch in Stage D metrics; the Stage D load
 timing window has the measurement limit recorded in 16, Stage D Budget
-record (S145 A1.2); a folder name with bidirectional controls can look
+record; a folder name with bidirectional controls can look
 different in the console status (display only; consent is answered in
 watane's own window); a picked
 folder gives no file-write scope key; an Edit send
@@ -2533,21 +2494,23 @@ Not protected (S539 r1 R1.1): if offering mod A fails during collect and B offer
 Not protected (S539 r1 R1.3): the 64-offer cap is shared by all offering mods in local-name order. One mod can crowd out another mod's offers, so the latter's adoptions show "no longer offered".
 Not protected (S539 r1 R1.4): an offering mod's description can imitate manager state in its own text; the app's consent words are host-owned. This is page spoofing only.
 
-**Not protected (continued):** Work already compiled when its profile is edited, goes stale or is withdrawn: a Claude turn running on its start's launch flags and an OpenAI tool job already dispatched, and FIFO jobs of a pre-stage-F loop on an edited profile, go on to their end (no new input or launch follows, 9.10), except that `withdraw` ends them, in batches (9.10 "The batch": at most 16 turns, or 21 when a batch's first cascade alone passes 16) that the kernel's own timer completes, so ending them all can take several firings; a script in the kernel's page, or a loopback client acting as it (V27), can at any time ask the app to open the profile manager, and the participant may grant it believing the manager asked; while the participant holds the profile manager open, a script running in its page or a client on the same page connection can read what the manager shows (profiles, clients, entries, offers) and raise questions, so the participant may be asked a question she did not start (the pairing code shows which window asks; a `store` question names the changed fields, not their values, which the manager shows); the manager and the console are documents of one origin, so a script in the console can open or script the manager's window and call through its connection: the connection binding stops a second client (a loopback agent), not a script of the kernel's own origin; such an agent can keep raising `manage` questions, and each of the participant's own `open` calls cancels its question and asks hers, so a loop costs her only refusals, and disabling the client's mod in the app ends it; a script in the page can end the lease or take access away (`withdraw`, `forget`) while the lease is open, never widen anything; a manager action whose answer arrives after the participant pressed Close asks for the clients again, so the closed view gives way to a lease error (`manager/src/manager.ts` line 123, the action crossing Close; it shows an error, grants nothing; S170 r1); a client is its watane identity: an update of the mod under the same identity keeps its entries (as watane keeps its own consents across an update, 8), and a mod that later takes a `local/<slug>` identity a removed mod held inherits that identity's entries, since the kernel hears of no removal (an open question ends at the host; a granted entry stays until withdrawn; install-generation binding, S133 P1.12, later); a superseding `allow` at the host's stream cap is refused `too-many` and the old question stays open (9.10 "Allowing" step 3), failing closed; the participant's own answer to a wide profile, shown whole; a changed offer is seen only when the page collects, and until then the adopted text she answered for runs (9.10); a same-name offer from another mod can mark an adoption stale, failing closed, or, by offering the old text again, keep a changed offer looking unchanged, since a collect names no source (AGT-F-2 holds per offered text: the adopted text never changes without her answer); a hostile offering mod can crowd the 64 offers a collect keeps; the judge account reaches any `POST` path of the origin the
+**Not protected (continued):** Work already compiled when its profile is edited, goes stale or is withdrawn: a Claude turn running on its start's launch flags and an OpenAI tool job already dispatched, and FIFO jobs of a loop stored before stage F on an edited profile, go on to their end (no new input or launch follows, 9.10), except that `withdraw` ends them, in batches (9.10 "The batch": at most 16 turns, or 21 when a batch's first cascade alone passes 16) that the kernel's own timer completes, so ending them all can take several firings; a script in the kernel's page, or a loopback client acting as it (probe `V27`), can at any time ask the app to open the profile manager, and the participant may grant it believing the manager asked; while the participant holds the profile manager open, a script running in its page or a client on the same page connection can read what the manager shows (profiles, clients, entries, offers) and raise questions, so the participant may be asked a question she did not start (the pairing code shows which window asks; a `store` question names the changed fields, not their values, which the manager shows); the manager and the console are documents of one origin, so a script in the console can open or script the manager's window and call through its connection: the connection binding stops a second client (a loopback agent), not a script of the kernel's own origin; such an agent can keep raising `manage` questions, and each of the participant's own `open` calls cancels its question and asks hers, so a loop costs her only refusals, and disabling the client's mod in the app ends it; a script in the page can end the lease or take access away (`withdraw`, `forget`) while the lease is open, never widen anything; a manager action whose answer arrives after the participant pressed Close asks for the clients again, so the closed view gives way to a lease error (`manager/src/manager.ts` line 123, the action crossing Close; it shows an error, grants nothing); a client is its watane identity: an update of the mod under the same identity keeps its entries (as watane keeps its own consents across an update, 8), and a mod that later takes a `local/<slug>` identity a removed mod held inherits that identity's entries, since the kernel hears of no removal (an open question ends at the host; a granted entry stays until withdrawn; binding an entry to an install generation is not designed yet); a superseding `allow` at the host's stream cap is refused `too-many` and the old question stays open (9.10 "Allowing" step 3), failing closed; the participant's own answer to a wide profile, shown whole; a changed offer is seen only when the page collects, and until it does the adopted text she answered for runs (9.10); a same-name offer from another mod can mark an adoption stale, failing closed, or, by offering the old text again, keep a changed offer looking unchanged, since a collect names no source (AGT-F-2 holds per offered text: the adopted text never changes without her answer); a hostile offering mod can crowd the 64 offers a collect keeps; the judge account reaches any `POST` path of the origin the
 participant entered; `claude` itself within its limits; a prompt injection within
-what the profile allows; an allowed package-runner word (`test`, `install`, `add`, `ci`, `uv pip`, `sync`, ...) runs the project's own scripts, and an allowed command's own options (`git -c`, GNU `sed`'s `e`) can run others, and so can an allowed first word that the list of 4.1 misses (no such list is complete): inside the shell grant's sandbox (4.2) only, whose allowlisted names can reach loopback, LAN and link-local addresses (V27, breached; the shell grant waits on the human), and only for a profile the participant made or adopted (AGT-F-2) with that allow rule; kept client keys are charged forever (9.3), so owners acting together can fill the kernel's account for good: an accepted limit until a later slice frees kept keys (PLAN); plan usage; another program of the same user
-(spec 6); a reader that takes the first of two equal keys would read a stored line `{"i":7,…,"i":4}` differently (every reader here, serde_json and `JSON.parse`, takes the last, and the `i` of a line's place overrides it anyway, 9.4); a duplicate key nested in an ask's `input` is read last-wins, so the ask shows the call that will run only while the host serializes the item itself (watane `host/src/agent/claude/control.rs`, 4.5) rather than passing `claude`'s bytes (the host rule of 4.5 step 4); a checked provider, a trusted holder that forwards every host item, can push its own `ask-resolved` or a false `outcome`, and no rule tells its item from the host's on a `direct: false` stream: the record then shows a decision `claude` did not get, or closes an ask the host still holds (the host denies it at its `expires-at`), the record only, since no tool runs because of it (the kernel's answers reach `claude` only through that provider, which may deny any call anyway, 10); a check whose hook times out: `claude` starts its hook timer when it writes the line, a little before the host pushes the item, so an answer that lands in that gap is recorded (`answered`, `none`) while `claude` already blocked the tool, the record only (the checked provider answers 2 s before its deadline, 10, so only a stuck provider reaches it); at the kernel's own closing steps (`cancel`, a Claude `interrupt` before `initialized`, R4, the provider event pipe closure, 9.8 rule 4) the decision can differ from what `claude` did: a pending answer is recorded although the request may not have applied or the checked provider may have held it (an `allow` the judge never cleared, while no tool runs, as the process or stream is gone), and an open check is recorded `deny, by: kernel` although the provider's `none` may have reached the host, and the tool run, with its `answered` item lost at the stream's end: the record only; a Bash session allow holds the text of one command, and that command can reach other files after an allowed `cd` or a change to a file it reads (inside the sandbox, 9.6); a `WebFetch` session allow on a host also reaches the same host with or without `www.` when the allowed server redirects there (`claude`'s own redirect rule, 9.6). The subagent slash-prompt probe V26 held and the shell network probe V27 breached (16).
+what the profile allows; an allowed package-runner word (`test`, `install`, `add`, `ci`, `uv pip`, `sync`, ...) runs the project's own scripts, and an allowed command's own options (`git -c`, GNU `sed`'s `e`) can run others, and so can an allowed first word that the list of 4.1 misses (no such list is complete): inside the shell grant's sandbox (4.2) only, whose allowlisted names can reach loopback, LAN and link-local addresses (probe `V27` breached; the allowlist is the participant's), and only for a profile the participant made or adopted (AGT-F-2) with that allow rule; kept client keys are charged forever (9.3), so owners acting together can fill the kernel's account for good: an accepted limit until a later slice frees kept keys (PLAN); plan usage; another program of the same user
+(spec 6); a reader that takes the first of two equal keys would read a stored line `{"i":7,…,"i":4}` differently (every reader here, serde_json and `JSON.parse`, takes the last, and the `i` of a line's place overrides it anyway, 9.4); a duplicate key nested in an ask's `input` is read last-wins, so the ask shows the call that will run only while the host serializes the item itself (watane `host/src/agent/claude/control.rs`, 4.5) rather than passing `claude`'s bytes (the host rule of 4.5 step 4); a checked provider, a trusted holder that forwards every host item, can push its own `ask-resolved` or a false `outcome`, and no rule tells its item from the host's on a `direct: false` stream: the record then shows a decision `claude` did not get, or closes an ask the host still holds (the host denies it at its `expires-at`), the record only, since no tool runs because of it (the kernel's answers reach `claude` only through that provider, which may deny any call anyway, 10); a check whose hook times out: `claude` starts its hook timer when it writes the line, a little before the host pushes the item, so an answer that lands in that gap is recorded (`answered`, `none`) while `claude` already blocked the tool, the record only (the checked provider answers 2 s before its deadline, 10, so only a stuck provider reaches it); at the kernel's own closing steps (`cancel`, a Claude `interrupt` before `initialized`, R4, the provider event pipe closure, 9.8 rule 4) the decision can differ from what `claude` did: a pending answer is recorded although the request might not have applied or the checked provider might have held it (an `allow` the judge never cleared, while no tool runs, as the process or stream is gone), and an open check is recorded `deny, by: kernel` although the provider's `none` may have reached the host, and the tool run, with its `answered` item lost at the stream's end: the record only; a Bash session allow holds the text of one command, and that command can reach other files after an allowed `cd` or a change to a file it reads (inside the sandbox, 9.6); a `WebFetch` session allow on a host also reaches the same host with or without `www.` when the allowed server redirects there (`claude`'s own redirect rule, 9.6). The subagent slash-prompt probe `V26` held and the shell network probe `V27` breached (16).
 
 **Not protected (continued):** A refusal reason may name the profile's refused
 rules to the root session; an oversized refusal is replaced by one fixed row
 at the 64 KiB task-output bound. Integers above 2^53
-in field digests compare as RFC 8785 doubles; the grant still binds exact profile bytes and the only accepting fields mean no limit at that size. If storage keeps failing while a withdrawal is pending, its zero-delay firing can keep retrying the first item and delay later withdrawals; this takes both a storage error and a withdrawal. An existing child whose delegate profile goes stale can still take input while its root remains fresh; 9.7 checks children through their root, while new child admission checks the delegate's stale flag. A storage failure while the kernel writes a profile the participant granted (a `store` answer, 9.10) is not reproduced by any test: it needs a storage error at that moment; S179's adversary found no breach there (#175).
+in field digests compare as RFC 8785 doubles; the grant still binds exact profile bytes and the only accepting fields mean no limit at that size. If storage keeps failing while a withdrawal is pending, its zero-delay firing can keep retrying the first item and delay later withdrawals; this takes both a storage error and a withdrawal. An existing child whose delegate profile goes stale can still take input while its root remains fresh; 9.7 checks children through their root, while new child admission checks the delegate's stale flag. A storage failure while the kernel writes a profile the participant granted (a `store` answer, 9.10) is not reproduced by any test: it needs a storage error at that moment.
 
-**Known limit (S38):** Host 19.7 uses `gone` for consent withdrawal and other
+**Known limit:** Host 19.7 uses `gone` for consent withdrawal and other
 provider-stream endings. The console displays “Connection to Claude Code ended”
 and keeps the transcript through the last finished message.
 
 ## 15. Provides and needs
+
+Realises: – (what watane's host gives the layer, and what it needs from it)
 
 Watane 0.2.0 provides the host imports of 2.1: per-task state and explicit
 commit, cancellation, typed refusal, durable timers, Claude session
@@ -2564,7 +2527,9 @@ import, and there is no alias that silently translates it.
 
 ## 16. Test plan
 
-**S424 async-first replacement cases (pending implementation).**
+Realises: – (how each requirement is tested)
+
+**Async-first cases.**
 
 1. `ac1_host_02_abi`: component WIT links only host 0.2.0 imports,
    with no removed streams, HTTPS-stream or callback export; typed host
@@ -2586,11 +2551,9 @@ import, and there is no alias that silently translates it.
 6. `ac6_mock_c5`: the mock exports the same 0.2.0 sessions WIT, direct
    attachment and role turn, with no subscription or real provider.
 
-The numbered 0.1 host-stream and callback cases below are migration records,
-not an instruction to reintroduce those imports or exports. Their product
-outcomes (ordering, privacy, restart and consent) are tested through the
-S424 cases and the new 0.2.0 pipes.
-
+The numbered cases below test the product outcomes (ordering, privacy, restart,
+consent) through the async-first cases and the 0.2.0 pipes; none of them asks
+for the removed 0.1 host streams or callback exports.
 
 Integration tests are modules of one binary per subsystem
 (`<sub>/tests/it/<file>.rs`). The kernel crate is tested with `cargo test` in
@@ -2604,19 +2567,19 @@ providers with `watane-dev test`; the console with `npm test` in `console/`
 | Golden fixtures | recorded stream-json per `claude` version; recorded Responses streams; each mapped to entries and updates, compared to a stored result |
 | Fakes | dev's fake `claude` (scripted lines, asks, checks, a hook that errors or times out, a crash) and scripted Responses server (checks every request body, answers errors and usage limits); the same server also serves a judge origin: it counts every request it receives and plays a judge that answers safe, unsafe or unsure, is down, slow or unreadable, or answers a redirect (the "scripted judge server" of cases 25, 32, 33) |
 | Hostile | one test per boundary of 14, as the attacker it names (the adversary step of a slice) |
-| Load | a slow test per stage (17): the stage's fakes at the load of its budget row, p95 measured against the budgets of 17, recorded in "Budget record" |
+| Load | a slow test per stage (17): the stage's fakes at the load of its budget row, p95 measured against the budgets of 17, recorded in `NOTES.md`, "Budget record" |
 | Crash windows | kill the host at named points (after commit, before effect; mid-batch; mid-step) and restart for real; count effects, not return values |
 
-**Probes named here.** These V ids are probe ids, not watane's `V<n>` goals
-of `spec/VISION.md`.
+**Probes named here.** These ids are probe ids, not watane's `V<n>` goals
+of `spec/VISION.md`. Their results are records, in `NOTES.md`.
 
-| Id | What it checks | Run by | Result recorded in |
-|---|---|---|---|
-| V6 | the cost of one item through watane's call path: with no write, and with one state write (one full fsync) | done (`proto/stream-cost-bench`) | `ARCHITECTURE-PROPOSAL.md` section 18; it is why 9.4 writes once per finished entry, never per delta |
-| V7 | latency of one judge check (`pre-tool-check`) on a real judge account | done, the deputy on the Mac, 2026-11-25, on Jev (TypeSafe System One): p50 173 ms, p95 267 ms, max 846 ms per call, a new TLS connection each, 2 questions | `ARCHITECTURE-PROPOSAL.md` section 18 |
-| V8 | the stage A prototype through three layers (host stream, a mod consumer, a page consumer): order, delay and the cost of one fsync per commit (7, N4) | stage A | "V8 record", at the end of this section (numbers; whether to change 7 is the human's) |
-| V26 | whether a subagent prompt that starts with `/` runs a skill (14) | S1, held | `ARCHITECTURE-PROPOSAL.md` section 18 |
-| V27 | whether the shell grant's sandbox blocks loopback (14) | S1, breached | `ARCHITECTURE-PROPOSAL.md` section 18 |
+| Id | What it checks |
+|---|---|
+| `V6` | the cost of one item through watane's call path: with no write, and with one state write (one full fsync); it is why 9.4 writes once per finished entry, never per delta |
+| `V7` | latency of one judge check (`pre-tool-check`) on a real judge account |
+| `V8` | the three layers (host stream, a mod consumer, a page consumer): order, delay and the cost of one fsync per commit (7, N4) |
+| `V26` | whether a subagent prompt that starts with `/` runs a skill (14) |
+| `V27` | whether the shell grant's sandbox blocks loopback (14) |
 
 **Cases** (the research's recurring ones first):
 1. An orphaned tool call is repaired before the next request; a result
@@ -2957,7 +2920,7 @@ of `spec/VISION.md`.
     `interrupt` with a replacement, Continue on an `unknown` session and
     `answer` with `allow` are each refused `{field: "profile"}`; the turn's
     end starts no queued input and the queue stays; a `resume` deadline
-    leaves the turn `paused` with no time and sends no request (the OpenAI loop's `resume`, 9.5; S40 r1); `read`, `answer` with `deny`,
+    leaves the turn `paused` with no time and sends no request (the OpenAI loop's `resume`, 9.5); `read`, `answer` with `deny`,
     `cancel` and `delete` still work. An unreadable `access/` value acts as
     an empty one.
 75. (9.8) Kernel crate, adapter: an `Edit` ask's `toolCall` has `kind: edit`
@@ -3151,195 +3114,37 @@ of `spec/VISION.md`.
     and allow again (the question names the changed fields); an edit (a
     granted `store`) refuses its next start until allowed; `withdraw` with
     the page closed after the call stops its turn. A page script with no
-    lease reads no profile.
+    lease reads no profile. The served host also omits a failing offering
+    mod from a successful collect, marks its adopted profile "no longer offered",
+    and clears that mark when the mod answers again.
 
-**V8 record.** Empty until stage A fills it: the numbers of V8 (order and
-delay through the three layers, the cost of one fsync per commit), the date
-and the machine. Whether to change 7 is the human's.
+**Records.** The measured numbers of `V8` and of each stage's budgets (17),
+with the date and the machine, are records in `NOTES.md` ("`V8` record",
+"Budget record"). A stage is done only within its budgets.
 
-**Budget record.** Empty until a stage's load test (kind "Load") runs: for
-each stage A–F, the p95 numbers of the budget table in 17, the date and the
-machine. A stage is done only within its budgets.
+## 17. Stages, budgets and releases
 
-- **Stage B.** The current Stage B/C source-spacing check allows three
-  times the nominal gap: 60 ms for deltas and 600 ms for entries, including
-  both window edges (`load_check.mjs`). The S36 two-times figures below are
-  historical measurements.
-- **Stage B** (S36, 2026-11-23, remeasured in S36 r1, r2 and r6; r6: `Linux 6.18.44-fc-v819 x86_64`, 4 cpus, a cloud
-  VM with a real fsync, load average 3.5 to 5.1 from the run itself; watane `slice/s100` at ef94a58).
-  `npm run test:load` in `console/` (`console/test/host/load_b.mjs`): 8 sessions on dev's fake
-  `claude` in `watane-dev serve`, 4 for `page`, each shown in its own Chromium page, and 4 for the
-  test mod `local/loadclient` (its `access/` seeded into the stopped preview, a test-only reach),
-  all started together, each on the fake's `load` at 50 deltas and 5 entries of 4 096 bytes a
-  second for 8 s, then Stop. Latency counts only once all 8 fakes loaded together, with no idle
-  stretch, all through a common window of at least 6 s ending at the first Stop (8.0 s in each pass), as a
-  maximum spacing (S36 r5 F5.5, r6 F6.3, the deputy's rules): for each fake and kind, no gap between consecutive
-  stamps, nor from the window's start to the first or from the last to its end, exceeds twice the nominal
-  spacing in that original r6 record, 40 ms for deltas and 400 ms for entries; and only for the items written in it (S36 r2 F2.3: a run with
-  one idle client fails; S36 r3 F3.5: sources that load in turn, not together, fail; S36 r4 F4.3: bursts at the
-  edges of 2 s bins around an idle 2 s fail; S36 r6 F6.3: the real run's jitter, gaps of 28.5 ms and 205 ms,
-  passes, and a gap over 40 ms or 400 ms fails, at the edges too in that record; r5's 25 ms rule failed every real run by
-  up to 3.5 ms of timer jitter). The passes below were measured under the r6 check. Each page session is paired with its fake by identity (the fake's
-  first input, `load <k>`, which a test-only wrapper that stamps each stdout write records), and
-  every line its fake wrote before Stop reached its page exactly once (about 1 750 per run, none
-  missing, none twice, none from another session). Item delay, the fake's stdout write to the
-  item's arrival at the Chromium page's `watane.on` handler, p95 over the page's 4 sessions:
-  15.6, 26.7, 11.5 ms in three passes in a row over 1 754 to 1 759 items (max 106 to 243 ms; budget 100). The
-  page's Stop button to exactly `idle {interrupted}` in that page, p95: 15.7, 26.3, 15.3 ms
-  (budget 1 000). State bytes read and written per finished entry (kernel crate,
-  `cargo test -- --ignored s36_load`, the mean over 30 entries of 4 KiB after 10 deltas each):
-  74 613 at 10 entries, 81 257 at 10 000 (ratio 1.09; budget 2 MiB, within 10%), after the fix
-  that a text delta reads no record (case 56, P09). The writer busy share is the host's, measured
-  by watane S100 at this load (20%, host 15, "Stage B host record"; budget 50%). Transcripts of
-  10 000 entries were not run on the host: the per-entry state bytes, the one figure that could
-  grow with them, are the crate's. The first record (S36) timed raw Node socket arrivals and
-  paired sessions with fakes by their delays; S36 r1 (F1.8) replaced it with these browser
-  measurements; S36 r2 added the common-window rate check and remeasured; S36 r3 made it hold in every 2 s
-  subwindow and remeasured (watane `slice/s100` at fdb3d9a); S36 r4 made the windows slide
-  (`console/test/host/load_check.mjs`, a pure function with its test); S36 r5 made it a maximum spacing of 25 ms and
-  250 ms, which the real run failed by timer jitter alone (review r6: worst 28.5 ms); S36 r6 set it at twice the nominal
-  spacing and remeasured (the figures above). A host that exits as a zombie no one reaps (a container's init) counts as
-  stopped (`/proc/<pid>/stat`).
-- **Stage F** (S134-7, 2026-11-26; `Linux 6.18.44-fc-v880`, 4 cpus, a cloud VM). State bytes
-  only, on the fake host: `cargo test s134_stage_f_state_bytes_per_step -- --ignored --nocapture`
-  in `kernel/` (`kernel/tests/it/s134_budget.rs`). The fixture of 17: 2 owners, 1 root each, 2
-  simultaneous `task` children per root, each child one step with 2 open tool jobs, the root
-  compacting every tenth step; the mean over 128 steps of each root after 10 and after 1 000 steps
-  of history (a window that spans whole 64 KiB chunk cycles, as D's 128 steps do; over 32 steps
-  the 1 000-step figure read 42% over the 10-step one by chunk phase alone). Bytes read and written:
-  per root step (its dispatch call) 145 206 at 10 and 158 240 at 1 000 (+9.0%); per child step
-  (its two jobs and its answer, which resolves the root's call) 160 577 and 176 107 (+9.7%); the
-  whole cycle (root step and both children) 466 362 and 510 454 (+9.5%); budget 4 MiB per step,
-  within 10%. The thin margin is the chunk phase of a finite window. p95 per step (S134 r1,
-  same run shape, 2026-11-26): root 232 992 at 10 and 247 311 at 1 000, child 266 047 and
-  276 991, each within 4 MiB; the means of that rerun were within 0.4% of those above; the 10% history tolerance holds for
-  the p95 series too (+6.2% root, +4.1% child; S134 r2). A Stop of each root with two
-  live children (`interrupt`: all four children and both roots `interrupted`, the roots' lists
-  empty) costs 300 261 bytes for the two roots at 10 and 485 525 at 1 000. Page-level budgets
-  (item delay, Stop through the last child at the page, writer busy share): not measured (needs
-  watane-dev), a known limit (the deputy's ruling on S134 r1 F1.9); no stage F page runner exists
-  yet.
+Realises: – (the budgets each stage meets, and how releases go out)
 
-- **Stage F skill lookup** (S148 r1, 2026-11-27, Linux 6.18.57 x86-64,
-  AMD EPYC 9V74, five visible CPUs with a four-CPU quota, fake host).
-  Each root pins a 1,000 KiB reference body with a short description.
-  The root delegates without loading the reference. Each child calls its
-  smaller `skill` beside two tool jobs.
-  `cargo test s148_stage_f_skill_state_bytes_per_step -- --ignored --nocapture`
-  in `kernel/` measures the means at 10 and 1,000 history steps. Root 148,058
-  and 161,071 bytes, child 169,651 and 185,134 bytes, and whole cycle 487,362
-  and 531,340 bytes. The p95 values were 235,316 and 249,625 bytes per root
-  step, and 274,851 and 285,769 bytes per child step. Both series stayed
-  within the 4 MiB and 10% budgets. Page-level Stage F budgets have the same
-  limit as the S134 measurement.
-
-- **Stage F near-limit child admission** (S148 r2, 2026-11-27,
-  Linux 6.18.57 x86-64, AMD EPYC 9V74, five visible CPUs with a four-CPU
-  quota, fake host). On a fresh root, dispatching one `task` to a delegate
-  with an ASCII `SKILL.md` at the 1 MiB skill limit (file name plus body)
-  read 1,056,376 bytes and wrote 1,053,759 bytes, or 2,110,135 bytes per
-  admitted child for that step.
-  `cargo test s148_delegate_skill_admission_state_bytes_at_limit -- --nocapture`
-  in `kernel/` records this cost. Each admission reads the delegate
-  profile and writes the child's own snapshot. Multiple near-limit
-  admissions in one root step can exceed 4 MiB. The deputy accepted this
-  admission cost as a known limit. The skill lookup series above measures
-  admissions whose child snapshots are small.
-
-- **Stage D** (S128 r1, 2026-11-25, Linux 6.18.57 x86-64, 5 visible CPUs
-  with a 4-CPU quota, load average 4.20/2.81/2.24, Watane `548b4e1b` with the
-  test-only pacing and commit trace patch in `console/test/host/stage-d-tools/`).
-  The Stage D runner checks Claude output gaps against 60 ms. Its
-  `npm run test:load:d:cut` (`--controlled-cut` in `stage_d.mjs`) proves the
-  trace classifies a controlled cut; it does not establish that the original
-  S131 F1.8 miss was a cut. In S159 the 48.1 ms gap was in the wrapper after
-  the fake wrote; the fake took 40.5 ms against its 40 ms target. The Stage
-  D instrumented load was not run in S152 because the pinned preview
-  binaries were missing. The click-to-Stop measurement starts at the
-  earliest click among concurrent sessions, leaving a few milliseconds
-  before later clicks unchecked (S145 A1.2); it also excludes input
-  queueing behind a busy render, so it is not the whole click as felt.
-  `npm run test:load:d` ran eight Claude sessions at the Stage B rate and
-  eight OpenAI sessions at one four-tool step per second for a common
-  7.06 s. The scripted server alternated owners on a 125 ms grid. Four
-  sessions of each backend were attached in separate Chromium pages.
-  Item delay from source write to `watane.on` was **56.9 ms p95** across
-  1,697 items (Claude 57.1 ms, OpenAI 54.4 ms). The page's Stop button to
-  `idle {interrupted}` took **82.6 ms p95**. Actual host and mod commits,
-  including fsync, occupied **43.6%** of the common window. The kernel
-  state I/O check measured **647,004 bytes** per four-job step at 10 steps
-  and **628,788 bytes** at 1,000 steps, within 10% and below 4 MiB.
-
-- **Stage D on v0.1.1** (S187): the instrumented load held one step per
-  second for 8/8 OpenAI sessions. Item delay was 38.3 ms p95, Stop was
-  65.0 ms p95, writer busy share was 41.6%, with zero workload faults.
-
-## 17. Build plan
-
-Each stage is one or more vertical slices; each works before the next
-starts. The backend part of a slice is done first and carries the slice's
-weight. The console part shows that backend in the console, so the human can
-watch it work. A console part never waits on a backend part of a later
-stage: it shows only what is built.
+The stages A to F name the layers of the agent layer, each on the one
+before; the budgets below hold for each.
 
 **One-call bound.** One kernel mod serves every session through one call
 slot, so each kernel call does bounded work: one batch (3) or one step (9.5),
 with state I/O within its stage's bytes budget, whatever the transcript's
 length. A long session cannot hold the slot.
 
-| Stage | Backend | Console shows | Repository | Done when |
-|---|---|---|---|---|
-| A | H1 streams, H5 durable requests, H7 timers; the V8 three-layer prototype (16, "Probes named here") | the page skeleton (18.4 layout, theme) attached to a kernel stream, numbered items arriving: a probe session (9.9) in the transcript, live and after a reload | watane: host, pkg (H1, H5, H7); this repository: the kernel stream and the probe (9.9), the WASM wrapper and `wit/world.wit` (1), the console on the real kernel in `watane-dev serve` (18.2) | cases 20, 21 pass (case 7's kernel part needs a provider stream: stage B, and `cargo test` until then); cases 36 and 51 for the host part (3); case 58 (host part); the budgets of stage A; V8 measured and recorded in 16, "V8 record" |
-| B | H2 with the unchecked provider and a kernel that runs Claude sessions (9.3, 9.4, 9.8, the queue and session allows); dev's fake `claude` | a session on the fake: transcript, status line, asks, queue, Stop, reload and reattach | watane: host H2 and `host-info.generation` (2.1, G1), dev's fake `claude`, pkg; this repository (one boundary list, its `factory/config.toml` `boundaries` pointing at 14, which names `provider/`): the unchecked provider in `provider/` (R-B1), kernel, console | J11 on the fake without its consent steps (a stage B launch uses a scratch workspace of 4.6, which asks none; the plan line, the folder consent and its withdrawal are stage C) and AGT-J6 (Claude part); cases 5, 6, 7, 8–18, 27–30, and 31 for the turn states stage B has (not `checking`, not `consent`); new cases 34, 35, 36 (kernel part), 41, 45, 49, 51 (kernel part), 52, 53, 55, 56, 57 (idle and ask parts), 58 (the kernel's reattach part), 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 71, 72, 73, 74; the budgets of stage B |
-| C | H6 consents and the app's words; the `claude` binary setting; the plan line | the same on the real `claude`; the `consent` activity; new session with reach | watane: host H6, app; this repository: the console's consent activity and plan line | J11 on the real `claude`, with the consent, plan line and withdrawal; AGT-J4; case 31 for `consent`; the budgets of stage C |
-| D | H3 and accounts; the OpenAI loop (9.5); dev's scripted Responses server | backend choice with refusals; paused until a time; the context meter | watane: host H3, app accounts, dev's Responses server; this repository: the OpenAI loop, the console | AGT-J2, AGT-J6; cases 1–4, 19 (`openai`), 22; new cases 39, 40, 48, 54, 57 (retry and usage-limit parts), 70; the budgets of stage D |
-| E | The checked provider (needs a judge account, V7: 16, "Probes named here") | checking, verdicts, the breaker | watane: the host's account kind `judge`, the app's judge page, dev's judge fake (16); this repository (one boundary list, 14): the checked provider in `provider-checked/` (R-B1), the `checking` activity | AGT-J3; cases 19 (`judge`), 25, 32, 33; case 31 for `checking`; new cases 36 (provider), 51 (provider part), 37, 38, 42–44, 46, 47, 50; the budgets of stage E |
-| F | OpenAI delegation and `skill` (9.7, 11); turn limits and Claude usage (9.7); factory profiles (9.10) | children in the transcript; stopped at a limit; the profile manager (18.1) | this repository: kernel, console, manager; watane: `agent-access` and `caller.connection` (15, accepted S151-H; built in watane S172); N5 decided (a), the human, 2026-11-27: the factory's implementer uses the Claude grant with shell and web, which needs the prerequisites below for its real start | AGT-J5, AGT-J7 (on the fakes); cases 23, 24, 52 (`task` part), 78–86; the budgets of stage F |
-
-**Stage F's factory profiles, in slices** (S151; each one slice; the
-consent boundary of 14, so each gets the adversary):
-
-| Slice | Builds | Where | Waits on | Done when |
-|---|---|---|---|---|
-| F-P1 | 9.10 in the kernel: `manage`, its owner and lease checks, `clients`, the pinned `access/` format (every test that seeds `access/` moves to it) and `access-fields/`, `profile-digest` and "Revoking" by digest, the questions (`manage`, `allow`, `store`, `remove`) and their answers on a fake `agent-access`, their restart cleanup, `withdraw` and its timer, the profile index, offers collect, `adopt` and stale, the reach text | this repository: `kernel/` | none (the host request and `caller.connection` faked in the kernel crate) | cases 78–84 |
-| F-P2 | `agent-access`, `caller.connection` and the three kinds of `Confirm::consent`, the app's words and the lease's "End", dev's fake answers | watane: host, app, dev, pkg (15) | the accepted S151-H contract of 15; watane implementation | case 85 |
-| F-P3 | the profile manager view (18.1), the wrapper's `manage` export and the access stream's routing, AGT-J7 on `watane-dev serve` with the fake `claude` | this repository: `kernel/wasm/`, `manager/`, `ui/`, `console/` (the link) | F-P1, F-P2 | case 86; AGT-J7 on the fakes |
-
-Two milestones, kept apart:
-- **AGT-J7 on the fakes** is F-P3's: a stand-in client and the fake
-  `claude` show the profiles, questions, staleness and withdrawal on
-  `watane-dev serve`. It proves the consent path, not the factory's start
-  (`npm run test:host:f`; its offered profiles use file tools only, since the
-  preview's provider holds `claude-code` alone). On the host a mod that
-  answers the kernel's `offers` collect cannot also call the kernel (watane
-  W34: a collect link is a cycle edge; `call cycle: agent -> factory ->
-  agent`), so the stand-in's offers come from a second mod it calls.
-- **The real start of watane's JF1-2** (its factory TECHNICAL 6) needs, on
-  top of F-P1 to F-P3 merged and the participant's answers: the factory as
-  the one client identity holding two entries (its implementer and reviewer
-  roles, chosen by profile name; watane factory TECHNICAL 2, 5); for the
-  implementer as N5 (a) chose it, a shell-capable provider path to
-  `claude-code-shell.start` and the `claude-code-shell` grant on that
-  provider mod (4.2, watane factory TECHNICAL 5 row "N5, implementer
-  shell"): built by S221 on watane S220's shell start (the unchecked
-  provider routes a launch with a shell tool there, 10; the kernel refuses
-  what the host would, 11; `npm run test:host:shell` runs it on a preview),
-  live once watane releases S220; the human decided V27 on 2026-11-30 (the
-  allowlist is the participant's: its names may reach loopback, LAN and
-  link-local addresses, 14 "Not protected", 16); for the reviewer, the
-  tool-free OpenAI profile and the participant's ChatGPT plan (stage D).
-  None of these is a stage F slice; each is a wait of JF1-2 (watane
-  factory TECHNICAL 6, row JF1-2).
-
-S39 exercises stage C's scratch path with the installed releases (section 1).
-In a fresh app home, one install consent covers the agent and its provider.
-The installed console starts a scratch conversation, shows streamed replies
-and tool asks, stops a running turn, and restores the transcript after the app
-restarts. Automated checks use dev's fake Claude Code. The real login check
-uses the participant's own Claude Code binary and account.
+| Stage | Adds |
+|---|---|
+| A | host streams, durable requests and timers (H1, H5, H7); the console attached to a kernel stream |
+| B | the unchecked provider and the kernel's Claude sessions (9.3, 9.4, 9.8, the queue and session allows), on dev's fake `claude` |
+| C | the participant's consents and the app's words, the `claude` binary setting, the plan line: the same on the real `claude` |
+| D | accounts and the OpenAI loop (9.5), on dev's scripted Responses server |
+| E | the checked provider and its judge (10) |
+| F | OpenAI delegation and `skill` (9.7, 11), turn limits and Claude usage (9.7), factory profiles (9.10) |
 
 Budgets (the "Load" kind of 16). All p95; measured by a slow load test on the
-stage's fakes, recorded with the date and the machine in 16, "Budget record";
+stage's fakes, recorded with the date and the machine in `NOTES.md`, "Budget record";
 a stage is done only within them. Writer busy share: the share of wall time the host's state writer (host 7, one per host) spends in commits, fsync included, over the load run. B and D run with 2 owners (two client mods), so the per-owner caps hold; stage A's 8 host streams come from a test source in the host's own tests (no H2–H4).
 
 | Stage | Load | Item delay, source to page | Stop, to idle at the page | Writer busy share | State bytes read and written |
@@ -3356,17 +3161,16 @@ starts: the fixture's toolset answers each job only after the request
 stream that called it has delivered its `ended` (the scripted Responses
 server closes each stream at `response.completed`, and the job waits at
 least 100 ms), and a run in which any turn stops `busy` is a failed
-measurement, not a result (S134, P1.7 of S132). Each owner then uses at most four request slots even if the root's dispatch and follow-up streams overlap both child streams
+measurement, not a result. Each owner then uses at most four request slots even if the root's dispatch and follow-up streams overlap both child streams
 before `ended`. The root runs only `task` calls in that step and uses
 no stream job slots, leaving at most four child jobs per owner. Use
 D's short and long histories. Measure item delay from emission to
 page and Stop from the parent's stop action through the last child stop.
 
-The should-dos P07 and P08 (`research_notes/performance-review-2026-11-20.md`)
-are now rules: the active history (9.5) and the 64 KiB chunk (9.1). The bytes
-budgets of stages D and B measure them (cases 54 and 55).
+The active history (9.5) and the 64 KiB chunk (9.1) keep the bytes budgets
+of stages D and B; cases 54 and 55 measure them.
 
-**A2 release procedure (17).** `factory/release.sh` packages the provider
+**Release procedure.** `factory/release.sh` packages the provider
 before the kernel and pins the provider's kernel caller identity to the
 publisher key from the channel link. The kernel package includes both the
 console at `ui/index.html` and the profile manager at `ui/manager/index.html`.
@@ -3387,17 +3191,16 @@ build and signing path with a disposable identity and a local site for tests.
 WIT package versions identify releases; raise the provider and kernel
 packages, kernel provider import and vendored provider WIT together for the
 next release. Existing clients bound to `mods:agent/sessions@0.1.0` remain on
-the old release until they update their WIT dependency; S424 uses 0.2.0 only. A rerun accepts an
+the old release until they update their WIT dependency; this release uses 0.2.0 only. A rerun accepts an
 already signed release on the home and retries the remaining site push and
 agent publish.
 
-**A2 checks of the installed releases (17).** Required CI (`installed-agent`,
+**Checks of the installed releases.** Required CI (`installed-agent`,
 Linux) runs `npm run test:installed`: the release command publishes both mods
 with `--loopback` and a test identity, and a fresh app installs both signed
 releases under one consent (outcomes 1 and 2). Outcome 3, C5's conformance
 run against the installed releases, is the nightly best-effort check
-`factory/c5-installed-mac.sh` (the human, 2026-12-07: "no big deal if it
-fails, best effort is acceptable here"). On a Mac with a real Watane app and
+`factory/c5-installed-mac.sh`, best effort. On a Mac with a real Watane app and
 fake Claude it runs the same journey with `INSTALLED_C5=1`: the C5 client is
 bound to the signed kernel release, installed in the app, allowed a tool-less
 profile through the manager, and runs C5's assertions. It uses no network
@@ -3405,413 +3208,9 @@ beyond loopback and no real provider, exits 0 on pass and non-zero on fail,
 and prints a one-line result last. The deputy schedules it; no workflow runs
 it, and its failure blocks no merge.
 
-## 18. The console (C1)
+## 19. Scripted sessions test mod
 
-The kernel's own page. Its first target is the canvas row "Revision 2" of
-["watane agent frontend"](https://claude.ai/artifact/8jz2aHuaPo2REtKQyMt89e)
-(`VISION.md`). The records `FRONTEND.md` and `FRONTEND-2.md` say why it looks
-so; this section states the rules. Where a frame and this section disagree,
-this section holds, and the frame is the reference for anything it does not
-say (layout, spacing, words).
-
-### 18.1 A client like any other
-
-- The page calls its own mod, which serves it the kernel interface of 2.3;
-  `caller.identity()` is the kernel's `page`, and that identity owns the
-  console's sessions. The page has no other way in: no export, state key or
-  stream that a client mod lacks.
-- It lists and opens only its own sessions (`list`, AGT-F-7). It never shows
-  the sessions of other clients; F-AGENT-6 stands (N11, the human,
-  2026-11-20).
-- The profiles it offers are those `access/page` names (9.1), with the
-  version the participant allowed (9.10).
-- The profile manager (9.10, AGT-F-57) is a view of the same page, not part
-  of the console: `manager/`, built into `ui/manager/`, its own document
-  (so its own page connection), plain, with no canvas frame (the
-  console-style profile pages are later, `FUNCTIONAL.md` section 5). It
-  calls only `manage`; the console links to it and calls no `manage`
-  function (a console test reads `console/src` for any). What the bundles
-  call is not the boundary: the page identity itself holds no power over
-  profiles, and the manager works only on the lease the participant opens
-  in the app, for its own connection, each change answered there (9.10,
-  "The manager's authority").
-- The manager awaits the `manage` async exports. It can create and edit
-  stored profiles, pin client access and show dynamically collected offers.
-  A failing offering mod is omitted from the collect; its adopted profiles
-  read "no longer offered" until it answers again. A host-level collect error
-  shows its cause and writes nothing; the manager stays usable. It never
-  presents a failed offer as adopted or starts a session from it.
-
-### 18.2 Stack
-
-- React and assistant-ui, bundled (decided with the human, 2026-11-20). The
-  source is in `console/`; the build writes `ui/`, which the host serves as
-  any mod's page (host 8.3): same-origin script files, no inline script, no
-  `eval`, no WebAssembly, no frames, no outside site.
-- The kernel: served by watane (the page has `window.watane`, host 8.5), the
-  console calls its own mod through `watane.call` and reads the direct `stream<list<u8>>` returned by `attach`
-  through Watane 0.2.0 page pipe support (`console/kit/watane.ts`). It keeps
-  the last committed entry index shown, drops duplicates by index, and
-  consumes an in-band attach error before `synced` as a terminal refusal,
-  showing its code and cause without reconnecting. From stage B (S35) it opens the owner's newest
-  session (`list`); with none, or on New session, it shows the new-session
-  view (frame `NewSession-2`). From stage D (S40) the view calls `profiles()`
-  once when it opens and lists each profile as a radio row (its name, and
-  `Claude Code` or `ChatGPT` with the model when there is one; the first is
-  selected). The list is the kernel's: the view adds no profile of its own and
-  calls `check` only for a listed one; an empty list, or a kernel that cannot
-  answer, shows no profile and Start is off, saying why as text (S40 r1). An
-  Enter pressed before the list answers waits for it, the line beside Start
-  reading "Starts once the kernel lists your profiles."; once the list
-  answers, the first Send follows if Start is on; if Start is off, the line
-  says why. An Enter while Start is off says why in that line as a
-  `role="status"`; the text stays in the box (S228, #214). Clearing the box
-  cancels the wait. The
-  composer's placeholder names the selected backend (`Message Claude…`,
-  `Message ChatGPT…`). "Runs on"
-  marks the selected profile's backend; the other is not selectable (title
-  "Set in the profile"). On each selection the view calls `check(name, "{}")`
-  and lists every refusal under "Can't run on <backend>", each `field` and
-  `reason`, in a `role="status"` `aria-live="polite"` region; while any holds,
-  Start is off and says why as text. The view has no refusal rule of its own.
-  A `start` refused `refused(list)` shows each refusal's `field: reason` in
-  the line above the composer and puts the text back. An optional absolute
-  folder path stays. The first Send calls `start` for a blank path or
-  `start-in-folder` for a picked path. Both take a fresh key. The page accepts its owner-reader attachment before calling `drive(session)`, so an immediate first ask can reach it; Stop
-  calls `interrupt` or `cancel`, and dropping the page drive call interrupts
-  that turn. Any owner page connection that opens a session with an inherited
-  `idle {awaiting-drive}` turn starts that provider run once after its reader
-  attaches. It invokes a new drive after a later `say`. The page
-  opens the session and displays the picked path from `list`. Without `window.watane` (the
-  component tests, `npm run dev`) it opens the scripted fake kernel
-  (`console/fake/`), which the page never ships as its kernel when served.
-  On reconnect the page obtains a fresh direct attachment from its last
-  committed index and calls `read` if the attach reports `behind`.
-- State: the console's own reducer over the wire of 9.4
-  (`console/kit/wire.ts`, `console/kit/reduce.ts`); its view is the state the
-  transcript draws. assistant-ui's External-store runtime
-  (`useExternalStoreRuntime`) is fed only the newest rows (100 today,
-  `RUNTIME_TAIL` in `console/kit/thread.tsx`), and nothing reads its
-  messages. Dropping the runtime is open (the human's call). The ACP adapter
-  of assistant-ui is not published, so the console reads ACP itself.
-- Rendering: Shiki with its JavaScript regex engine for code, anser
-  (escaped) for program output, and a diff view that needs no `eval`.
-- Every dependency is pinned in a lockfile, and the build records a hash of
-  each file it writes. `ui/` is committed and is the only thing the host
-  reads.
-- The console's parts stay in their own folder, `console/kit/`, so a second
-  mod can take them as one package (`@watane/agent-ui`) when it needs them.
-  It is not published before then.
-
-### 18.3 From the kernel to the screen
-
-On open and on every reconnect: `attach(session, after: <last index shown>,
-caps)` and read its direct byte stream; on the first in-band `behind` error, page with `read` backwards (`before`, newest page first, so the end of the
-transcript shows at once), then attach again. The items before `synced`
-replace nothing that is already shown, and an index already shown is
-dropped. Then live updates follow. A message that was being written at
-attach shows "Writing…" until its entry arrives.
-
-A terminal attach refusal before `synced` stops reconnecting and keeps its
-code and cause in the view. The console shows a failed current-session row,
-the participant-facing refusal cause in the status, and an inactive composer and session
-controls; a typed message cannot be sent by Send or Enter. This is an
-attachment failure, not a failed turn (`console/src/s503_refusal.test.tsx`,
-`console/kit/thread.test.tsx`). A stream that ends `replaced` after attach
-instead keeps the transcript and last index for "Use here" (18.6;
-`console/src/replaced_S36_3.test.tsx`).
-
-| Kernel gives | Console shows |
-|---|---|
-| `message` (user) | a quiet panel, right |
-| `AgentThoughtChunk` | "Thinking…", open while it streams; then folded to "Thought for n s" |
-| `ToolCall` of reads and searches in a row | one folded line, "Explored · n reads, m searches" |
-| `ToolCall` of an edit, a program run, or any failed call | a card: name, argument, diff or output, status; a failed one open |
-| `ask` (unanswered) | the card of its tool call with the ask bar, drawn from the ask entry only, never from any `ToolCall`, `ToolCallUpdate` or `tool` entry of the same `toolCallId`, before or after the ask, while it is open; its argument line comes from the ask's `input` (not `toolCall.rawInput` or `title`); an open ask's call is never folded into "Explored" (a `check` shows as a pending check with no answer buttons); "Needs you (n)" above the input, counting open asks only, not checks |
-| `ask` (decided), `allow`, `verdict` | a decision line: who, what, the reason; a decided ask's line names the call by the ask's `toolCall.title` and shows its `input`'s argument, and its card keeps the ask's call (9.8) |
-| `Plan` | the plan above the input, "n of m done" |
-| `turn` | the status line (18.5); at a turn's end, a footer line of time, tools and tokens |
-| `queue` | the queue above the input |
-| `child` | a link beside the parent tool call that opens the child transcript via the standard session calls, live and on replay |
-| `usage` | the context meter in the header when a sample is current; warning only with `compact-at` |
-| `unknown`, `unreadable` | a muted line, "An event this console does not know", raw on demand |
-
-### 18.4 Layout and look
-
-The frames give layout, spacing and words; these values are fixed:
-- Sidebar 260 px (hidden under 760 px); header with title, profile, provider,
-  workspace and any session allow; transcript column at most 780 px; the
-  dock: Needs you, plan, queue, status line, input.
-- The profile reads as its stored name (`scratch`) in the header and in the
-  new-session view alike. The input's model-and-mode line names the profile's
-  model and mode once the kernel reports them; until then no session shows
-  it, not even one of `scratch`: a stored `profile/scratch` (9.1) lists as
-  the built-in does, so the console cannot tell that a session runs Claude's
-  default model in mode `manual`. The header's context meter shows once
-  the session's stream carries a `usage` item (9.4); the kernel pushes `usage`
-  for OpenAI from stage D (9.5) and conditionally for Claude from stage F
-  (9.7).
-- The look is Drift, watane's house style (the human, 2026-12-01; watane
-  FUNCTIONAL 2.12, F-LOOK-1 to F-LOOK-4; dev TECHNICAL 4.2), on every page of
-  this mod: the console, the manager and the checked provider's page. Each
-  page loads one copy of watane's `dev/template/ui/drift.css` and its fonts
-  (Geist for text, Space Mono for numbers and labels, with their OFL texts),
-  served from the mod's own `ui/` by same-origin `@font-face`; no other
-  origin. There is one palette: a page's own token names, where it keeps any,
-  are aliases of Drift's (`--panel` is `--surface`, `--font-sans` is
-  `--f-text`, `--font-mono` is `--f-mono`, and so on), never values of their
-  own. Light and dark follow the system setting. The console and the
-  manager share the one copy the console's build writes to `ui/` (from
-  `console/public/`); the checked provider, a mod of its own, keeps its
-  copy in `provider-checked/ui/`. Where a page's text sits on the bare
-  ground (the console's transcript and dock, the checked provider's form),
-  that ground is Drift's solid `--bg`, without the aurora: accent and danger
-  text over the aurora's colours would miss 4.5:1.
-- Drift's rules hold on each page: text 4.5:1 and control edges and focus
-  rings 3:1 in both themes (WCAG 2.2 AA), checked by a contrast test over the
-  token pairs a page uses; no state by colour alone; controls at least 32 px
-  high, each with a visible focus ring; nothing moves on its own under
-  reduced motion and every surface is solid under reduced transparency; one
-  primary action per view; Undo over "Are you sure?".
-- Never the app's consent treatment (a solid surface, an ink double ring, a
-  mono consent mark): it is watane's alone (F-LOOK-4). Consents are answered
-  in watane's own window; the console only says that one waits.
-- Sizes and radii are Drift's: cards 12 px, controls 8 px, the input 20 px;
-  rows at least 44 px. An outer radius is the inner one plus the padding.
-
-### 18.5 The status line
-
-At a turn's start with no named activity, the word is “Working”; a streaming
-thought changes it to “Thinking”. A consent wait names the folder when the
-host provides one: “Waiting for your answer in watane”, followed by a
-muted subject “asking you whether this session may use <folder>”. A decorative
-separator is drawn before the subject and is not part of its text. The
-subject shows the full folder, with control characters rendered as visible
-symbols. Its
-“Open the question” action remains disabled until the host/page interface
-can open the native question. During a folder-consent wait (`workspace:`),
-Esc and Stop send `sessions.cancel` and Stop and send is off; the status
-shows “Esc to stop” while the page owns the turn. During any other consent
-wait, Esc and Stop send `interrupt`. The disabled “Open the question” button
-explains that this console cannot open it yet (States-2 shows the eventual
-enabled action). The word and subject are one live region; the clock is not read out.
-
-For an idle failed turn, a workspace refusal reads “Workspace access was
-refused for <folder>” when the host names the folder. A `gone` provider
-ending reads “Connection to Claude Code ended”; the transcript remains
-through the last finished message (14, Known limit S38).
-The 0.2.0 provider terminal code `consent-refused` reads “Consent was refused
-or withdrawn”; the code alone does not name a folder.
-An OpenAI account refusal reads “Consent was refused for the OpenAI account”
-when access to your ChatGPT plan is refused.
-An attach refusal has a failed shape and says “You cannot open this session.”
-for `not-owner`, “This session is no longer available.” for
-`unknown-session`, or “This session could not be opened.” for another cause.
-It does not invent an idle failed turn (`console/kit/thread.test.tsx`,
-`console/src/s503_refusal.test.tsx`). A replaced attachment says “Open in
-another tab” with a dashed ring until "Use here" syncs, even if the last
-turn update said Working (`console/src/replaced_S36_3.test.tsx`).
-
-| Turn | Word | Shape | Time | Acts |
-|---|---|---|---|---|
-| `running` | the activity: Thinking, Reading `<file>`, Writing; Working when no activity is named (S35) | dot | elapsed | Esc stops |
-| `running {checking}` | Checking with your judge | square | elapsed | |
-| `running {compacting}` | Making room | dot | elapsed | |
-| `running {consent}` | Waiting for your answer in watane; muted subject names `<folder>` when known | diamond | | Esc to stop; Open the question (disabled until the host/page can open it) |
-| `waiting` | Waiting for you | diamond | time left to `expires-at` | Needs you |
-| `paused {until}` | Paused until hh:mm | two bars | | Resume now |
-| `idle {completed}` | Idle | ring | | |
-| `idle {stopped}` | Stopped at the `<limit>` | ring | | |
-| `idle {failed}` | Failed, with the cause | triangle | | Try again |
-| `unknown` | Not running: watane restarted | dashed ring | | Continue |
-| `resume-lost` | Claude no longer has this session | dashed ring | | Continue from a summary |
-
-Continue on `unknown` sends `say` with the text `Continue` (9.3, R5).
-
-Only the word and its subject are in the live region; the clock is not read
-out. Stop shows "Stopping…" until a `turn` update says idle, or shows another running turn (Stop and send's replacement, whose running update may reach the view in the same frame as the interrupted one; S36 r1).
-
-### 18.6 Behaviour
-
-- **Place.** The transcript follows new output only while the reader is
-  within 40 px of the end and focus is not inside a card with an open ask;
-  otherwise a "New activity below" pill appears. While focus is inside such a
-  card the transcript does not follow, whatever the scroll position. Needs you
-  ends the follow. The pill returns to the end and resumes it. Focus leaving
-  the card (or the ask being decided) resumes it too, at the next scroll that
-  ends within 40 px of the end (`console/kit/thread.tsx`,
-  `console/src/follow_S7_fix3.test.tsx`). A pointer press on the transcript's
-  scrollbar or on non-focusable text inside the card is not focus leaving the
-  card and does not resume the follow (S7 RISK a; today such a press still
-  counts as leaving, S23 builds the rule). Session rows do not move while the
-  pointer is over the list.
-- **Asks.** The bar is for an ask (`kind: "ask"`) only; a check has none.
-  Allow once (primary), Allow `<reach>` this session, Deny… with a
-  reason field, Cancel, and Esc in that field closing it. Opening Deny… puts
-  focus in the reason field and keeps the whole form (the field, Cancel and
-  Deny) in view: where any of it lies outside the transcript's visible part,
-  or under the dock or a pill over the transcript ("Needs you", "New activity
-  below"), the transcript scrolls just enough to show it, and no more (S32
-  PO, against `design/frames/Main-2`). "Needs you" scrolls
-  to the first open ask and puts focus on Allow once. A session allow shows
-  in the header until the session ends or `take-back`.
-  After a Stop, an allow whose call never began reads "Stopped" (S180).
-  Known limit (S180 r2 F2.1): when that allow arrived as a short decision
-  before its ask entry was read, its line still reads "Allowed"; only the
-  label is wrong, and the call never runs.
-- **Queue.** Up to 3 shown, then "+ n more". Take it back first (the
-  deputy's rule, S36 r3, which replaces S36 r2's): a queue action calls
-  `unqueue(n)` first, the kernel's one atomic take (9.3), so no turn can
-  take the item after it, and the original and its replacement are never
-  both alive. `unknown-input` (a turn took it first) says "That message was
-  already sent" and changes nothing else. Edit, once `unqueue` succeeds, puts
-  the input in the composer, and she sends it as an ordinary `say` (its slot
-  is free, also in a full queue); a refused `say` comes back as "Send" says.
-  Stop and send calls `unqueue`, then `interrupt` with the input (the
-  replacement runs before queued inputs, 2.3); a refused `interrupt` copies the
-  text into an empty composer; the error stays on the taken item's row. Edit and Stop and send
-  while the composer holds text do nothing but say "Finish or clear your
-  message first". What a queue action took is kept on a list per session,
-  outside the dock (the deputy's rules, S36 r4 and r5): an item (its text,
-  and what was tried: edit, stop and send, or Remove's undo) enters when
-  `unqueue` succeeds and leaves only when the kernel accepts its `say` or
-  `interrupt`, or when she discards it. Copying its text into the composer
-  (Edit, or a refused `interrupt`, into an empty composer) does not remove
-  it. One owner, one guard (the deputy's rule, S36 r6): a taken item has one
-  send path at a time and one in-flight guard, keyed by its id. While the
-  composer holds its text, the composer owns it: the draft carries the
-  item's id, also in its `sessionStorage` mirror beside the draft, so the
-  link survives a reload, and the item's row shows no Undo or retry.
-  Sending the composer (edited or not) is the item's send, under its guard;
-  when the kernel accepts it, the item and the link leave together; when it
-  is refused, the text stays where it is (back in the composer and linked,
-  or, if she typed since, the item back with its row). Clearing the
-  composer gives the item back to its row; discarding the item drops the
-  link and leaves the composer's text as an ordinary draft.
-  Nothing else removes or overwrites one: not a timer, another queue action,
-  a newer draft, a refused send, two calls that end together, or a session
-  switch; a reply that ends after she switched writes to its own session's
-  list. Memory is the list's truth while the page lives; `sessionStorage` is
-  only a mirror, written after memory and read once on the page's first look
-  (back after a reload): a failed write leaves memory as it is. Each item
-  under the queue shows its text, its last error, Undo (a `say` that puts it
-  back in the queue), Stop and send again for a stop and send's, and
-  Discard (except during the ordinary six-second Undo window); one call in flight at a time. Remove is `unqueue`, and its item
-  stores the absolute time 6 s on, when its ordinary Undo ends: past it
-  (also after a reload) Undo is hidden, unless it was refused or is in
-  flight, and the item stays with Discard. Each ordinary Undo has its own
-  timer for its deadline, and a click checks the deadline again; a refused
-  item's retry is not an ordinary Undo and has no deadline (S36 r6). Known
-  cost: a refused re-send loses the item's place in the queue, and an
-  Edit's send or an Undo puts the message at the end, since the kernel has
-  `say` and no insert at a place (S180, #120): the row says so ("It goes to
-  the end of the queue when sent."; Undo's title "Puts it back at the end of
-  the queue"). Known limit
-  (accepted by the deputy, S36 r6): if the browser fails to delete the
-  mirror (`removeItem` throws), an item the kernel accepted, gone from the
-  live list, comes back after a reload; it needs a storage failure. The controls are off under "Another tab". A
-  full queue turns Send off and says why in the composer control row (the
-  placeholder may also say it): 32 inputs, or a `say` refused
-  `queue-full` (the 2 MiB limit), also one that ends after she typed again,
-  which keeps Send off until the queue's length changes or the turn ends.
-  Each session has a capacity epoch, one more for every queue or turn update
-  the console receives, bumped by the kernel client on receipt
-  (`kit/kernel.ts`), before the page is told; a `say` records it when sent,
-  and its `queue-full` refusal turns Send off only if the epoch is unchanged:
-  a refusal from an earlier epoch describes a queue that is gone and changes
-  nothing, even when the same length and turn state come back. The lock
-  stores the epoch it was set in and holds only in it (S36 r1 to r5). Every queue action
-  stays in its session: the dock is the shown session's (App keys it by the
-  session), and a call that ends after she switched acts on its own session
-  alone.
-- **Send.** A `say` that fails (any error of 2.3: `refused`, `queue-full`,
-  `quota`, `paused`, `busy`, `backend`, ...) puts its text back into the
-  composer, unless the participant has typed since, and shows the error's
-  message in one line above the composer (`role="alert"`) until the next edit
-  or send; the failure never escapes as an unhandled rejection (S32 user-sim).
-  The composer keeps only unsent text: what the participant typed and has
-  not sent, per session, in `sessionStorage`, back after a reload. Send takes
-  the text out of the composer and the kept draft at once; a pending send is
-  kept in the tab's `sessionStorage` beside the draft (`<draft key>:sending`,
-  S180, #121) until its `say` returns, accepted or refused, and then not
-  at all. A page that finds such a copy it did not send itself (it reloaded
-  in the middle of the `say`) does not offer it as unsent text: it shows a
-  line (`role="status"`) "This page was reloaded while a message was sent; it
-  may not have arrived" with the text and the buttons "Put it back in the
-  message box" (when the composer is empty) and "Discard". A refusal while the composer that sent it is
-  still mounted puts the text back there and in the kept draft (typing since
-  wins). A send refused after its page reloaded or its composer unmounted
-  is not put back by itself, but its text is recoverable as above; the host
-  refuses a `say` only on `busy` or a slash command (S35 r4, the deputy's rule).
-- **Another tab.** When the attach stream ends `replaced` (9.4: another
-  tab attached to the session), the tab does not reattach by itself. It
-  shows one line above the composer (`role="status"`): "This session is open
-  in another tab." with a button "Use here", which attaches again after the
-  last index shown (and so replaces the other tab, which then says the same).
-  The notice goes once that attach syncs. While it shows, Send, Stop and
-  every ask button (Allow once, Allow ... this session, Deny...) are
-  `disabled`, and the status line says "Open in another tab". Switching to
-  another session and back clears it (`console/kit/kernel.ts`,
-  `console/src/replaced_S36_3.test.tsx`).
-  Watane rc.6 ends the earlier reader on replacement; the page shows this notice on that stream end.
-- **Cannot open.** A terminal attach refusal leaves the message box and
-  Send inactive, with the reason beside the composer. Stop and queued Edit,
-  Remove and Undo are inactive too, so no session action uses a connection
-  the page does not own. The current sidebar row says "Cannot open" with a
-  failed glyph, distinct from an idle or running row. The status uses the
-  attach refusal words of 18.5 (`console/src/s503_refusal.test.tsx`).
-- **Plan.** It folds to one line while an ask waits or inputs are queued,
-  unless the participant opened it.
-- **Keys.** Enter sends, Shift+Enter is a new line, Esc in the composer
-  stops the turn; during a folder-consent wait Esc cancels the launch with
-  `sessions.cancel` (18.5).
-- **Motion.** Only under `prefers-reduced-motion: no-preference`; hover
-  styles only under `hover: hover`; a pressed button scales to 0.96 over
-  150 ms.
-- **Long sessions.** A session of thousands of entries costs what a short one
-  does (P14).
-  - The transcript is windowed: the rows within 800 px of the viewport, at
-    most 100 (`OVERSCAN`, `WINDOW_CAP` in `console/kit/thread.tsx`), plus the
-    rows kept, so at most about 120 are mounted. A row with focus, and a row
-    with an open ask or check, stays mounted.
-  - The page is told at most once per animation frame, with a 16 ms timer
-    where there is no frame (`console/kit/kernel.ts`).
-  - Code is highlighted once its block is complete and near the viewport,
-    off the main thread or on it. Either way each block has a time budget
-    (S23 sets its value): a block past it stays plain, and on a Worker the
-    Worker is ended so the blocks behind it are not held up. Today only the
-    size limit is built: a block over 64 KiB (`MAX_CODE` characters,
-    `console/kit/parts/highlight.ts`) stays plain.
-  - The reducer does no work per message that walks the transcript: at 5 000
-    rows a message costs at most 8 times what it costs at 300 rows, and at
-    most 50 µs (`console/kit/s7_fix1.test.ts`; copying the rows array on a
-    change is what still grows).
-  - The 100 ms Stop measurement starts when the browser's click handler runs.
-    It does not include input queueing behind a busy render, so it does not
-    measure the entire click as felt by the participant.
-  - The long fixture runs in `npm test` (`console/src/long_S7.test.tsx`): 5 000
-    entries and the stream at 50 deltas a second; p95 over 20 samples: input
-    at most 50 ms, Stop at most 100 ms, scroll at most 100 ms, stream at most
-    100 ms; the end shown at most 2 s after open.
-- **Accessibility.** Every state has its own shape; a streaming message is
-  `aria-busy` until done; every control is reachable by keyboard and named.
-
-### 18.7 Tests
-
-| Level | What | How |
-|---|---|---|
-| View | each row of 18.3 and 18.5 from recorded event streams: the fake `claude`'s and the scripted Responses server's output, stored as fixtures | a component test run, under the 2-minute budget |
-| Long | the limits of "Long sessions" in 18.6 on 5 000 entries with the stream running (`console/src/long_S7.test.tsx`, the fixture `console/fake/long.ts`) | in the component test run |
-| Page | AGT-J6 against the kernel in `watane-dev serve` with the fake `claude` | a browser test, marked slow |
-| Host | the stage A story on watane's own host: cases 20, 21, 36 and 51 (kernel part) and the page's live and reload story, against `watane-dev serve` of `kernel/wasm` (`console/test/host/stage_a.mjs`, `npm run test:host`; by hand, not in the gate: it needs a watane with host 19) | a script, run after a kernel or console change and each watane bump |
-| Seen | each slice's console part, by the user-sim against the frames | the acceptance step |
-
-### 18.8 Not in the first target
-
-The items of `FUNCTIONAL.md` section 5 under "In the console". Each needs its
-backend first, through this file's backend sections.
-
-## 19. Scripted sessions test mod (S239)
+Realises: – (a test mod for clients of the kernel interface)
 
 `mock/` is a test-only Watane mod for capability tests and cloud previews. It
 exports the `mods:agent@0.2.0/sessions` interface of 2.3, so a client
