@@ -29,6 +29,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     profiles: [] as Stored[],
     clients: [] as Client[],
     offers: [] as Offer[],
+    offersFailed: false,
     editName: "", editText: "", selected: "",
     offerView: null as { name: string; text: string } | null,
     adoptAs: {} as Record<string, string>,
@@ -94,8 +95,9 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       const profiles = await loadProfiles();
       const clients = await loadClients();
       if (mine !== run || dead) return;
-      s.profiles = profiles; s.clients = clients; s.offers = offers; s.phase = "open";
+      s.profiles = profiles; s.clients = clients; s.offers = offers; s.offersFailed = !!offerError; s.phase = "open";
       if (offerError) fail(offerError);
+      else { s.offerView = null; say(""); }
     } catch (e) { if (mine === run && !dead) fail(e); }
     draw();
   }
@@ -133,7 +135,15 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       const msg = done(r);
       say(msg ?? "");
       if (after) await after();
-    } catch (e) { fail(e); }
+    } catch (e) {
+      fail(e);
+      if (fn === "adopt" && e instanceof Failure && e.kind === "refused" && Array.isArray(e.payload)
+        && e.payload.some((r: Refusal) => r.field === "offer" && r.reason === "no longer offered")) {
+        const name = (args as { offer: string }).offer;
+        s.offers = s.offers.filter((offer) => offer.name !== name);
+        if (s.offerView?.name === name) s.offerView = null;
+      }
+    }
     draw();
   }
   const confirmInApp = () => "Confirm in the app";
@@ -190,7 +200,14 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     if (o["adopted-as"]?.length) info.append(h("div", "wm-muted", `adopted as ${o["adopted-as"].join(", ")}`));
     row.append(info, btn("View", async () => {
       try { s.offerView = { name: o.name, text: String(await call("offer-text", { offer: o.name, digest: o.digest })) }; }
-      catch (e) { fail(e); }
+      catch (e) {
+        fail(e);
+        if (e instanceof Failure && e.kind === "refused" && Array.isArray(e.payload)
+          && e.payload.some((r: Refusal) => r.field === "offer" && r.reason === "no longer offered")) {
+          s.offers = s.offers.filter((offer) => offer.name !== o.name);
+          if (s.offerView?.name === o.name) s.offerView = null;
+        }
+      }
       draw();
     }));
     const as = h("input", "wm-adopt-as"); as.type = "text"; as.setAttribute("aria-label", `Adopt ${o.name} as`);
@@ -204,7 +221,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     const card = h("div", "wm-card");
     card.dataset.client = c.identity;
     const head = h("div", "wm-row");
-    head.append(h("span", "wm-grow wm-name wm-mono", c.identity), btn("Forget", () => act("forget", { client: c.identity }, () => "", reloadClients)));
+    head.append(h("span", "wm-grow wm-name wm-mono", c.identity === "page" ? "Kernel page" : c.identity), btn("Forget", () => act("forget", { client: c.identity }, () => "", reloadClients)));
     card.append(head);
     if (!c.allowed.length) card.append(h("div", "wm-muted", "Allowed nothing."));
     for (const a of c.allowed) {
@@ -216,7 +233,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       card.append(row);
     }
     if (c.asking.length) card.append(h("div", "wm-muted", `Open questions: ${c.asking.join(", ")}`));
-    if (s.profiles.length) {
+    if (s.profiles.length && c.identity !== "page") {
       const row = h("div", "wm-row");
       const sel = h("select", "wm-allow-pick"); sel.setAttribute("aria-label", `Allow ${c.identity} to use`);
       for (const p of s.profiles) { const o = h("option", "", p.name); o.value = p.name; sel.append(o); }
@@ -265,7 +282,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       page.append(ul, btn("New profile", () => { s.selected = ""; s.editName = ""; s.editText = ""; draw(); }), editor());
       page.append(h("h2", "", "Offers"));
       const ol = h("ul", "wm-card"); ol.style.listStyle = "none"; ol.style.margin = "12px 0 0";
-      if (!s.offers.length) ol.append(h("li", "wm-muted", "No offers."));
+      if (!s.offers.length) ol.append(h("li", "wm-muted", s.offersFailed ? "Offers could not be loaded." : "No offers."));
       for (const o of s.offers) ol.append(offerRow(o));
       page.append(ol);
       if (s.offerView) page.append(h("div", "wm-card", h("div", "wm-muted", `Offer ${s.offerView.name}`), h("pre", "wm-offer-text", s.offerView.text)));

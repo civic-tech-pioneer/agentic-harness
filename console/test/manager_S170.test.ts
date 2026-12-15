@@ -132,6 +132,40 @@ describe("the manager", () => {
     expect(root.textContent).toContain("offers collect: no-mod");
     expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toContain("Save");
     expect(root.querySelectorAll("[data-offer]")).toHaveLength(0);
+    expect(root.textContent).not.toContain("No offers.");
+  });
+
+  it("s543_ac1_refresh_clears_old_refusal_and_removed_offer", async () => {
+    const f = new Fake();
+    const offer = { name: "fx", description: "old", digest: "c".repeat(64), bytes: 5, "adopted-as": [] };
+    f.replies["manage.offers"] = { ok: [offer] };
+    f.replies["manage.offer-text"] = { err: { refused: [{ field: "offer", reason: "no longer offered" }] } };
+    await open(f);
+    click("View", root.querySelector('[data-offer="fx"]')!); await tick();
+    expect(root.textContent).toContain("no longer offered");
+    f.replies["manage.offers"] = { ok: [] };
+    click("Refresh"); await tick();
+    expect(root.querySelector('[data-offer="fx"]')).toBeNull();
+    expect(root.textContent).not.toContain("no longer offered");
+  });
+
+  it("s543_ac1_refused_adoption_removes_the_offer_row", async () => {
+    const f = new Fake();
+    f.replies["manage.offers"] = { ok: [{ name: "fx", description: "old", digest: "c".repeat(64), bytes: 5, "adopted-as": [] }] };
+    f.replies["manage.adopt"] = { err: { refused: [{ field: "offer", reason: "no longer offered" }] } };
+    await open(f);
+    click("Adopt", root.querySelector('[data-offer="fx"]')!); await tick();
+    expect(root.querySelector('[data-offer="fx"]')).toBeNull();
+  });
+
+  it("s543_ac3_kernel_page_is_named_without_an_allow_picker", async () => {
+    const f = new Fake();
+    f.replies["manage.profiles"] = { ok: [sp("impl")] };
+    f.replies["manage.clients"] = { ok: [{ identity: "page", allowed: [], asking: [] }] };
+    await open(f);
+    const page = root.querySelector('[data-client="page"]')!;
+    expect(page.textContent).toContain("Kernel page");
+    expect(page.querySelector(".wm-allow-pick")).toBeNull();
   });
 
   const clientOf = () => ({ identity: "local/fac", allowed: [{ profile: "impl", digest: "e".repeat(64), standing: "changed" }], asking: ["q1", "q2"] });
