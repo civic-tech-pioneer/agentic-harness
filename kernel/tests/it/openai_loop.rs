@@ -482,7 +482,7 @@ fn s424_11_timer_stops_due_turn_without_starting_later_work() {
     k.host.calls.clear();
     k.timer(&format!("s/{id}"));
     assert!(
-        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "turn-deadline")
+        matches!(rec(&mut k, &id).turn, Turn::Idle { stop: Stop::Stopped { ref limit }, .. } if limit == "turn-deadline") // AGT-F-36 OpenAI turn deadline names the limit
     );
     assert_eq!(
         k.drive_checkpoint("alice", &id, claim).unwrap(),
