@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # A2: build, sign, and publish the provider and kernel on one Watane channel.
 set -euo pipefail
-if [[ $# -lt 2 ]]; then
-  echo "Usage: $0 <publisher-home> <publisher-channel-link> [--repo <owner/name> --site <https-site-url/>] [--loopback]" >&2
-  exit 2
-fi
-
 usage() {
   echo "Usage: $0 <publisher-home> <publisher-channel-link> [--repo <owner/name> --site <https-site-url/>] [--loopback]" >&2
 }
+if [[ $# -lt 2 ]]; then
+  usage
+  exit 2
+fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 publisher_home=$(cd "$1" && pwd)
@@ -17,8 +16,8 @@ shift 2
 repo= site= release_mode=--public
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --repo) [[ $# -ge 2 && -z $repo ]] || { usage; exit 2; }; repo=$2; shift 2;;
-    --site) [[ $# -ge 2 && -z $site ]] || { usage; exit 2; }; site=$2; shift 2;;
+    --repo) [[ $# -ge 2 ]] && [[ -z $repo && $2 != --* ]] || { usage; exit 2; }; repo=$2; shift 2;;
+    --site) [[ $# -ge 2 ]] && [[ -z $site && $2 != --* ]] || { usage; exit 2; }; site=$2; shift 2;;
     --loopback) release_mode=loopback; shift;;
     *) echo "Unknown release option: $1" >&2; exit 2;;
   esac
@@ -35,7 +34,7 @@ if [[ -n $repo && ! $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ ]]; then
   echo "Invalid GitHub repository: $repo" >&2; exit 2
 fi
 if [[ -n $site && ! $site =~ ^https://[^/@#]+(/[^@#]*)?/$ ]]; then
-  echo "Invalid HTTPS site URL (must end with a trailing slash): $site" >&2; exit 2
+  echo "Invalid HTTPS site URL (expected https://<host>[/path]/): $site" >&2; exit 2
 fi
 if [[ $release_mode == loopback ]]; then
   pattern='^watane:([ybndrfg8ejkmcpqxot1uwisza345h769]{52})@http://(127\.0\.0\.1|localhost):[0-9]+/$'

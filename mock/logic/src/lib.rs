@@ -881,11 +881,13 @@ impl Guest for Mock {
             ));
         }
         let mut d = load();
-        if get_mut(&mut d, &id).is_err() {
-            return Err(deleted_role_failure(&d, &who, &key, &id)
-                .unwrap_or_else(|| RoleError::Failed("session: pending turn missing".into())));
-        }
-        let s = get_mut(&mut d, &id).expect("session checked above");
+        let s = match get_mut(&mut d, &id) {
+            Ok(s) => s,
+            Err(_) => {
+                return Err(deleted_role_failure(&d, &who, &key, &id)
+                    .unwrap_or_else(|| RoleError::Failed("session: pending turn missing".into())));
+            }
+        };
         let before = s.entries.len();
         run(s, &script);
         let content: serde_json::Value = serde_json::from_str(&script.answer)
