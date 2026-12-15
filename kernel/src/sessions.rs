@@ -4269,22 +4269,31 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut acct = self.accounts(caller);
         // No restart step (9.3): a session can always be deleted.
         let mut rec = self.load_owned(caller, session)?;
-        if let Some((RoleStored::Pending { turn, .. }, Some(id))) =
-            self.key_get::<RoleStored>("role-turn", caller, &rec.key)?
+        if let Some(kept) = self
+            .state
+            .get(&key_of(caller, &rec.key))
+            .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
         {
-            if id == session {
-                self.key_put(
-                    "role-turn",
-                    caller,
-                    &rec.key,
-                    Some(session),
-                    &RoleStored::Done {
-                        turn,
-                        result: Err(RoleFailure::Failed(
-                            "deleted: owner deleted the role session".into(),
-                        )),
-                    },
-                )?;
+            if kept.call == "role-turn"
+                && kept.owner == caller
+                && kept.session.as_deref() == Some(session)
+            {
+                if let Ok(RoleStored::Pending { turn, .. }) =
+                    serde_json::from_value::<RoleStored>(kept.value)
+                {
+                    self.key_put(
+                        "role-turn",
+                        caller,
+                        &rec.key,
+                        Some(session),
+                        &RoleStored::Done {
+                            turn,
+                            result: Err(RoleFailure::Failed(
+                                "deleted: owner deleted the role session".into(),
+                            )),
+                        },
+                    )?;
+                }
             }
         }
         // 9.7: a live child's deletion resolves its root's call `aborted`; a root's deletion
