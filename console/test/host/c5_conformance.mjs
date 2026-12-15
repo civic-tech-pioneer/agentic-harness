@@ -37,6 +37,10 @@ const errorKind = (result) => {
   const kind = typeof error === "string" ? error : Object.keys(error)[0];
   return kind.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 };
+const roleCause = (result) => {
+  assert.equal(errorKind(result), "unavailable");
+  return result.err.unavailable ?? result.err.Unavailable;
+};
 
 // Watane's page transport may deliver stream items before the call returns its stream id.
 async function capture(page) {
@@ -179,6 +183,32 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
     }
   }
 
+  // ac4_role_turn (AGT-F-58): the stored-session cap has one stable leading
+  // code on both linked providers. This served check is slow because only
+  // Watane proves the code crosses the async client/mod boundary unchanged.
+  if (["kernel", "mock"].includes(label)) {
+    await prepareCase("item-outage");
+    const outage = await api(client, "role-turn", { key: "c5-cap-other", profile: "rater", text: "item-outage" });
+    assert.ok(!roleCause(outage).startsWith("session-limit:"), `${label}: backend outage has no session-limit code`);
+    const ids = ok(await api(client, "list"), `${label}: count stored sessions`);
+    const filled = [];
+    for (let n = ids.length; n < 64; n++) {
+      const session = ok(await api(client, "start", {
+        key: `c5-cap-fill-${n}`, profile: "rater", overlay: "{}",
+        input: label === "mock" ? input : JSON.stringify([{ type: "text", text: input }]),
+      }), `${label}: fill stored session ${n + 1}`);
+      filled.push(session);
+    }
+    const capped = await api(client, "role-turn", { key: "c5-cap-refused", profile: "rater", text: input });
+    assert.match(roleCause(capped), /^session-limit: /, `${label}: ac4_role_turn owner cap code`);
+    ok(await api(client, "delete", { session: filled.pop() }), `${label}: free stored session slot`);
+    const replacement = ok(await api(client, "start", {
+      key: "c5-cap-replacement", profile: "rater", overlay: "{}",
+      input: label === "mock" ? input : JSON.stringify([{ type: "text", text: input }]),
+    }), `${label}: deleted session frees cap`);
+    filled.push(replacement);
+    for (const session of filled) ok(await api(client, "delete", { session }), `${label}: clear cap fixture`);
+  }
   ok(await api(client, "delete", { session: answer.session }), `${label}: delete`);
   assert.ok(!ok(await api(client, "list"), `${label}: list after delete`).includes(answer.session), `${label}: deleted`);
   console.log(`PASS C5 ${label}: awaited role turn, idempotency, transcript, ownership, direct attach, live delivery`);

@@ -263,6 +263,8 @@ interface sessions {
   start-in-folder: async func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
+  // The string's leading code and cause are mapped in 12. `session-limit` is
+  // reserved for the owner's stored-session cap; it is not a new WIT case.
   role-turn: async func(key: string, profile: string, text: string) -> result<role-answer, role-error>;
   record profile-info { name: string, backend: string, model: option<string> }
   profiles: async func() -> list<profile-info>;
@@ -424,10 +426,12 @@ call, `caller.on-cancel` interrupts the turn, drops provider/account work,
 and records the interrupted state; a later duplicate returns the recorded
 failure, never reruns it. `not-allowed` covers absent pinned access;
 `refused` a profile/overlay/input that cannot run tool-less; `unavailable`
-no backend, grant, account or capacity; `failed` a model, limit or cancelled
-turn; `unreadable` a completed answer with no representable final text. Each
-case carries a stable code and cause message in its string payload; 12
-names the mapping. The kernel does not expose a credential to the role.
+the owner's stored-session cap (`session-limit`), no backend, grant, account
+or capacity; `failed` a model, limit or cancelled turn; `unreadable` a
+completed answer with no representable final text. Some payloads have a
+leading code and cause message; others are diagnostic prose without a leading
+code. Section 12 names the mapping. The kernel does not expose a credential
+to the role.
 
 `input`, `overlay`, `decision` and `caps` are JSON: ACP content blocks, an
 overlay document (9.2), a decision (below), and ACP client capabilities.
@@ -1107,7 +1111,7 @@ wire") are this JSON; the entry has no `activity`.
   Past an owner's 64 sessions or 64 MiB (kernel settings by default; the owner's session ids live on as many `owner/<owner>/<n>` pages as the cap needs, 9.1), or past
   the kernel's 224 MiB: new sessions and inputs are refused `quota`, and a
   running turn ends `stopped {limit: quota}`, written from the reserve. Only a
-  `delete` frees bytes (kept keys stay). The 64 MiB per owner stays a kernel
+  `delete` frees bytes (kept keys stay). A `role-turn` refused at the owner's stored-session cap returns `unavailable` with leading `session-limit` (12). Byte and account quota refusals remain `unavailable` without that code. The 64 MiB per owner stays a kernel
   setting; with the 224 MiB account it can be set higher without one owner
   taking the reserve.
   - *Bytes.* A key costs its name's bytes plus its value's. Charged to the
@@ -2305,6 +2309,27 @@ exceeds the budget cannot be loaded. Its call ends the turn `too-large`.
 ## 12. Errors
 
 Realises: – (every refusal and failure names its cause; watane `F-QUAL-3`)
+
+`role-turn` returns one of the five `role-error` cases in 2.3. For a payload
+in `code: prose` form, the leading code is the bytes before its first `:`;
+callers of the session-cap contract read that code, not the following prose.
+Some role refusals are plain diagnostic messages without a leading code.
+`session-limit: <cap> sessions per owner` is reserved for
+the owner's stored-session cap (64 by default), checked on admission. Only
+`delete` frees a stored-session slot. The 1 024 active-session listing cap
+returns `busy`, not `session-limit`. If the owner has reached both the
+stored-session cap and the byte quota, the session cap wins.
+
+| Role case | Causes and payload codes where present |
+|---|---|
+| `not-allowed` | caller lacks the pinned profile (diagnostic text in the kernel, `profile` in the mock); host caller (`caller` in the mock) |
+| `refused` | invalid role profile or input (`refused`, `too-large` when mapped from kernel errors); changed or absent profile, invalid role key or non-tool-less profile (diagnostic text); `too-large`, `script-missing` and `key-used` in the mock |
+| `unavailable` | owner's stored-session cap (`session-limit`); byte or account cap (`quota`); busy or provider capacity (`busy`, `capacity` on admission, diagnostic prose for capacity from a drive); backend or host unavailable (`backend`, `no-binary`, `gone`, `no-app`, `no-account`, `destination`, `provider-unavailable`); mock timer and state failures (`timer`, `state`) |
+| `failed` | drive, state, interruption or failed turn (diagnostic text in the kernel; `stored-result`, `cancelled`, `session` or `scripted` in the mock) |
+| `unreadable` | missing or invalid final agent text (diagnostic text in the kernel; `answer-json` or `answer-text` in the mock) |
+
+The role cases remain WIT variants. Only the owner's stored-session cap
+returns `session-limit`; other causes retain their existing mappings.
 
 | Code | Where | Meaning |
 |---|---|---|

@@ -47,6 +47,7 @@ pub enum KernelError {
     Refused(Vec<Refusal>),
     QueueFull,
     Quota(String),
+    OwnerSessionLimit(u64),
     Paused(u64),
     Backend(String),
     UnknownInput(u64),
@@ -72,6 +73,7 @@ impl KernelError {
             KernelError::Refused(_) => "refused",
             KernelError::QueueFull => "queue-full",
             KernelError::Quota(_) => "quota",
+            KernelError::OwnerSessionLimit(_) => "quota",
             KernelError::Paused(_) => "paused",
             KernelError::Backend(_) => "backend",
             KernelError::UnknownInput(_) => "unknown-input",
@@ -108,6 +110,7 @@ impl fmt::Display for KernelError {
             }
             KernelError::QueueFull => write!(f, "queue-full: the session's input queue is full"),
             KernelError::Quota(cause) => write!(f, "quota: {cause}"),
+            KernelError::OwnerSessionLimit(cap) => write!(f, "quota: {cap} sessions per owner"),
             KernelError::Paused(t) => write!(f, "paused: the backend is paused until {t}"),
             KernelError::Backend(m) => write!(f, "backend: {m}"),
             KernelError::UnknownInput(n) => write!(f, "unknown-input: no input number {n}"),

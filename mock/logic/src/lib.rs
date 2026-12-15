@@ -754,6 +754,11 @@ impl Guest for Mock {
         let script = answer(&d, &profile, &text).map_err(|_| {
             RoleError::Refused("script-missing: no installed answer for role and subject".into())
         })?;
+        if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
+            return Err(RoleError::Unavailable(
+                "session-limit: 64 sessions per owner".into(),
+            ));
+        }
         if script.outage {
             return Err(RoleError::Unavailable("backend: scripted outage".into()));
         }
@@ -980,6 +985,9 @@ impl Guest for Mock {
             return Err(refusal("profile", "caller is not pinned to this role"));
         }
         let script = answer(&d, &profile, &input)?;
+        if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
+            return Err(Error::Quota);
+        }
         if script.outage {
             return Err(Error::Backend("backend: scripted outage".into()));
         }
@@ -1445,6 +1453,80 @@ mod review_tests {
         assert_eq!(ready(<Mock as Guest>::list(None, 10)).unwrap().len(), 1);
     }
     #[test]
+    fn ac4_role_turn_owner_cap_code_and_delete_reopens_slot() {
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "prompt".into(),
+            r#"[{"type":"text","text":"rated"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::outage("rater".into(), "outage".into()).unwrap();
+        <Mock as ScriptGuest>::allow("local/rating".into(), "rater".into()).unwrap();
+        <Mock as ScriptGuest>::allow("local/other".into(), "rater".into()).unwrap();
+        fake::who("local/rating");
+        let mut ids = Vec::new();
+        for n in 0..64 {
+            ids.push(
+                ready(<Mock as Guest>::start(
+                    format!("fill-{n}"),
+                    "rater".into(),
+                    "{}".into(),
+                    "prompt".into(),
+                ))
+                .unwrap(),
+            );
+        }
+        let capped = ready(<Mock as Guest>::role_turn(
+            "cap".into(),
+            "rater".into(),
+            "prompt".into(),
+        ));
+        assert!(
+            matches!(capped, Err(RoleError::Unavailable(cause)) if cause.starts_with("session-limit: "))
+        );
+        assert!(matches!(
+            ready(<Mock as Guest>::start(
+                "full-start".into(),
+                "rater".into(),
+                "{}".into(),
+                "prompt".into()
+            )),
+            Err(Error::Quota)
+        ));
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn(
+                "full-outage".into(), "rater".into(), "outage".into()
+            )),
+            Err(RoleError::Unavailable(cause)) if cause.starts_with("session-limit: ")
+        ));
+        assert!(matches!(
+            ready(<Mock as Guest>::start(
+                "full-outage-start".into(),
+                "rater".into(),
+                "{}".into(),
+                "outage".into()
+            )),
+            Err(Error::Quota)
+        ));
+        fake::who("local/other");
+        assert!(ready(<Mock as Guest>::role_turn(
+            "other-owner".into(),
+            "rater".into(),
+            "prompt".into()
+        ))
+        .is_ok());
+        fake::who("local/rating");
+        ready(<Mock as Guest>::delete(ids.pop().unwrap())).unwrap();
+        assert!(ready(<Mock as Guest>::role_turn(
+            "after-delete".into(),
+            "rater".into(),
+            "prompt".into()
+        ))
+        .is_ok());
+    }
+    #[test]
     fn ac3_script_failure_is_named_and_role_errors_are_typed() {
         fake::reset();
         <Mock as ScriptGuest>::install("rater".into(), "fail".into(), "[]".into(), true).unwrap();
@@ -1491,7 +1573,7 @@ mod review_tests {
                 "rater".into(),
                 "fail".into()
             )),
-            Err(RoleError::Unavailable(_))
+            Err(RoleError::Unavailable(cause)) if !cause.starts_with("session-limit:")
         ));
     }
     #[test]
@@ -1542,7 +1624,7 @@ mod review_tests {
                 "rater".into(),
                 "item-outage".into()
             )),
-            Err(RoleError::Unavailable(_))
+            Err(RoleError::Unavailable(cause)) if !cause.starts_with("session-limit:")
         ));
         assert!(ready(<Mock as Guest>::list(None, 10)).unwrap().is_empty());
     }
