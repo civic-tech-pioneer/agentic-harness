@@ -676,7 +676,14 @@ impl Host for WitHost {
 fn run<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
-    let (result, _, host) = call::run(WitState::default(), WitHost::default(), f);
+    run_with_host(WitHost::default(), f)
+}
+
+fn run_with_host<T>(
+    host: WitHost,
+    f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+) -> Result<T, KernelError> {
+    let (result, _, host) = call::run(WitState::default(), host, f);
     match (result, host.effect_error) {
         (Err(error @ KernelError::State(_)), _) => Err(error),
         (_, Some(cause)) => Err(KernelError::Backend(cause)),
@@ -704,12 +711,7 @@ async fn run_offers<T>(
         offered_profiles: offered,
         ..WitHost::default()
     };
-    let (result, _, host) = call::run(WitState::default(), host, f);
-    match (result, host.effect_error) {
-        (Err(error @ KernelError::State(_)), _) => Err(error),
-        (_, Some(cause)) => Err(KernelError::Backend(cause)),
-        (result, None) => result,
-    }
+    run_with_host(host, f)
 }
 
 static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
@@ -766,7 +768,7 @@ async fn run_access_with_offers<T>(
             offered_profiles,
             ..WitHost::default()
         };
-        return call::run(WitState::default(), host, f).0;
+        return run_with_host(host, f);
     };
     let mut reader = agent_access::ask(access_question(question.clone()))
         .await
