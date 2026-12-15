@@ -103,11 +103,10 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       const profiles = await loadProfiles();
       const clients = await loadClients();
       if (mine !== run || dead) return;
-      const previousOffersFailed = s.offersFailed;
       s.profiles = profiles; s.clients = clients; s.offers = offers; s.offersFailed = !!offerError; s.phase = "open";
       if (offerError) fail(offerError);
       else {
-        if (previousOffersFailed || (s.error && s.refusals.some((r) => r.field === "offer" && r.reason === "no longer offered"))) say("");
+        if (s.error) say("");
         if (s.offerView && !offers.some((o) => o.name === s.offerView?.name && o.digest === s.offerView.digest)) s.offerView = null;
       }
     } catch (e) { if (mine === run && !dead) fail(e); }

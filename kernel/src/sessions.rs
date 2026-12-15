@@ -1606,16 +1606,13 @@ impl<S: State, H: Host> Kernel<S, H> {
         self.save_accounts(a)
     }
 
-    /// Keep a completed role answer with the idle record in this state transaction. An owner
-    /// may delete the session as soon as it reads idle; its key must already replay the answer.
+    /// Keep a terminal role result with the idle record in this state transaction. An owner
+    /// may delete the session as soon as it reads idle; its key must already replay the result.
     fn complete_role_key_at_idle(&mut self, rec: &Record) -> Result<(), KernelError> {
-        if !matches!(
-            rec.turn,
-            Turn::Idle {
-                stop: Stop::Completed,
-                ..
-            }
-        ) {
+        let Turn::Idle { stop, .. } = &rec.turn else {
+            return Ok(());
+        };
+        if matches!(stop, Stop::AwaitingDrive) {
             return Ok(());
         }
         let Some(bytes) = self.state.get(&key_of(&rec.owner, &rec.key)) else {
@@ -1637,13 +1634,21 @@ impl<S: State, H: Host> Kernel<S, H> {
         if turn != rec.drive_turn {
             return Ok(());
         }
-        let result = self
-            .role_turn_final_text(&rec.owner, &rec.id, turn)
-            .map(|answer| RoleAnswer {
-                session: rec.id.clone(),
-                turn,
-                answer,
-            });
+        let result = match stop {
+            Stop::Completed => self
+                .role_turn_final_text(&rec.owner, &rec.id, turn)
+                .map(|answer| RoleAnswer {
+                    session: rec.id.clone(),
+                    turn,
+                    answer,
+                }),
+            Stop::Interrupted => Err(RoleFailure::Failed("interrupted".into())),
+            Stop::Stopped { limit } => Err(RoleFailure::Failed(format!("stopped: {limit}"))),
+            Stop::Failed { error, cause } => Err(RoleFailure::from_backend_cause(
+                cause.as_deref().unwrap_or(error).into(),
+            )),
+            Stop::AwaitingDrive => unreachable!(),
+        };
         self.key_put(
             "role-turn",
             &rec.owner,
@@ -3517,6 +3522,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         rec.updated = now;
         self.seal(&mut rec)?;
+        self.complete_role_key_at_idle(&rec)?;
         if let Some((key, result)) = role_result {
             self.key_put("role-turn", caller, key, Some(session), &result)?;
         }
@@ -4263,6 +4269,24 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut acct = self.accounts(caller);
         // No restart step (9.3): a session can always be deleted.
         let mut rec = self.load_owned(caller, session)?;
+        if let Some((RoleStored::Pending { turn, .. }, Some(id))) =
+            self.key_get::<RoleStored>("role-turn", caller, &rec.key)?
+        {
+            if id == session {
+                self.key_put(
+                    "role-turn",
+                    caller,
+                    &rec.key,
+                    Some(session),
+                    &RoleStored::Done {
+                        turn,
+                        result: Err(RoleFailure::Failed(
+                            "deleted: owner deleted the role session".into(),
+                        )),
+                    },
+                )?;
+            }
+        }
         // 9.7: a live child's deletion resolves its root's call `aborted`; a root's deletion
         // cancels each live child (their records stay). Both are of this boot only.
         let mut work = Work::default();

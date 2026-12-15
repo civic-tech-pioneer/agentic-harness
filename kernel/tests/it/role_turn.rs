@@ -7,6 +7,70 @@ use serde_json::json;
 type K = Kernel<MemState, FakeHost>;
 
 #[test]
+fn s546_ac3_deleted_running_role_replays_deletion_cause() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.delete("alice", &session).unwrap();
+    assert!(
+        matches!(k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Failed(cause))) if cause.starts_with("deleted:"))
+    ); // AGT-F-58 deleted role key keeps its cause
+}
+
+#[test]
+fn s546_ac3_idle_failure_survives_deletion() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.drive_end(
+        "alice",
+        &session,
+        turn,
+        DriveOutcome::Failed("provider-unavailable".into()),
+    )
+    .unwrap();
+    k.delete("alice", &session).unwrap();
+    assert!(
+        matches!(k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Unavailable(cause))) if cause.contains("provider-unavailable"))
+    ); // AGT-F-58 failed idle role key keeps its cause
+}
+
+#[test]
+fn s546_ac3_idle_stop_and_interruption_survive_deletion() {
+    for (outcome, expected) in [
+        (DriveOutcome::Interrupted, "interrupted"),
+        (
+            DriveOutcome::Limit("model-steps".into()),
+            "stopped: model-steps",
+        ),
+    ] {
+        let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+        let RoleBegin::Pending { session, turn, .. } =
+            k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+        else {
+            panic!("not pending")
+        };
+        k.drive_begin("alice", &session).unwrap();
+        k.drive_end("alice", &session, turn, outcome).unwrap();
+        k.delete("alice", &session).unwrap();
+        assert_eq!(
+            k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+            RoleBegin::Replay(Err(RoleFailure::Failed(expected.into())))
+        ); // AGT-F-58 terminal cause survives deletion
+    }
+}
+
+#[test]
 fn validator_r3_completed_turn_keeps_its_answer_for_a_racing_duplicate() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, turn, .. } =
@@ -162,7 +226,7 @@ fn s467_role_checkpoint_ends_silent_turn_at_deadline() {
 }
 
 #[test]
-fn review_r2_failed_finish_leaves_no_retry_that_never_resolves() {
+fn review_r2_terminal_drive_replays_at_quota_without_retry() {
     let mut state = MemState::new();
     state
         .put("profile/p", br#"{"backend":"claude","tools":[]}"#.to_vec())
@@ -202,7 +266,7 @@ fn review_r2_failed_finish_leaves_no_retry_that_never_resolves() {
             Err(RoleFailure::Failed("cancelled".into())),
         )
     });
-    assert!(finish.is_err(), "{finish:?}");
+    assert_eq!(finish.unwrap(), Err(RoleFailure::Failed("x".into())));
     let (again, state, host) = call::run(state, host, |k| {
         k.limits.account_bytes = 1;
         k.limits.reserve_bytes = 0;

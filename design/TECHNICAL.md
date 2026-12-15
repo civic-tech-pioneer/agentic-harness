@@ -427,8 +427,8 @@ starting at 1, also stored in its turn entries. A duplicate key returns the
 stored answer and creates no second session or turn, even after the owner deletes
 the finished session. Before the drive claims its input, a role session may
 read `idle {awaiting-drive}` without an answer. After the claim it becomes
-`idle` only when the turn ends, never between steps: `completed` has a ready
-answer and `interrupted`, `failed` or `stopped` has a typed failure. The owner
+`idle` only when the turn ends, never between steps: `completed` has its answer,
+or unreadable result, ready and `interrupted`, `failed` or `stopped` has a typed failure. The owner
 may delete while a turn runs; the turn ends and a repeated key returns a typed
 failure, never a second turn. Its stored session counts toward the owner's
 session cap until the owner deletes it; only the owner may free that slot, and
@@ -2331,9 +2331,9 @@ stored-session cap and the byte quota, the session cap wins.
 | Role case | Causes and payload codes where present |
 |---|---|
 | `not-allowed` | caller lacks the pinned profile (diagnostic text in the kernel, `profile` in the mock); host caller (`caller` in the mock) |
-| `refused` | invalid role profile or input (`refused`, `too-large` when mapped from kernel errors); changed or absent profile, invalid role key or non-tool-less profile (diagnostic text); `too-large`, `script-missing` and `key-used` in the mock |
+| `refused` | invalid role profile or input (`refused`, `too-large`, `queue-full` when mapped from kernel errors); changed or absent profile, invalid role key or non-tool-less profile (diagnostic text); `too-large`, `script-missing` and `key-used` in the mock |
 | `unavailable` | owner's stored-session cap (`session-limit`); byte or account cap (`quota`); busy or provider capacity (`busy`, `capacity` on admission, diagnostic prose for capacity from a drive); backend or host unavailable (`backend`, `no-binary`, `gone`, `no-app`, `no-account`, `destination`, `provider-unavailable`); mock timer and state failures (`timer`, `state`) |
-| `failed` | drive, state, interruption or failed turn (diagnostic text in the kernel; `stored-result`, `cancelled`, `session` or `scripted` in the mock) |
+| `failed` | drive, state, interruption or failed turn (`state`, `not-owner`, `deleted` or other diagnostic text in the kernel; `stored-result`, `cancelled`, `deleted`, `session` or `scripted` in the mock) |
 | `unreadable` | missing or invalid final agent text (diagnostic text in the kernel; `answer-json` or `answer-text` in the mock) |
 
 The role cases remain WIT variants. Only the owner's stored-session cap
