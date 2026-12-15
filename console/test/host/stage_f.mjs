@@ -155,7 +155,9 @@ try {
 
   // Step 3: the factory changes its offer; the allowance is stale and the next start refused.
   await api("change-offer");
-  await until("stale", async () => { await refresh(); return (await manager.locator(`[data-allowed="implementer"]`).getByText("stale").count()) === 1; });
+  await refresh();
+  await stored("implementer").getByText("offer changed").waitFor();
+  await manager.locator(`[data-allowed="implementer"]`).getByText("stale").waitFor();
   refused(await start("k3", "implementer"), "its offer changed");
   assert.deepEqual(await profiles(), []);
   console.log("PASS AGT-J7 5: a changed offer marks the allowance stale and refuses the next start");
@@ -207,17 +209,20 @@ try {
   // Host contract: a failing offering mod is omitted while the healthy mod still answers.
   await openManager();
   await api("badmode", { mode: 4 });
-  await until("flaky offer", async () => { await refresh(); return (await manager.locator('li[data-offer="flaky"]').count()) === 1; });
+  await refresh();
+  await manager.locator('li[data-offer="flaky"]').waitFor();
   await adopt("flaky", async () => (await stored("flaky").count()) === 1);
   await api("badmode", { mode: 0 });
+  await refresh();
+  await stored("flaky").getByText("no longer offered").waitFor();
   const failed = await manager.evaluate(() => window.watane.call("manage.offers", { after: 0, max: 64 }));
   assert.ok(failed.ok, `the host skips a failing offering mod: ${JSON.stringify(failed)}`);
   assert.ok(failed.ok.some((o) => o.name === "implementer"), "the healthy mod still answers");
   assert.ok(!failed.ok.some((o) => o.name === "flaky"), "the failed mod is omitted");
-  await refresh();
-  await until("flaky gone", async () => (await stored("flaky").getByText("no longer offered").count()) === 1);
   await api("badmode", { mode: 4 });
-  await until("flaky recovered", async () => { await refresh(); return (await stored("flaky").getByText("no longer offered").count()) === 0; });
+  await refresh();
+  await until("flaky recovered", async () => (await stored("flaky").count()) === 1
+    && (await stored("flaky").getByText("no longer offered").count()) === 0);
   console.log("PASS S539 r1: a failing offering mod is omitted, its adoption is gone, and recovery clears gone");
 } catch (e) {
   const notRun = e instanceof NotRun;
