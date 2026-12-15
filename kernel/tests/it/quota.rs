@@ -32,6 +32,20 @@ fn kernel() -> K {
     Kernel::new(st, host)
 }
 
+#[test]
+fn s546_ac1_session_cap_wins_over_byte_quota_for_role_turn() {
+    let mut k = kernel();
+    k.state
+        .put("profile/p", br#"{"backend":"claude","tools":[]}"#.to_vec())
+        .unwrap();
+    crate::fixture_access::put(&mut k.state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    k.limits.owner_sessions = 0;
+    k.limits.account_bytes = 0;
+    assert!(matches!(k.role_turn_begin("alice", "key", "p", "hello"),
+        Err(RoleFailure::Unavailable(cause)) if cause.starts_with("session-limit:") && cause.contains("delete")));
+    // AGT-F-13 cap wins over quota
+}
+
 fn start(k: &mut K, owner: &str, key: &str) -> String {
     k.start(owner, key, "p", "{}", IN).unwrap().value
 }
