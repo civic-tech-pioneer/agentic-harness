@@ -20,6 +20,9 @@ capabilities = ["net/sync", "net/peers"]
   not have both.
 - `subsystems`: each folder holds `VISION.md`, `FUNCTIONAL.md` and `TECHNICAL.md`. Leave the key out
   for a flat project, which has only the project documents.
+- `vendored`: optional, globs of files the project copies from another project unchanged (a UI kit
+  pinned by hash); `spec-lint` leaves their section citations out of M9, as it does `.claude/` and
+  `wit/deps/`. Example: `vendored = ["ui-kit/**", "ui-src/src/kit/**"]`.
 - `records`: optional, one regex string for the ids of the project's records (slices, review rounds),
   which `spec-lint` M12 then refuses in a contract.
 - `capabilities`: each folder holds `VISION.md` (a charter), `FUNCTIONAL.md` and `TECHNICAL.md`; it
