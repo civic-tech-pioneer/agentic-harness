@@ -1395,3 +1395,12 @@ Contract, verbatim: `| C5-async change (2026-12-15) | agentic-harness | attitude
 - Constraints: the byte quota stays (NARROW settled). The kernel never frees a session on its own.
 - Protects: main line; #348 #349 polish. PR body: `Fixes #347`, and `Fixes`/`Refs` for #348 #349; `Refs` the ledger part.
 - Done 2026-12-15 (PR #352, merged by Deputy Paper; builder Codex, reviewer Claude, 2 rounds: r1 3/7, r2 0/6; adversary HELD, user-sim ACCEPTED; ~4 h in flight). A caller can run more sequential role turns than the stored-session cap by deleting each finished role session, and a repeated key still returns the stored answer. Polish filed #354-#357.
+
+### S546: agentic-harness upkeep (#353, #300, polish)
+Upkeep lane. Sketched 2026-12-15 by Deputy Paper, without a spec-check (upkeep: each item is an issue's own check). Builder Codex, reviewer Claude.
+1. Core first: #353 (mock: deleting a running role session can allow a second turn for the same key) and #300 (pin AGT-F-26: a test names each id it checks; report an id with no behaviour behind it).
+2. Then the S543 polish #354 #355 #356 #357, then #342, #339, #338, #335, #320, #291 where cheap. #336 and #337 ask for wording in merged PRs' bodies: edit the body if it still helps a reader, else close as not planned with why.
+- Touches: `kernel/`, the mock, `manager/`, `console/`, `design/`, `factory/PARTIAL-PINS.md`, `AGENTS.md`. Interfaces: none changed.
+- Protects: core (#353, #300), else polish.
+- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part; close one found already fixed on main with its commit.
+- Done 2026-12-15 (PR #359, merged by Deputy Paper after c5_repeats ran green on its second try (GitHub macOS runner shortage); builder Codex, reviewer Claude, 1 round: r1 0/6; adversary HELD, user-sim ACCEPTED). #353 fixed for held sessions; #300 Refs (gap in PARTIAL-PINS); #336 #337 closed not planned. Polish #361; accepted R1.1 R1.2 -> #362.
