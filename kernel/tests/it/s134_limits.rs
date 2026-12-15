@@ -218,7 +218,7 @@ fn ac1_max_turns_aborts_the_calls_and_sends_one_tool_free_summary() {
     };
     let summary: Value = serde_json::from_str(&summary).unwrap();
     let body: Value = serde_json::from_str(summary["body"].as_str().unwrap()).unwrap();
-    assert!(body.get("tools").is_none(), "tool-free: {body}");
+    assert!(body.get("tools").is_none(), "tool-free: {body}"); // AGT-F-36 one extra summary step has no tools
     assert!(outputs(&body).contains(&("c2".into(), "aborted".into())));
     assert_eq!(lp(&mut k, &id)["summary"], true);
     assert!(rec(&mut k, &id).turn.is_active());
