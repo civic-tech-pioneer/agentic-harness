@@ -1,6 +1,6 @@
 # Where a fact lives
 
-Shared by `spec-change`, `spec-adopt` and the deputy. Source: `factory/research/spec-system/`,
+Shared by `spec-change`, `spec-adopt`, the deputy and `decompose`. Source: `factory/research/spec-system/`,
 report 10 sections 2 and 4.3, PROPOSAL sections 1.1 and 1.3. Words as in `language.md`.
 
 ## One home per fact
@@ -51,6 +51,19 @@ statements by the tests above, then for each statement:
 
 A flat project runs the same test with one charter, its project VISION: W is in scope, out of
 scope, or needs a vision change.
+
+**One test at every level.** The same test places work at each level of the tree, top down, and
+each level has one owner who runs it:
+
+| Level | Charters compared | Owns / forbids lines | Run by | None owns |
+|---|---|---|---|---|
+| project, across a collection | each project's VISION | owns: its one-paragraph statement and its Goals; forbids: its Non-goals | `decompose` | a new project (`decompose`, section 9) |
+| subsystem, inside a project | the subsystem VISIONs | Responsibilities and Secrets; Never | the deputy | a new subsystem (above, step 5) |
+| capability, inside a unit | the capability charters | Responsibilities and Secrets; Never | the deputy | a new capability (`capabilities.md`) |
+
+A level places work only among its own charters and stops there: the owner of the next level down
+places it further. So `decompose` names a project and never a subsystem, and the deputy never moves
+work to another project: it hands that back to `decompose`.
 
 The set of charters is sound when no responsibility is in two charters, every never line resolves
 to an owner or a non-goal, and every project FUNCTIONAL area is owned by some charter.
