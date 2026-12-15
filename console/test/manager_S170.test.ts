@@ -140,6 +140,35 @@ describe("the manager", () => {
     expect(root.textContent).not.toContain("Offers could not be loaded.");
   });
 
+  it("s546_ac1_refresh_clears_a_resolved_backend_error", async () => {
+    const f = new Fake();
+    f.replies["manage.offers"] = { ok: [{ name: "fx", description: "d", digest: "c".repeat(64), bytes: 5, "adopted-as": [] }] };
+    f.replies["manage.offer-text"] = { err: { backend: "temporary" } };
+    await open(f);
+    click("View", root.querySelector('[data-offer="fx"]')!); await tick();
+    expect(root.textContent).toContain("Backend error: temporary");
+    click("Refresh"); await tick();
+    expect(root.textContent).not.toContain("Backend error: temporary");
+  });
+
+  it("s546_ac2_refresh_closes_text_if_offer_digest_changes_or_offer_leaves", async () => {
+    const f = new Fake();
+    const offer = (digest: string) => ({ name: "fx", description: "d", digest, bytes: 5, "adopted-as": [] });
+    f.replies["manage.offers"] = { ok: [offer("c".repeat(64))] };
+    f.replies["manage.offer-text"] = { ok: "OLD BODY" };
+    await open(f);
+    click("View", root.querySelector('[data-offer="fx"]')!); await tick();
+    expect(root.querySelector("pre")?.textContent).toBe("OLD BODY");
+    f.replies["manage.offers"] = { ok: [offer("d".repeat(64))] };
+    click("Refresh"); await tick();
+    expect(root.querySelector("pre")).toBeNull();
+    click("View", root.querySelector('[data-offer="fx"]')!); await tick();
+    expect(root.querySelector("pre")?.textContent).toBe("OLD BODY");
+    f.replies["manage.offers"] = { ok: [] };
+    click("Refresh"); await tick();
+    expect(root.querySelector("pre")).toBeNull();
+  });
+
   it("s543_ac1_refresh_clears_old_refusal_and_removed_offer", async () => {
     const f = new Fake();
     const offer = { name: "fx", description: "old", digest: "c".repeat(64), bytes: 5, "adopted-as": [] };
