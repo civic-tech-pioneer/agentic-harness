@@ -45,16 +45,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.1.5-rc.6 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
+          gh release download v0.1.5-rc.10 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
-          # rc.6's async contract runner compiles its guest on stable WASIp3.
+          # rc.10's async contract runner compiles its guest on stable WASIp3.
           rustup target add wasm32-wasip3 --toolchain stable
       - name: Build Watane dev and scripted fixtures from pinned source
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9463e83821677e12b37a4643f487032971d2f1af
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 7c02128abfe1367719f458d3abe44b42cb4a28c7
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
           cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
@@ -106,7 +106,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.1.5-rc.6 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
+          gh release download v0.1.5-rc.10 --repo civic-tech-pioneer/watane -p 'watane-*-aarch64-apple-darwin.tar.gz' -O - | tar xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP"/watane-*/bin >> "$GITHUB_PATH"
           rustup target add wasm32-wasip2
           # A fresh checkout builds mock/logic.wasm in C5 setup before the kernel leg.
@@ -115,7 +115,7 @@ jobs:
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 9463e83821677e12b37a4643f487032971d2f1af
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 7c02128abfe1367719f458d3abe44b42cb4a28c7
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
           cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"

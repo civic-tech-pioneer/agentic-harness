@@ -81,14 +81,21 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
   const loadClients = (): Promise<Client[]> => pageAll<Client>("clients", (a) => ({ after: a.length ? a[a.length - 1].identity : null, max: CLIENTS_PAGE }), CLIENTS_PAGE);
   const loadOffers = (): Promise<Offer[]> => pageAll<Offer>("offers", (a) => ({ after: a.length, max: OFFERS_PAGE }), OFFERS_PAGE);
 
-  async function loadAll(first?: Stored[]) {
+  async function loadAll() {
     const mine = ++run;
     try {
-      const profiles = first ?? (await loadProfiles());
+      let offers: Offer[] = [];
+      let offerError: unknown;
+      try { offers = await loadOffers(); }
+      catch (e) {
+        if (e instanceof Failure && e.kind === "not-owner") throw e;
+        offerError = e;
+      }
+      const profiles = await loadProfiles();
       const clients = await loadClients();
-      const offers = await loadOffers();
       if (mine !== run || dead) return;
       s.profiles = profiles; s.clients = clients; s.offers = offers; s.phase = "open";
+      if (offerError) fail(offerError);
     } catch (e) { if (mine === run && !dead) fail(e); }
     draw();
   }
@@ -107,10 +114,10 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     const step = async () => {
       if (dead || mine !== run) return;
       try {
-        const profiles = await loadProfiles();
+        await loadProfiles(); // probe for the lease; loadAll re-reads after collecting offers
         if (dead || mine !== run) return;
         s.phase = "open"; run++;
-        await loadAll(profiles);
+        await loadAll();
       } catch (e) {
         if (dead || mine !== run) return;
         if (e instanceof Failure && e.kind === "not-owner") { timer = setTimeout(step, pollMs); return; }

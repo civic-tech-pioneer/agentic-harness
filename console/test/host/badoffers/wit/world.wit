@@ -1,0 +1,11 @@
+package mods:badoffers@0.2.0;
+
+interface api {
+  set-mode: async func(mode: u8);
+}
+
+world badoffers {
+  import watane:host/state@0.2.0;
+  export mods:agent/offers@0.2.0;
+  export api;
+}

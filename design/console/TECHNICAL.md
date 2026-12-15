@@ -35,11 +35,12 @@ say (layout, spacing, words).
   profiles, and the manager works only on the lease the participant opens
   in the app, for its own connection, each change answered there (9.10,
   "The manager's authority").
-- The manager awaits the `manage` async exports. On M2 it can create and
-  edit stored profiles and pin client access; its dynamic Offers action
-  shows the named `offers-unavailable` cause returned by `offers`,
-  `offer-text` or `adopt` (9.10). It never presents an unavailable offer as
-  adopted or starts a session from it.
+- The manager awaits the `manage` async exports. It can create and edit
+  stored profiles, pin client access and show dynamically collected offers.
+  A failing offering mod is omitted from the collect; its adopted profiles
+  read "no longer offered" until it answers again. A host-level collect error
+  shows its cause and writes nothing; the manager stays usable. It never
+  presents a failed offer as adopted or starts a session from it.
 
 ### 18.2 Stack
 

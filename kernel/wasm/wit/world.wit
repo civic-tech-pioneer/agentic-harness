@@ -42,8 +42,9 @@ interface owner-reader {
 }
 
 interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
+  use watane:host/refusal@0.2.0.{code};
   record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
-  profiles: func() -> list<offered-profile>;
+  profiles: async func() -> result<list<offered-profile>, code>;
 }
 
 interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
@@ -80,6 +81,7 @@ world agent {
   import wasi:clocks/monotonic-clock@0.3.0;
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
+  import offers;
   export sessions;
   export owner-reader;
   export manage;

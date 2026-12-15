@@ -18,6 +18,7 @@ const temp = mkdtempSync(join(tmpdir(), "stage-f-"));
 const agent = join(temp, "agent");
 const client = join(temp, "factory");
 const offers = join(temp, "factoryoffers");
+const bad = join(temp, "badoffers");
 const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
 const CLIENT = "local/factory";
 const EDITED = `{"backend":"claude","tools":["Read","Edit","Grep"],"deny":["Read(./secrets/**)"]}`;
@@ -61,6 +62,7 @@ try {
   stage(join(root, "kernel", "wasm"), agent);
   stage(join(consoleDir, "test", "host", "factoryclient"), client);
   stage(join(consoleDir, "test", "host", "factoryoffers"), offers);
+  stage(join(consoleDir, "test", "host", "badoffers"), bad);
   run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
   const { target_directory } = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel")));
   cpSync(join(target_directory, "wasm32-wasip2", "release", "agent_mod.wasm"), join(agent, "logic.wasm"));
@@ -69,8 +71,11 @@ try {
   cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
   dev(agent, "add", join(root, "provider"));
   dev(offers, "add", agent);
+  dev(bad, "add", agent);
+  execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), offers], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
   dev(client, "add", agent);
   dev(client, "add", offers);
+  dev(client, "add", bad);
 
   // Step 1 (access questions refused): the factory lists nothing; she opens the manager, adopts both offers, refuses "reviewer".
   let urls = serve("deny");
@@ -83,7 +88,14 @@ try {
   let factory = await browser.newPage();
   const api = async (fn, args = {}) => factory.evaluate(([fn, args]) => window.watane.call(`api.${fn}`, args), [fn, args]);
   const profiles = async () => { const r = await api("profiles"); const list = Array.isArray(r) ? r : r?.ok; assert.ok(Array.isArray(list), `api.profiles: ${JSON.stringify(r)}`); return list.filter((n) => n !== "scratch"); };
-  const start = (key, profile) => api("start", { key, profile, input: "work" });
+  const start = async (key, profile) => {
+    const r = await api("start", { key, profile, input: "work" });
+    if (r.ok) await factory.evaluate((session) => {
+      window.pendingDrives ??= {};
+      window.pendingDrives[session] = window.watane.call("api.drive", { session });
+    }, r.ok);
+    return r;
+  };
   const refused = (r, reason) => assert.ok(r.err && r.err.includes(reason), `expected refused (${reason}): ${JSON.stringify(r)}`);
   await factory.goto(urls.factory);
   await factory.waitForFunction(() => window.watane);
@@ -114,6 +126,11 @@ try {
   };
   await openManager();
   await until("two offers", async () => (await manager.locator("li[data-offer]").count()) === 2);
+  const offered = manager.locator('li[data-offer="implementer"]');
+  assert.match(await offered.textContent(), /Claude with file tools/);
+  assert.doesNotMatch(await offered.textContent(), /factoryoffers|local\//, "offers name no source");
+  await offered.getByRole("button", { name: "View" }).click();
+  await manager.locator("pre.wm-offer-text").getByText('"tools":["Read","Edit"]', { exact: false }).waitFor();
   await adopt("implementer", async () => (await stored("implementer").getByText("adopted from an offer").count()) === 1);
   await adopt("reviewer", async () => (await stored("reviewer").count()) === 1);
   assert.deepEqual(await profiles(), [], "adopting allows nothing");
@@ -138,7 +155,9 @@ try {
 
   // Step 3: the factory changes its offer; the allowance is stale and the next start refused.
   await api("change-offer");
-  await until("stale", async () => { await refresh(); return (await manager.locator(`[data-allowed="implementer"]`).getByText("stale").count()) === 1; });
+  await refresh();
+  await stored("implementer").getByText("offer changed").waitFor();
+  await manager.locator(`[data-allowed="implementer"]`).getByText("stale").waitFor();
   refused(await start("k3", "implementer"), "its offer changed");
   assert.deepEqual(await profiles(), []);
   console.log("PASS AGT-J7 5: a changed offer marks the allowance stale and refuses the next start");
@@ -149,7 +168,12 @@ try {
   await allow("implementer");
   await until("allowed again", async () => JSON.stringify(await profiles()) === '["implementer"]');
   assert.ok((await api("say", { session: first, key: "k4", input: "more" })).err, "the session started before stays refused");
-  assert.ok((await start("k5", "implementer")).ok, "a new start");
+  const second = (await start("k5", "implementer")).ok;
+  assert.ok(second, "a new start");
+  await api("cancel", { session: first });
+  await api("cancel", { session: second });
+  await until("earlier turns ended", async () =>
+    (await api("turn", { session: first })).ok?.includes("idle") && (await api("turn", { session: second })).ok?.includes("idle"));
   console.log("PASS AGT-J7 6: adopted and allowed again; the earlier session stays refused");
 
   // Step 5: she edits it (a deny rule); hers now, no longer linked; refused until she allows the edit.
@@ -181,6 +205,25 @@ try {
   await manager.goto(urls.manager);
   assert.equal(await manager.evaluate(async () => Object.keys(await window.watane.call("manage.profiles", { after: null, max: 8 }))[0]), "err");
   console.log("PASS AGT-J7 8-9: withdrawn, the turn stopped, and no lease is left");
+
+  // Host contract: a failing offering mod is omitted while the healthy mod still answers.
+  await openManager();
+  await api("badmode", { mode: 4 });
+  await refresh();
+  await manager.locator('li[data-offer="flaky"]').waitFor();
+  await adopt("flaky", async () => (await stored("flaky").count()) === 1);
+  await api("badmode", { mode: 0 });
+  await refresh();
+  await stored("flaky").getByText("no longer offered").waitFor();
+  const failed = await manager.evaluate(() => window.watane.call("manage.offers", { after: 0, max: 64 }));
+  assert.ok(failed.ok, `the host skips a failing offering mod: ${JSON.stringify(failed)}`);
+  assert.ok(failed.ok.some((o) => o.name === "implementer"), "the healthy mod still answers");
+  assert.ok(!failed.ok.some((o) => o.name === "flaky"), "the failed mod is omitted");
+  await api("badmode", { mode: 4 });
+  await refresh();
+  await until("flaky recovered", async () => (await stored("flaky").count()) === 1
+    && (await stored("flaky").getByText("no longer offered").count()) === 0);
+  console.log("PASS S539 r1: a failing offering mod is omitted, its adoption is gone, and recovery clears gone");
 } catch (e) {
   const notRun = e instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:f: ${e.stack ?? e}`);

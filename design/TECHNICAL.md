@@ -64,8 +64,9 @@ and 14 in the same commit):
   including an access stream's items and end to 9.10's answers) and `src/component.rs`;
   `logic.wasm`, built from it by `factory/gate.sh` and git-ignored. It is prebuilt logic (watane
   dev 7.1): dev's builder takes only `logic/src` and the crates of its allowlist (dev 6.2:
-  `wit-bindgen`, `serde`, `serde_json`), and the kernel needs the crates of 13. World `agent` omits
-  the `offers` collect import until watane provides the error-bearing own-slug outlet (9.10).
+  `wit-bindgen`, `serde`, `serde_json`), and the kernel needs the crates of 13.
+  World `agent` imports the async, error-bearing `mods:agent/offers@0.2.0`
+  collect on Watane rc.10 (9.10).
 - `manager/`: the profile manager view of the kernel's page, built into `ui/manager/` by the
   console's toolchain (`console/vite.manager.config.ts`; 18.1).
 - `console/` (source) and `ui/` (built from it), 18.
@@ -289,9 +290,10 @@ interface owner-reader {
   attach: async func(session: string, after: u64, caps: string) -> attachment;
 }
 
-interface offers {                                   // a collect (W34): future kernel import after Watane's own-slug outlet
+interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
+  use watane:host/refusal@0.2.0.{code};
   record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
-  profiles: func() -> list<offered-profile>;
+  profiles: async func() -> result<list<offered-profile>, code>;
 }
 
 interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
@@ -326,6 +328,7 @@ world agent {
   import watane:host/reader-stream@0.2.0;
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
+  import offers;
   export sessions;
   export manage;
   export watane:host/timer-sink@0.2.0;
@@ -337,8 +340,8 @@ state-only reads and writes, so one world uses wit-bindgen 0.63's async
 export bindings and no sync export attempts to retain a spawned task.
 `drive` can remain awaited while an owner ask is open or an OpenAI tool job
 awaits a slot; its cancellable checks run every 50 ms (7, 9.5).
-The `offers` collect interface declaration remains synchronous as a future
-contract, but the M2 `agent` world does not import it on Watane rc.6 (9.10).
+The `offers` collect is async and error-bearing in the 0.2.0 world. The
+offering mod exports identical WIT text, including the async ABI (9.10).
 
 The `agent` world imports `watane:host/state@0.2.0`,
 `caller@0.2.0`, `timers@0.2.0`, `host-info@0.2.0`,
@@ -2123,19 +2126,17 @@ when `claude-codes` cannot parse it.
 
 ### 9.10 Profiles, access and offers
 
-**M2 known limit (AGT-F-2).** Watane rc.6 does not expose an error-bearing
-collect outlet for a mod's own slug. The M2 kernel world therefore omits
-`import offers`; it does not collect dynamic profile offers. Its async
-`manage.offers`, `manage.offer-text` and `manage.adopt` return
-`backend("offers-unavailable: Watane own-slug collect outlet is pending")`
-without changing state or asking the app. A stored profile created or
-edited through `put-profile` still works, and pinned `access/<client>`
-entries still gate `start`, `say`, `drive`, `role-turn` and delegation. The
-other manager methods and their participant confirmations remain available.
-The synchronous `offers` interface declaration in 2.3 is a future contract;
-its import, collection, adoption and stale-offer tests wait for Watane's
-error-bearing outlet. AGT-F-2 remains a product requirement and this is an
-explicit partial implementation, not permission to use unadopted content.
+**Profile offers (AGT-F-2).** The kernel imports the async, error-bearing
+`mods:agent/offers@0.2.0` collect on Watane rc.10 (S452) or later. Each
+manager offer call verifies its page lease before collecting. The host skips
+a failing offering mod (refusal or trap); its offers are absent from this collect, and
+its adopted profiles read "no longer offered" until it answers again. Only
+a host-level collect error returns a backend error and changes no profile,
+offer or access entry. Boot bookkeeping may still be written. Invalid,
+oversized and unreadable offers are discarded; at most 64 valid offers are
+kept. Collection names no source. A changed offer is observed only on a
+manager collect; until then the approved old text can still start.
+The skill half of AGT-F-2 awaits the skill record of 9.2.
 
 Only the kernel's page may invoke `manage`; every method checks
 `caller.identity() == "page"`. The page itself has no authority to write a
@@ -2174,8 +2175,7 @@ effect. The host ends an open allow question when that client installation
 changes. Each stored profile is pinned by digest and revision in
 `access/<client>`; any changed or restored version needs a new participant
 allow, and an offer's adoption alone gives no access. Offers are collected
-without a source name once the deferred outlet exists. A changed offer
-will be stale until adopted again; neither occurs in M2.
+without a source name. A changed offer becomes stale until adopted again.
 
 The `allow` question's reach text names client, backend, toolsets,
 delegates, shell and web reach, automatic permissions and who answers asks;
@@ -2491,7 +2491,7 @@ can leave duplicate lines on a timer firing (the real host rolls a call back
 whole). There is no migration for the changed `allows` shape because nothing
 was deployed.
 
-**Not protected (continued):** Work already compiled when its profile is edited, goes stale or is withdrawn: a Claude turn running on its start's launch flags and an OpenAI tool job already dispatched, and FIFO jobs of a loop stored before stage F on an edited profile, go on to their end (no new input or launch follows, 9.10), except that `withdraw` ends them, in batches (9.10 "The batch": at most 16 turns, or 21 when a batch's first cascade alone passes 16) that the kernel's own timer completes, so ending them all can take several firings; a script in the kernel's page, or a loopback client acting as it (probe `V27`), can at any time ask the app to open the profile manager, and the participant may grant it believing the manager asked; while the participant holds the profile manager open, a script running in its page or a client on the same page connection can read what the manager shows (profiles, clients, entries, offers) and raise questions, so the participant may be asked a question she did not start (the pairing code shows which window asks; a `store` question names the changed fields, not their values, which the manager shows); the manager and the console are documents of one origin, so a script in the console can open or script the manager's window and call through its connection: the connection binding stops a second client (a loopback agent), not a script of the kernel's own origin; such an agent can keep raising `manage` questions, and each of the participant's own `open` calls cancels its question and asks hers, so a loop costs her only refusals, and disabling the client's mod in the app ends it; a script in the page can end the lease or take access away (`withdraw`, `forget`) while the lease is open, never widen anything; a manager action whose answer arrives after the participant pressed Close asks for the clients again, so the closed view gives way to a lease error (`manager/src/manager.ts` line 123, the action crossing Close; it shows an error, grants nothing); a client is its watane identity: an update of the mod under the same identity keeps its entries (as watane keeps its own consents across an update, 8), and a mod that later takes a `local/<slug>` identity a removed mod held inherits that identity's entries, since the kernel hears of no removal (an open question ends at the host; a granted entry stays until withdrawn; binding an entry to an install generation is not designed yet); a superseding `allow` at the host's stream cap is refused `too-many` and the old question stays open (9.10 "Allowing" step 3), failing closed; the participant's own answer to a wide profile, shown whole; a changed offer is seen only when the page collects, and until it does the adopted text she answered for runs (9.10); a same-name offer from another mod can mark an adoption stale, failing closed, or, by offering the old text again, keep a changed offer looking unchanged, since a collect names no source (AGT-F-2 holds per offered text: the adopted text never changes without her answer); a hostile offering mod can crowd the 64 offers a collect keeps; the judge account reaches any `POST` path of the origin the
+**Not protected (continued):** Work already compiled when its profile is edited, goes stale or is withdrawn: a Claude turn running on its start's launch flags and an OpenAI tool job already dispatched, and FIFO jobs of a loop stored before stage F on an edited profile, go on to their end (no new input or launch follows, 9.10), except that `withdraw` ends them, in batches (9.10 "The batch": at most 16 turns, or 21 when a batch's first cascade alone passes 16) that the kernel's own timer completes, so ending them all can take several firings; a script in the kernel's page, or a loopback client acting as it (probe `V27`), can at any time ask the app to open the profile manager, and the participant may grant it believing the manager asked; while the participant holds the profile manager open, a script running in its page or a client on the same page connection can read what the manager shows (profiles, clients, entries, offers) and raise questions, so the participant may be asked a question she did not start (the pairing code shows which window asks; a `store` question names the changed fields, not their values, which the manager shows); the manager and the console are documents of one origin, so a script in the console can open or script the manager's window and call through its connection: the connection binding stops a second client (a loopback agent), not a script of the kernel's own origin; such an agent can keep raising `manage` questions, and each of the participant's own `open` calls cancels its question and asks hers, so a loop costs her only refusals, and disabling the client's mod in the app ends it; a script in the page can end the lease or take access away (`withdraw`, `forget`) while the lease is open, never widen anything; a manager action whose answer arrives after the participant pressed Close asks for the clients again, so the closed view gives way to a lease error (`manager/src/manager.ts` line 123, the action crossing Close; it shows an error, grants nothing); a client is its watane identity: an update of the mod under the same identity keeps its entries (as watane keeps its own consents across an update, 8), and a mod that later takes a `local/<slug>` identity a removed mod held inherits that identity's entries, since the kernel hears of no removal (an open question ends at the host; a granted entry stays until withdrawn; binding an entry to an install generation is not designed yet); a superseding `allow` at the host's stream cap is refused `too-many` and the old question stays open (9.10 "Allowing" step 3), failing closed; the participant's own answer to a wide profile, shown whole; a changed offer is seen only when the page collects, and until it does the adopted text she answered for runs (9.10); a same-name offer from another mod can mark an adoption stale, failing closed, and if the first mod failed, it stays stale after that mod answers again until she re-adopts; by offering the old text again, another mod can keep a changed offer looking unchanged, since a collect names no source (AGT-F-2 holds per offered text: the adopted text never changes without her answer); an offering mod's description can imitate manager state in its own text (page spoofing; the app's consent words are host-owned); a hostile offering mod can crowd the 64 offers a collect keeps, shared in local-name order, so another mod's adoptions read "no longer offered"; a pending `store` answer for adoption can apply after deletion and recreation of the same name and text because its base check compares digest but not revision; it stores only approved text, increments revision and grants no access; the judge account reaches any `POST` path of the origin the
 participant entered; `claude` itself within its limits; a prompt injection within
 what the profile allows; an allowed package-runner word (`test`, `install`, `add`, `ci`, `uv pip`, `sync`, ...) runs the project's own scripts, and an allowed command's own options (`git -c`, GNU `sed`'s `e`) can run others, and so can an allowed first word that the list of 4.1 misses (no such list is complete): inside the shell grant's sandbox (4.2) only, whose allowlisted names can reach loopback, LAN and link-local addresses (probe `V27` breached; the allowlist is the participant's), and only for a profile the participant made or adopted (AGT-F-2) with that allow rule; kept client keys are charged forever (9.3), so owners acting together can fill the kernel's account for good: an accepted limit until a later slice frees kept keys (PLAN); plan usage; another program of the same user
 (spec 6); a reader that takes the first of two equal keys would read a stored line `{"i":7,…,"i":4}` differently (every reader here, serde_json and `JSON.parse`, takes the last, and the `i` of a line's place overrides it anyway, 9.4); a duplicate key nested in an ask's `input` is read last-wins, so the ask shows the call that will run only while the host serializes the item itself (watane `host/src/agent/claude/control.rs`, 4.5) rather than passing `claude`'s bytes (the host rule of 4.5 step 4); a checked provider, a trusted holder that forwards every host item, can push its own `ask-resolved` or a false `outcome`, and no rule tells its item from the host's on a `direct: false` stream: the record then shows a decision `claude` did not get, or closes an ask the host still holds (the host denies it at its `expires-at`), the record only, since no tool runs because of it (the kernel's answers reach `claude` only through that provider, which may deny any call anyway, 10); a check whose hook times out: `claude` starts its hook timer when it writes the line, a little before the host pushes the item, so an answer that lands in that gap is recorded (`answered`, `none`) while `claude` already blocked the tool, the record only (the checked provider answers 2 s before its deadline, 10, so only a stuck provider reaches it); at the kernel's own closing steps (`cancel`, a Claude `interrupt` before `initialized`, R4, the provider event pipe closure, 9.8 rule 4) the decision can differ from what `claude` did: a pending answer is recorded although the request might not have applied or the checked provider might have held it (an `allow` the judge never cleared, while no tool runs, as the process or stream is gone), and an open check is recorded `deny, by: kernel` although the provider's `none` may have reached the host, and the tool run, with its `answered` item lost at the stream's end: the record only; a Bash session allow holds the text of one command, and that command can reach other files after an allowed `cd` or a change to a file it reads (inside the sandbox, 9.6); a `WebFetch` session allow on a host also reaches the same host with or without `www.` when the allowed server redirects there (`claude`'s own redirect rule, 9.6). The subagent slash-prompt probe `V26` held and the shell network probe `V27` breached (16).
@@ -2978,9 +2978,11 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     code. Across every `sessions` call, timer firing and stream item but a
     question's answer, no write touches
     `profile/`, `profiles`, `access/`, `access-fields/`, `access-ask/` or
-    `manage-lease`; the deferred `offers` collect may later update an adopted
-    profile's `stale` flag in `profiles`, never its text or a grant; in M2
-    the three offer methods return `offers-unavailable` and write nothing;
+    `manage-lease`; the `offers` collect may update an adopted profile's
+    `stale` and `gone` flags in `profiles`, never its text or a grant; a
+    failing offering mod is omitted and its adopted profiles become
+    "no longer offered"; only a host-level collect error changes no profile,
+    offer or access entry;
     `profiles` and `check` by `local/c` add it to `clients`
     once, by `page` and `agent:h` never, and not past 64.
 79. (9.10 "Profiles", "The answers") Kernel crate, lease held:
@@ -3064,15 +3066,17 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     live children first in its batch ends with all 21 in that batch.
     `delete-profile(p)` is refused while an entry, a question or a
     `withdrawing` item names it and asks after.
-83. (9.10, AGT-F-2 partial) On Watane rc.6 `manage.offers`,
-    `offer-text` and `adopt` each return the named `offers-unavailable`
-    backend error, make no collect call or app question, and change no
-    profile, offer, access or stale state. A stored profile made by
-    `put-profile`, pinned with `allow`, still starts and drives; a client
-    without that pinned access stays refused. The two-mod offer collection,
-    adoption, changed-offer and stale-mark cases wait for Watane's
-    error-bearing own-slug collect outlet and its import in the kernel
-    world; they are not M2 pass criteria.
+83. (9.10, AGT-F-2 profiles) On Watane rc.10 (S452) or later, a leased manager
+    collects offers from a second mod, shows name, description and full
+    content without a source, and adopts only after the app's `store` answer.
+    Adoption creates no access entry. A changed offer marks its linked
+    profile stale and refuses new work until re-adoption and a new `allow`;
+    editing the profile itself breaks the offer link. A failing offering
+    mod is skipped by the host; its adopted profiles read "no longer offered"
+    until it answers again. Only a host-level collect error returns a backend
+    error and changes no profile, offer or access entry. An invalid offer or
+    more than 64 valid offers does not block the manager or grant work. An
+    unleased page makes no collect call.
 84. (9.10 "Reach") Kernel crate, golden: the reach text of a Claude profile
     with file and shell tools and three allow rules, of the factory's
     reviewer (OpenAI, no tools), the ask line for a client, for `page`, for
@@ -3082,7 +3086,7 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     `allow` and `put-profile` refuse "too wide to show" and ask nothing;
     plain text, the same bytes each run. Bounds: `profiles` and `clients`
     (16 clients of 128-byte identities with 64 entries each) at their caps
-    answer at most 256 KiB, serialized; the deferred `offers` bounds are
+    answer at most 256 KiB, serialized; the `offers` bounds are
     16 offers and 256 stored profiles adopted from them; each available call
     reads only the keys of its row in 9.10 "Bounds" (the fake host counts
     the keys read); `profile` and
@@ -3109,7 +3113,9 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     and allow again (the question names the changed fields); an edit (a
     granted `store`) refuses its next start until allowed; `withdraw` with
     the page closed after the call stops its turn. A page script with no
-    lease reads no profile.
+    lease reads no profile. The served host also omits a failing offering
+    mod from a successful collect, marks its adopted profile "no longer offered",
+    and clears that mark when the mod answers again.
 
 **Records.** The measured numbers of `V8` and of each stage's budgets (17),
 with the date and the machine, are records in `NOTES.md` ("`V8` record",

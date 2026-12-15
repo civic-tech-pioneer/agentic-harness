@@ -325,7 +325,7 @@ try {
   await alice.eval(main, "document.querySelector('#claude-choose').click(); null");
   await until("Claude Code setting to show the selected binary", () => alice.eval(main, "document.querySelector('#claude-status').textContent === 'Claude Code 2.1.295'"));
   console.log("PASS AC1 one consent installs the agent and provider and Settings shows the selected Claude Code binary");
-  // S480: run the installed owner-present journey explicitly and in installed-agent CI on Watane rc.6.
+  // S480: run the installed owner-present journey explicitly and in installed-agent CI on Watane rc.10.
   if (process.env.INSTALLED_OWNER_PRESENCE === "1") {
     await alice.request("menu", { item: "mods" });
     await openConsole(alice);
