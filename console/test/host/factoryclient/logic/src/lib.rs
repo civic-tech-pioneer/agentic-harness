@@ -44,4 +44,7 @@ impl Guest for Factory {
     async fn change_offer() {
         mods::factoryoffers::api::change().await;
     }
+    async fn badmode(mode: u8) {
+        mods::badoffers::api::set_mode(mode).await;
+    }
 }

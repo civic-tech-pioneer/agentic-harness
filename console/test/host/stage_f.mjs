@@ -18,6 +18,7 @@ const temp = mkdtempSync(join(tmpdir(), "stage-f-"));
 const agent = join(temp, "agent");
 const client = join(temp, "factory");
 const offers = join(temp, "factoryoffers");
+const bad = join(temp, "badoffers");
 const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
 const CLIENT = "local/factory";
 const EDITED = `{"backend":"claude","tools":["Read","Edit","Grep"],"deny":["Read(./secrets/**)"]}`;
@@ -61,6 +62,7 @@ try {
   stage(join(root, "kernel", "wasm"), agent);
   stage(join(consoleDir, "test", "host", "factoryclient"), client);
   stage(join(consoleDir, "test", "host", "factoryoffers"), offers);
+  stage(join(consoleDir, "test", "host", "badoffers"), bad);
   run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
   const { target_directory } = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel")));
   cpSync(join(target_directory, "wasm32-wasip2", "release", "agent_mod.wasm"), join(agent, "logic.wasm"));
@@ -69,9 +71,11 @@ try {
   cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
   dev(agent, "add", join(root, "provider"));
   dev(offers, "add", agent);
+  dev(bad, "add", agent);
   execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), offers], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
   dev(client, "add", agent);
   dev(client, "add", offers);
+  dev(client, "add", bad);
 
   // Step 1 (access questions refused): the factory lists nothing; she opens the manager, adopts both offers, refuses "reviewer".
   let urls = serve("deny");
@@ -199,6 +203,20 @@ try {
   await manager.goto(urls.manager);
   assert.equal(await manager.evaluate(async () => Object.keys(await window.watane.call("manage.profiles", { after: null, max: 8 }))[0]), "err");
   console.log("PASS AGT-J7 8-9: withdrawn, the turn stopped, and no lease is left");
+
+  // Host contract: a failing offering mod is omitted while the healthy mod still answers.
+  await openManager();
+  await api("badmode", { mode: 4 });
+  await until("flaky offer", async () => { await refresh(); return (await manager.locator('li[data-offer="flaky"]').count()) === 1; });
+  await adopt("flaky", async () => (await stored("flaky").count()) === 1);
+  await api("badmode", { mode: 0 });
+  const failed = await manager.evaluate(() => window.watane.call("manage.offers", { after: 0, max: 64 }));
+  assert.ok(failed.err, `failing offering mod should fail the collect: ${JSON.stringify(failed)}`);
+  await refresh();
+  assert.equal(await stored("flaky").getByText("no longer offered").count(), 0);
+  await api("badmode", { mode: 4 });
+  await refresh();
+  assert.equal(await stored("flaky").getByText("no longer offered").count(), 0);
 } catch (e) {
   const notRun = e instanceof NotRun;
   console.error(`${notRun ? "NOT RUN" : "FAIL"} test:host:f: ${e.stack ?? e}`);
