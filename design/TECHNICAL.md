@@ -3188,6 +3188,11 @@ before copying its channel link; the script rejects a mismatch between the
 link and `--site` before building or signing. For example, use
 `--repo civic-tech-pioneer/watane-apps --site
 https://civic-tech-pioneer.github.io/watane-apps/` for the public Pages channel.
+The script does not check that the named repository serves the requested site;
+the repository must already have Pages (or equivalent site hosting) enabled.
+A rerun after changing `--site` can report the new link for a version signed
+under the old site. The publisher key stays the same, but confirm the signed
+version and site before publishing again.
 Without `--repo` and `--site`, the script retains the signed-in GitHub user's
 `watane-channel` repository and its raw.githubusercontent.com site.
 A public HTTPS channel uses
@@ -3215,6 +3220,11 @@ beyond loopback and no real provider, exits 0 on pass and non-zero on fail,
 and prints a one-line result last. The deputy schedules it; no workflow runs
 it, and its failure blocks no merge.
 
+A manager Refresh that started before a Save or Adopt refusal can finish
+after it and clear the fresh refusal from the page. The proposed text remains
+in the editor; no profile or access is granted by this display race
+(S546 R1.2, `manager/src/manager.ts`).
+
 ## 19. Scripted sessions test mod
 
 Realises: – (a test mod for clients of the kernel interface)
@@ -3232,7 +3242,10 @@ scripted turn. Its owner may delete it while running; the running turn ends.
 Its session stays stored and counts
 toward that caller's 64 stored-session cap until that caller deletes it. A
 different caller cannot delete it; the mock deletes none on its own. Deletion
-frees the slot but keeps the role key result for a repeated call. Its
+frees the slot but keeps the role key result for a repeated call. A non-held
+role turn yields once after committing its session; if its owner deletes that
+session in the yield window, the turn may fail before storing its role key. A
+repeat of that key can start another turn (S546 R1.1, mock only). Its
 `session-limit` cause names the cap and deletion as the way to free a slot.
 
 Its own page installs fixture answers through `mods:agent@0.2.0/script`:
