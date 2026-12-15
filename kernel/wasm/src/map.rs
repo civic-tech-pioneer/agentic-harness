@@ -856,7 +856,7 @@ mod tests {
     fn ac1_agt_f_58_owner_session_cap_has_stable_role_code() {
         let result = role_step_error(KernelError::OwnerSessionLimit(64));
         assert!(
-            matches!(result, wit::RoleError::Unavailable(cause) if cause.starts_with("session-limit: ") && cause.contains("64 sessions per owner"))
+            matches!(result, wit::RoleError::Unavailable(cause) if cause.starts_with("session-limit: ") && cause.contains("64 stored sessions per owner") && cause.contains("delete"))
         );
     }
 
