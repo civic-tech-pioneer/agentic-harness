@@ -1591,7 +1591,6 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         if let Some(rec) = rec {
             self.seal(rec)?;
-            self.complete_role_key_at_idle(rec)?;
         }
         let c = self.state.close();
         a.owner.add(c.owner);
@@ -1634,11 +1633,31 @@ impl<S: State, H: Host> Kernel<S, H> {
         if turn != rec.drive_turn {
             return Ok(());
         }
-        let result = match stop {
+        let result = self
+            .role_result_from_stop(&rec.owner, &rec.id, turn, stop)
+            .unwrap();
+        self.key_put(
+            "role-turn",
+            &rec.owner,
+            &rec.key,
+            Some(&rec.id),
+            &RoleStored::Done { turn, result },
+        )
+    }
+
+    fn role_result_from_stop(
+        &mut self,
+        owner: &str,
+        session: &str,
+        turn: u64,
+        stop: &Stop,
+    ) -> Option<Result<RoleAnswer, RoleFailure>> {
+        Some(match stop {
+            Stop::AwaitingDrive => return None,
             Stop::Completed => self
-                .role_turn_final_text(&rec.owner, &rec.id, turn)
+                .role_turn_final_text(owner, session, turn)
                 .map(|answer| RoleAnswer {
-                    session: rec.id.clone(),
+                    session: session.into(),
                     turn,
                     answer,
                 }),
@@ -1647,15 +1666,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             Stop::Failed { error, cause } => Err(RoleFailure::from_backend_cause(
                 cause.as_deref().unwrap_or(error).into(),
             )),
-            Stop::AwaitingDrive => unreachable!(),
-        };
-        self.key_put(
-            "role-turn",
-            &rec.owner,
-            &rec.key,
-            Some(&rec.id),
-            &RoleStored::Done { turn, result },
-        )
+        })
     }
 
     /// Writes each account that changed.
@@ -1977,6 +1988,21 @@ impl<S: State, H: Host> Kernel<S, H> {
             self.append_live(rec, entry, now, work)?;
         }
         rec.turn = stored;
+        // Settle a pending role key only when the turn enters terminal idle.
+        if matches!(
+            rec.turn,
+            Turn::Idle {
+                stop: Stop::Completed
+                    | Stop::Interrupted
+                    | Stop::Stopped { .. }
+                    | Stop::Failed { .. },
+                ..
+            }
+        ) {
+            // The final-text reader uses the stored record to identify the turn.
+            self.seal(rec)?;
+            self.complete_role_key_at_idle(rec)?;
+        }
         work.pushes.push(Push::of(&rec.id, turn_push(&t)));
         Ok(())
     }
@@ -2571,28 +2597,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         && Queue::load(&mut self.state, &id).inputs.is_empty()
                     {
                         if let Turn::Idle { stop, .. } = &rec.turn {
-                            let result = match stop {
-                                Stop::AwaitingDrive => None,
-                                Stop::Completed => {
-                                    Some(self.role_turn_final_text(owner, &id, turn).map(
-                                        |answer| RoleAnswer {
-                                            session: id.clone(),
-                                            turn,
-                                            answer,
-                                        },
-                                    ))
-                                }
-                                Stop::Interrupted => {
-                                    Some(Err(RoleFailure::Failed("interrupted".into())))
-                                }
-                                Stop::Stopped { limit } => {
-                                    Some(Err(RoleFailure::Failed(format!("stopped: {limit}"))))
-                                }
-                                Stop::Failed { error, cause } => {
-                                    let reason = cause.as_deref().unwrap_or(error);
-                                    Some(Err(RoleFailure::from_backend_cause(reason.into())))
-                                }
-                            };
+                            let result = self.role_result_from_stop(owner, &id, turn, stop);
                             if let Some(result) = result {
                                 self.key_put(
                                     "role-turn",
@@ -3470,6 +3475,11 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
         }
         rec.deadlines.retain(|d| d.what != TURN_DEADLINE);
+        // An explicit role result is already available; put it before the idle transition
+        // so that the transition does not read the transcript for the same key.
+        if let Some((key, result)) = &role_result {
+            self.key_put("role-turn", caller, key, Some(session), result)?;
+        }
         self.turn_to(
             &mut rec,
             acct.past,
@@ -3522,10 +3532,6 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         rec.updated = now;
         self.seal(&mut rec)?;
-        self.complete_role_key_at_idle(&rec)?;
-        if let Some((key, result)) = role_result {
-            self.key_put("role-turn", caller, key, Some(session), &result)?;
-        }
         // A terminal drive must charge its decisions and stop even when the owner is
         // already at the byte ceiling; the reserved cleanup cannot be refused.
         self.finish_as(None, &mut acct, true)?;
