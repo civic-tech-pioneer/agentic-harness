@@ -1987,9 +1987,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             };
             self.append_live(rec, entry, now, work)?;
         }
-        rec.turn = stored;
-        // Settle a pending role key only when the turn enters terminal idle.
-        if matches!(
+        let entering_terminal_idle = !matches!(
             rec.turn,
             Turn::Idle {
                 stop: Stop::Completed
@@ -1998,7 +1996,21 @@ impl<S: State, H: Host> Kernel<S, H> {
                     | Stop::Failed { .. },
                 ..
             }
-        ) {
+        );
+        rec.turn = stored;
+        // Settle a pending role key only when the turn enters terminal idle.
+        if entering_terminal_idle
+            && matches!(
+                rec.turn,
+                Turn::Idle {
+                    stop: Stop::Completed
+                        | Stop::Interrupted
+                        | Stop::Stopped { .. }
+                        | Stop::Failed { .. },
+                    ..
+                }
+            )
+        {
             // The final-text reader uses the stored record to identify the turn.
             self.seal(rec)?;
             self.complete_role_key_at_idle(rec)?;
