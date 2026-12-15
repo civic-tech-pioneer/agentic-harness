@@ -1857,6 +1857,52 @@ mod review_tests {
         assert_eq!(load().keys.len(), 1);
     }
     #[test]
+    fn s549_p1_2_foreign_kept_record_does_not_replace_missing_session_failure() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        for (call, session) in [("role-turn", "other-session"), ("start", "same-session")] {
+            fake::reset();
+            <Mock as ScriptGuest>::install("rater".into(), "held".into(), "[]".into(), false)
+                .unwrap();
+            <Mock as ScriptGuest>::hold("rater".into(), "held".into()).unwrap();
+            fake::who("local/c5client");
+            let mut future = Box::pin(<Mock as Guest>::role_turn(
+                "same".into(),
+                "rater".into(),
+                "held".into(),
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(future.as_mut().poll(&mut cx).is_pending());
+            assert!(future.as_mut().poll(&mut cx).is_pending());
+            let mut d = load();
+            let id = d.sessions[0].id.clone();
+            d.sessions.clear();
+            d.keys.push(Kept {
+                owner: "local/c5client".into(),
+                key: "same".into(),
+                call: call.into(),
+                session: Some(if session == "same-session" {
+                    id
+                } else {
+                    session.into()
+                }),
+                value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                    "foreign failure".into(),
+                )))
+                .unwrap(),
+            });
+            save(&d);
+            fake::who("page");
+            <Mock as ScriptGuest>::release("rater".into(), "held".into()).unwrap();
+            fake::who("local/c5client");
+            assert!(
+                matches!(future.as_mut().poll(&mut cx), Poll::Ready(Err(RoleError::Failed(cause))) if cause == "session: pending turn missing")
+            );
+        }
+    }
+    #[test]
     fn ac2_dropped_role_turn_records_interruption_and_replay_failure() {
         use std::{
             future::Future,

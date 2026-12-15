@@ -192,7 +192,17 @@ grep -Fq 'Loopback takes neither --repo nor --site' "$case_dir/err"
 test ! -s "$TEST_LOG"
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://example.test/no-slash > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
-grep -Fq 'trailing slash' "$case_dir/err"
+grep -Fq 'expected https://<host>[/path]/' "$case_dir/err"
+test ! -s "$TEST_LOG"
+for invalid_site in http://example.test/ https://a@b/; do
+  : > "$TEST_LOG"
+  if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$invalid_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+  grep -Fq 'expected https://<host>[/path]/' "$case_dir/err"
+  test ! -s "$TEST_LOG"
+done
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq 'Usage:' "$case_dir/err"
 test ! -s "$TEST_LOG"
 unset TEST_REPO
 for args in 'bad' "watane:$key@http://example.test/"; do
