@@ -54,6 +54,52 @@ fn validator_r3_completed_turn_keeps_its_answer_for_a_racing_duplicate() {
     );
 }
 
+#[test]
+fn adv_r1_completed_idle_and_delete_keep_the_role_answer() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    let message = agent_kernel::adapters::Out {
+        entry: Some(agent_kernel::adapters::Entry {
+            kind: agent_kernel::adapters::Kind::Message,
+            uuid: None,
+            body: serde_json::json!({"role":"assistant","content":[{"type":"text","text":"final"}]}),
+        }),
+        ..Default::default()
+    };
+    k.drive_claude_event("alice", &session, turn, ProviderEvent::Out(message))
+        .unwrap();
+    k.drive_claude_event(
+        "alice",
+        &session,
+        turn,
+        ProviderEvent::Turn(Turn::Idle {
+            stop: Stop::Completed,
+            seconds: None,
+            tools: None,
+            tokens: None,
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        Record::load(&mut k.state, &session).unwrap().turn,
+        Turn::Idle { stop: Stop::Completed, .. }
+    ));
+    k.delete("alice", &session).unwrap();
+    assert_eq!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Ok(RoleAnswer {
+            session,
+            turn,
+            answer: "final".into(),
+        }))
+    );
+}
+
 fn effects(k: &K) -> usize {
     k.host
         .calls
