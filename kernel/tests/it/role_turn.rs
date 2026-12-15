@@ -7,6 +7,25 @@ use serde_json::json;
 type K = Kernel<MemState, FakeHost>;
 
 #[test]
+fn s556_ac1_idle_write_does_not_read_settled_role_key() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.drive_end("alice", &session, turn, DriveOutcome::Interrupted)
+        .unwrap();
+    k.state.reset_counts();
+    k.rename("alice", &session, "renamed").unwrap();
+    assert!(
+        !k.state.get_keys().iter().any(|key| key == "key/alice/key"),
+        "an idle write must not re-read the settled role key"
+    );
+}
+
+#[test]
 fn s546_ac3_deleted_running_role_replays_deletion_cause() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, .. } =
