@@ -424,7 +424,11 @@ The kernel creates a session, commits its first input, drives one turn by the
 same path as `drive`, and returns its final plain text. The `turn` in the
 answer is the session's monotonically increasing accepted turn number,
 starting at 1, also stored in its turn entries. A duplicate key returns the
-stored answer and creates no second session or turn. If the caller drops the
+stored answer and creates no second session or turn, even after the owner deletes
+the finished session. A role session is `idle` only after its answer is ready,
+never between steps of its turn. Its stored session counts toward the owner's
+session cap until the owner deletes it; only the owner may free that slot, and
+the kernel never deletes it on its own. If the caller drops the
 call, `caller.on-cancel` interrupts the turn, drops provider/account work,
 and records the interrupted state; a later duplicate returns the recorded
 failure, never reruns it. `not-allowed` covers absent pinned access;
@@ -907,7 +911,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `loop/<id>` | the OpenAI loop state (9.5), with `active`, `wire-chunks` and the rendered skill listing |
 | `skills/<id>/<name>` | raw `SKILL.md` bytes pinned at OpenAI root start or child admission, charged to the session and read only to execute an allowed skill call (11) |
 | `skill-revisions/<id>` | a session's skill names and SHA-256 file digests, pinned alongside the files for admission and deletion (9.7, 11) |
-| `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and live session count, the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
+| `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and stored session count (including finished role sessions until owner deletion), the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
 | `adapter/<session>` | the Claude adapter's durable parse state for the session (9.8), including the boot-scoped provider cursor; reset when its provider routing token is invalidated; counted in the session's `bytes` |
 | `live/<id>/check` | a checked provider's current display-only `{"boot", "turn", "on"}` for a pending judge check, with `on` at most 256 bytes; the direct-attach snapshot reads it only for the current boot and active drive turn. It is not a transcript entry, is charged to the owner and account but not the session record's `bytes` (9.3), and is deleted on verdict, provider end, restart or session deletion. Parallel checks share this key: the first verdict clears the display activity even if another check remains pending, as the live push does (R1.2) |
@@ -2314,7 +2318,7 @@ Realises: – (every refusal and failure names its cause; watane `F-QUAL-3`)
 in `code: prose` form, the leading code is the bytes before its first `:`;
 callers of the session-cap contract read that code, not the following prose.
 Some role refusals are plain diagnostic messages without a leading code.
-`session-limit: <cap> sessions per owner` is reserved for
+`session-limit: <cap> stored sessions per owner; delete a session to free a slot` is reserved for
 the owner's stored-session cap (64 by default), checked on admission. Only
 `delete` frees a stored-session slot. The 1 024 active-session listing cap
 returns `busy`, not `session-limit`. If the owner has reached both the
@@ -3216,6 +3220,13 @@ exports the `mods:agent@0.2.0/sessions` interface of 2.3, so a client
 can link to it in place of the kernel in a disposable test home. It has no
 agent backend, HTTP grant, profile manager, or participant subscription. It is
 never a participant backend or a release artifact.
+
+A finished mock role turn becomes `idle` only after its scripted answer is
+ready, never between steps of one turn. Its session stays stored and counts
+toward that caller's 64 stored-session cap until that caller deletes it. A
+different caller cannot delete it; the mock deletes none on its own. Deletion
+frees the slot but keeps the role key result for a repeated call. Its
+`session-limit` cause names the cap and deletion as the way to free a slot.
 
 Its own page installs fixture answers through `mods:agent@0.2.0/script`:
 `install(profile, subject, answer, failed)` and `clear()`. Only the mod's page

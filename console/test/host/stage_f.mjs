@@ -56,6 +56,12 @@ try {
   for (const bin of ["watane-dev", "cargo"]) {
     if (spawnSync(bin, ["--version"]).error?.code === "ENOENT") throw new NotRun(`${bin} is missing from PATH`);
   }
+  for (const target of ["wasm32-wasip2", "wasm32-wasip3"]) {
+    const r = spawnSync("rustc", ["--print", "target-libdir", "--target", target], { encoding: "utf8" });
+    if (r.error?.code === "ENOENT" || r.status !== 0 || !existsSync(r.stdout.trim())) {
+      throw new NotRun(`Rust target ${target} is not installed for the active toolchain`);
+    }
+  }
   browser = await launch().catch((e) => { throw new NotRun(`Chromium cannot start: ${e.message.split("\n")[0]}`); });
   const vendor = join(process.env.HOME ?? "", ".cache", "watane-dev", "vendor");
   if (!env.WATANE_DEV_VENDOR && existsSync(vendor)) env.WATANE_DEV_VENDOR = vendor;
