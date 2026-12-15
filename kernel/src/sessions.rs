@@ -1591,6 +1591,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     ) -> Result<(), KernelError> {
         if let Some(rec) = rec {
             self.seal(rec)?;
+            self.complete_role_key_at_idle(rec)?;
         }
         let c = self.state.close();
         a.owner.add(c.owner);
@@ -1603,6 +1604,53 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Err(KernelError::Quota(ACCOUNT_CAUSE.to_string()));
         }
         self.save_accounts(a)
+    }
+
+    /// Keep a completed role answer with the idle record in this state transaction. An owner
+    /// may delete the session as soon as it reads idle; its key must already replay the answer.
+    fn complete_role_key_at_idle(&mut self, rec: &Record) -> Result<(), KernelError> {
+        if !matches!(
+            rec.turn,
+            Turn::Idle {
+                stop: Stop::Completed,
+                ..
+            }
+        ) {
+            return Ok(());
+        }
+        let Some(bytes) = self.state.get(&key_of(&rec.owner, &rec.key)) else {
+            return Ok(());
+        };
+        let Ok(kept) = serde_json::from_slice::<Kept>(&bytes) else {
+            return Ok(());
+        };
+        if kept.call != "role-turn"
+            || kept.owner != rec.owner
+            || kept.session.as_deref() != Some(rec.id.as_str())
+        {
+            return Ok(());
+        }
+        let Ok(RoleStored::Pending { turn, .. }) = serde_json::from_value::<RoleStored>(kept.value)
+        else {
+            return Ok(());
+        };
+        if turn != rec.drive_turn {
+            return Ok(());
+        }
+        let result = self
+            .role_turn_final_text(&rec.owner, &rec.id, turn)
+            .map(|answer| RoleAnswer {
+                session: rec.id.clone(),
+                turn,
+                answer,
+            });
+        self.key_put(
+            "role-turn",
+            &rec.owner,
+            &rec.key,
+            Some(&rec.id),
+            &RoleStored::Done { turn, result },
+        )
     }
 
     /// Writes each account that changed.
@@ -2632,8 +2680,9 @@ impl<S: State, H: Host> Kernel<S, H> {
         }))
     }
 
-    /// Stores one typed role result. For a live drive, its terminal turn and key replay are
-    /// written by the same state transaction.
+    /// Stores one typed role result. A completed idle turn has already stored its answer key in
+    /// the same state transaction; this method replays it. Other terminal outcomes store theirs
+    /// here or in the drive-end transaction.
     pub fn role_turn_finish(
         &mut self,
         owner: &str,

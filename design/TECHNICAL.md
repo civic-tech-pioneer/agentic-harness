@@ -425,8 +425,12 @@ same path as `drive`, and returns its final plain text. The `turn` in the
 answer is the session's monotonically increasing accepted turn number,
 starting at 1, also stored in its turn entries. A duplicate key returns the
 stored answer and creates no second session or turn, even after the owner deletes
-the finished session. A role session is `idle` only after its answer is ready,
-never between steps of its turn. Its stored session counts toward the owner's
+the finished session. Before the drive claims its input, a role session may
+read `idle {awaiting-drive}` without an answer. After the claim it becomes
+`idle` only when the turn ends, never between steps: `completed` has a ready
+answer and `interrupted`, `failed` or `stopped` has a typed failure. The owner
+may delete while a turn runs; the turn ends and a repeated key returns a typed
+failure, never a second turn. Its stored session counts toward the owner's
 session cap until the owner deletes it; only the owner may free that slot, and
 the kernel never deletes it on its own. If the caller drops the
 call, `caller.on-cancel` interrupts the turn, drops provider/account work,
@@ -3221,8 +3225,11 @@ can link to it in place of the kernel in a disposable test home. It has no
 agent backend, HTTP grant, profile manager, or participant subscription. It is
 never a participant backend or a release artifact.
 
-A finished mock role turn becomes `idle` only after its scripted answer is
-ready, never between steps of one turn. Its session stays stored and counts
+A mock role turn becomes `idle` only when it ends, with a scripted answer
+(`completed`) or a typed failure (`failed` or `interrupted`), never between
+steps. Unlike the kernel, the mock has no `idle {awaiting-drive}` before its
+scripted turn. Its owner may delete it while running; the running turn ends.
+Its session stays stored and counts
 toward that caller's 64 stored-session cap until that caller deletes it. A
 different caller cannot delete it; the mock deletes none on its own. Deletion
 frees the slot but keeps the role key result for a repeated call. Its

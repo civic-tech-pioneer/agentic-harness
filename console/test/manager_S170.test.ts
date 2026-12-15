@@ -132,7 +132,12 @@ describe("the manager", () => {
     expect(root.textContent).toContain("offers collect: no-mod");
     expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toContain("Save");
     expect(root.querySelectorAll("[data-offer]")).toHaveLength(0);
+    expect(root.textContent).toContain("Offers could not be loaded.");
     expect(root.textContent).not.toContain("No offers.");
+    f.replies["manage.offers"] = { ok: [] };
+    click("Refresh"); await tick();
+    expect(root.textContent).toContain("No offers.");
+    expect(root.textContent).not.toContain("Offers could not be loaded.");
   });
 
   it("s543_ac1_refresh_clears_old_refusal_and_removed_offer", async () => {
@@ -143,6 +148,7 @@ describe("the manager", () => {
     await open(f);
     click("View", root.querySelector('[data-offer="fx"]')!); await tick();
     expect(root.textContent).toContain("no longer offered");
+    expect(root.querySelector('[data-offer="fx"]')).toBeNull();
     f.replies["manage.offers"] = { ok: [] };
     click("Refresh"); await tick();
     expect(root.querySelector('[data-offer="fx"]')).toBeNull();
@@ -158,14 +164,31 @@ describe("the manager", () => {
     expect(root.querySelector('[data-offer="fx"]')).toBeNull();
   });
 
-  it("s543_ac3_kernel_page_is_named_without_an_allow_picker", async () => {
+  it("s543_ac3_kernel_page_is_named_and_can_be_allowed", async () => {
     const f = new Fake();
     f.replies["manage.profiles"] = { ok: [sp("impl")] };
     f.replies["manage.clients"] = { ok: [{ identity: "page", allowed: [], asking: [] }] };
     await open(f);
     const page = root.querySelector('[data-client="page"]')!;
     expect(page.textContent).toContain("Kernel page");
-    expect(page.querySelector(".wm-allow-pick")).toBeNull();
+    const sel = page.querySelector(".wm-allow-pick") as HTMLSelectElement;
+    expect(sel.getAttribute("aria-label")).toBe("Allow the agent console to use");
+    click("Allow", page); await tick();
+    expect(f.calls.find((x) => x.fn === "manage.allow")!.args).toEqual({ client: "page", profile: "impl" });
+    expect([...page.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Forget");
+  });
+
+  it("s543_p14_refresh_keeps_a_success_notice_and_open_offer_text", async () => {
+    const f = new Fake();
+    f.replies["manage.offers"] = { ok: [{ name: "fx", description: "d", digest: "c".repeat(64), bytes: 5, "adopted-as": [] }] };
+    f.replies["manage.offer-text"] = { ok: "OFFER BODY" };
+    f.replies["manage.adopt"] = { ok: "d".repeat(64) };
+    await open(f);
+    click("View", root.querySelector('[data-offer="fx"]')!); await tick();
+    click("Adopt", root.querySelector('[data-offer="fx"]')!); await tick();
+    click("Refresh"); await tick();
+    expect(root.textContent).toContain("Confirm in the app");
+    expect(root.querySelector("pre")?.textContent).toBe("OFFER BODY");
   });
 
   const clientOf = () => ({ identity: "local/fac", allowed: [{ profile: "impl", digest: "e".repeat(64), standing: "changed" }], asking: ["q1", "q2"] });

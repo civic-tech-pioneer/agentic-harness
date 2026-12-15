@@ -31,7 +31,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     offers: [] as Offer[],
     offersFailed: false,
     editName: "", editText: "", selected: "",
-    offerView: null as { name: string; text: string } | null,
+    offerView: null as { name: string; digest: string; text: string } | null,
     adoptAs: {} as Record<string, string>,
     allowPick: {} as Record<string, string>,
   };
@@ -61,6 +61,14 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     } else if (f.kind === "busy") say(`Busy${typeof f.payload === "string" && f.payload ? `: ${f.payload}` : ""}`, true);
     else if (f.kind === "backend") say(`Backend error${typeof f.payload === "string" && f.payload ? `: ${f.payload}` : ""}`, true);
     else say(`${f.kind}${typeof f.payload === "string" && f.payload ? `: ${f.payload}` : ""}`, true);
+  }
+  const staleOfferRefusal = (e: unknown) => e instanceof Failure && e.kind === "refused"
+    && Array.isArray(e.payload)
+    && e.payload.some((r: Refusal) => r.field === "offer" && r.reason === "no longer offered");
+  function dropRefusedOffer(e: unknown, name: string) {
+    if (!staleOfferRefusal(e)) return;
+    s.offers = s.offers.filter((offer) => offer.name !== name);
+    if (s.offerView?.name === name) s.offerView = null;
   }
   function backToClosed(msg: string) {
     run++; clearTimeout(timer);
@@ -95,9 +103,13 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       const profiles = await loadProfiles();
       const clients = await loadClients();
       if (mine !== run || dead) return;
+      const previousOffersFailed = s.offersFailed;
       s.profiles = profiles; s.clients = clients; s.offers = offers; s.offersFailed = !!offerError; s.phase = "open";
       if (offerError) fail(offerError);
-      else { s.offerView = null; say(""); }
+      else {
+        if (previousOffersFailed || (s.error && s.refusals.some((r) => r.field === "offer" && r.reason === "no longer offered"))) say("");
+        if (s.offerView && !offers.some((o) => o.name === s.offerView?.name && o.digest === s.offerView.digest)) s.offerView = null;
+      }
     } catch (e) { if (mine === run && !dead) fail(e); }
     draw();
   }
@@ -129,7 +141,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     timer = setTimeout(step, pollMs);
   }
 
-  async function act(fn: string, args: object, done: (r: unknown) => string | void, after?: () => Promise<void> | void) {
+  async function act(fn: string, args: object, done: (r: unknown) => string | void, after?: () => Promise<void> | void, onError?: (e: unknown) => void) {
     try {
       const r = await call(fn, args);
       const msg = done(r);
@@ -137,12 +149,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       if (after) await after();
     } catch (e) {
       fail(e);
-      if (fn === "adopt" && e instanceof Failure && e.kind === "refused" && Array.isArray(e.payload)
-        && e.payload.some((r: Refusal) => r.field === "offer" && r.reason === "no longer offered")) {
-        const name = (args as { offer: string }).offer;
-        s.offers = s.offers.filter((offer) => offer.name !== name);
-        if (s.offerView?.name === name) s.offerView = null;
-      }
+      onError?.(e);
     }
     draw();
   }
@@ -199,21 +206,17 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     info.append(h("span", "wm-name", o.name), " ", h("span", "wm-muted wm-mono", short(o.digest)), h("div", "wm-muted", o.description));
     if (o["adopted-as"]?.length) info.append(h("div", "wm-muted", `adopted as ${o["adopted-as"].join(", ")}`));
     row.append(info, btn("View", async () => {
-      try { s.offerView = { name: o.name, text: String(await call("offer-text", { offer: o.name, digest: o.digest })) }; }
+      try { s.offerView = { name: o.name, digest: o.digest, text: String(await call("offer-text", { offer: o.name, digest: o.digest })) }; }
       catch (e) {
         fail(e);
-        if (e instanceof Failure && e.kind === "refused" && Array.isArray(e.payload)
-          && e.payload.some((r: Refusal) => r.field === "offer" && r.reason === "no longer offered")) {
-          s.offers = s.offers.filter((offer) => offer.name !== o.name);
-          if (s.offerView?.name === o.name) s.offerView = null;
-        }
+        dropRefusedOffer(e, o.name);
       }
       draw();
     }));
     const as = h("input", "wm-adopt-as"); as.type = "text"; as.setAttribute("aria-label", `Adopt ${o.name} as`);
     as.value = s.adoptAs[o.name] ?? o.name;
     as.addEventListener("input", () => { s.adoptAs[o.name] = as.value; });
-    row.append(as, btn("Adopt", () => act("adopt", { offer: o.name, digest: o.digest, as: as.value }, confirmInApp)));
+    row.append(as, btn("Adopt", () => act("adopt", { offer: o.name, digest: o.digest, as: as.value }, confirmInApp, undefined, (e) => dropRefusedOffer(e, o.name))));
     return row;
   }
 
@@ -221,7 +224,8 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     const card = h("div", "wm-card");
     card.dataset.client = c.identity;
     const head = h("div", "wm-row");
-    head.append(h("span", "wm-grow wm-name wm-mono", c.identity === "page" ? "Kernel page" : c.identity), btn("Forget", () => act("forget", { client: c.identity }, () => "", reloadClients)));
+    head.append(h("span", "wm-grow wm-name wm-mono", c.identity === "page" ? "Kernel page" : c.identity));
+    if (c.identity !== "page") head.append(btn("Forget", () => act("forget", { client: c.identity }, () => "", reloadClients)));
     card.append(head);
     if (!c.allowed.length) card.append(h("div", "wm-muted", "Allowed nothing."));
     for (const a of c.allowed) {
@@ -233,9 +237,9 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       card.append(row);
     }
     if (c.asking.length) card.append(h("div", "wm-muted", `Open questions: ${c.asking.join(", ")}`));
-    if (s.profiles.length && c.identity !== "page") {
+    if (s.profiles.length) {
       const row = h("div", "wm-row");
-      const sel = h("select", "wm-allow-pick"); sel.setAttribute("aria-label", `Allow ${c.identity} to use`);
+      const sel = h("select", "wm-allow-pick"); sel.setAttribute("aria-label", c.identity === "page" ? "Allow the agent console to use" : `Allow ${c.identity} to use`);
       for (const p of s.profiles) { const o = h("option", "", p.name); o.value = p.name; sel.append(o); }
       sel.value = s.allowPick[c.identity] ?? s.profiles[0].name;
       sel.addEventListener("change", () => { s.allowPick[c.identity] = sel.value; });

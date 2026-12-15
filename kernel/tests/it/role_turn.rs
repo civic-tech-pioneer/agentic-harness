@@ -87,7 +87,10 @@ fn adv_r1_completed_idle_and_delete_keep_the_role_answer() {
     .unwrap();
     assert!(matches!(
         Record::load(&mut k.state, &session).unwrap().turn,
-        Turn::Idle { stop: Stop::Completed, .. }
+        Turn::Idle {
+            stop: Stop::Completed,
+            ..
+        }
     ));
     k.delete("alice", &session).unwrap();
     assert_eq!(
@@ -98,6 +101,23 @@ fn adv_r1_completed_idle_and_delete_keep_the_role_answer() {
             answer: "final".into(),
         }))
     );
+}
+
+#[test]
+fn ac3_agt_f_58_owner_deleting_running_role_replays_failure() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.delete("alice", &session).unwrap();
+    assert!(matches!(
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Failed(_)))
+    ));
+    assert!(k.list("alice", None, 10).unwrap().is_empty());
 }
 
 fn effects(k: &K) -> usize {
@@ -906,11 +926,34 @@ fn ac1_agt_f_58_deleted_role_sessions_reuse_owner_slot_and_key() {
         let answer = k
             .role_turn_finish("alice", &key, &session, turn, Ok("ready".into()))
             .unwrap();
-        assert!(k.delete("bob", &session).is_err()); // AGT-F-7
+        assert!(matches!(
+            k.delete("bob", &session),
+            Err(KernelError::NotOwner)
+        )); // AGT-F-7
         k.delete("alice", &session).unwrap();
         assert_eq!(
             k.role_turn_begin("alice", &key, "p", "hello").unwrap(),
             RoleBegin::Replay(Ok(answer))
         );
     }
+}
+
+#[test]
+fn ac2_agt_f_58_kept_finished_role_sessions_fill_owner_cap() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    for n in 0..64 {
+        let key = format!("role-{n}");
+        let RoleBegin::Pending { session, turn, .. } =
+            k.role_turn_begin("alice", &key, "p", "hello").unwrap()
+        else {
+            panic!("role did not start")
+        };
+        k.drive_begin("alice", &session).unwrap();
+        k.role_turn_finish("alice", &key, &session, turn, Ok("ready".into()))
+            .unwrap();
+    }
+    assert!(
+        matches!(k.role_turn_begin("alice", "role-64", "p", "hello"),
+        Err(RoleFailure::Unavailable(cause)) if cause == "session-limit: 64 stored sessions per owner; delete a session to free a slot")
+    );
 }
