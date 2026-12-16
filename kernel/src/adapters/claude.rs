@@ -27,6 +27,8 @@ pub struct ClaudeAdapter {
     max_turns_hit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_tokens: Option<u64>,
     /// Asks and checks the host has not resolved yet, by id, as their entry body.
     open: BTreeMap<String, Value>,
     /// Whether the stream is the host's own (`true`) or a checked provider's (10); the stream's
@@ -154,6 +156,7 @@ impl ClaudeAdapter {
             idle_seen: self.idle_seen,
             max_turns_hit: self.max_turns_hit,
             result_error: self.result_error.clone(),
+            result_tokens: self.result_tokens,
             open: self.open.clone(),
             direct: self.direct,
             thinking: Thinking::default(),
@@ -382,6 +385,7 @@ impl ClaudeAdapter {
                             idle: true,
                             limit: self.limit_at(true),
                             failure: self.failure_at(true),
+                            usage: self.result_tokens.take().map(Value::from),
                             ..Out::default()
                         }]
                     } else {
@@ -392,6 +396,7 @@ impl ClaudeAdapter {
                     self.idle_seen = false;
                     self.max_turns_hit = false;
                     self.result_error = None;
+                    self.result_tokens = None;
                     vec![]
                 }
             }
@@ -411,6 +416,13 @@ impl ClaudeAdapter {
 
     fn result(&mut self, raw: &Value) -> Vec<Out> {
         self.result_seen = true;
+        self.result_tokens = raw.get("usage").and_then(|usage| {
+            let count = |key| usage.get(key).and_then(Value::as_u64);
+            count("input_tokens")?
+                .checked_add(count("output_tokens")?)?
+                .checked_add(count("cache_read_input_tokens").unwrap_or(0))?
+                .checked_add(count("cache_creation_input_tokens").unwrap_or(0))
+        });
         self.max_turns_hit = str_of(raw, "subtype") == Some("error_max_turns");
         self.result_error = (raw.get("is_error").and_then(Value::as_bool) == Some(true)
             && !self.max_turns_hit)
@@ -421,7 +433,10 @@ impl ClaudeAdapter {
         self.thinking = Thinking::default();
         let idle = self.take_idle();
         vec![Out {
-            usage: raw.get("usage").cloned(),
+            usage: idle
+                .then(|| self.result_tokens.take())
+                .flatten()
+                .map(Value::from),
             meter: Some(meter(raw)),
             idle,
             limit: self.limit_at(idle),

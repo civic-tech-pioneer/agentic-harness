@@ -714,6 +714,20 @@ fn ac7_a_success_result_still_completes() {
 }
 
 #[test]
+fn ac9_claude_result_reports_turn_token_total() {
+    let (mut k, id, t, _) = claude();
+    feed(&mut k, &t, 1, &[&result("success", ""), IDLE]);
+    let page = k.read("alice", &id, 0, None, 256).unwrap();
+    assert!(
+        page.entries
+            .iter()
+            .any(|e| { e.contains("\"kind\":\"turn\"") && e.contains("\"tokens\":2") }),
+        "AGT-F-36 Claude result usage must appear on the completed turn: {:?}",
+        page.entries
+    );
+}
+
+#[test]
 fn ac7_the_late_result_of_an_interrupted_turn_does_not_end_the_replacement() {
     let (mut k, id, t, o) = claude();
     let old = rec(&mut k, &id).drive_turn;
@@ -721,7 +735,10 @@ fn ac7_the_late_result_of_an_interrupted_turn_does_not_end_the_replacement() {
     k.drive_end("alice", &id, old, DriveOutcome::Interrupted)
         .unwrap();
     let mut adapter = ClaudeAdapter::new();
-    for raw in [result("error_max_turns", ONE_MODEL), IDLE.into()] {
+    for raw in [
+        result("error_max_turns", ONE_MODEL).replace("\"input_tokens\":1", "\"input_tokens\":90"),
+        IDLE.into(),
+    ] {
         for out in adapter.line(raw.as_bytes(), 1000) {
             assert_eq!(
                 k.drive_claude_event("alice", &id, old, ProviderEvent::Out(out))
@@ -741,6 +758,13 @@ fn ac7_the_late_result_of_an_interrupted_turn_does_not_end_the_replacement() {
     assert!(pushes(&k, &o).is_empty(), "a late result gives no meter");
     feed(&mut k, &t, 4, &[&result("success", ""), IDLE]);
     assert_eq!(stop_of(&mut k, &id), Stop::Completed);
+    let page = k.read("alice", &id, 0, None, 256).unwrap();
+    assert!(
+        page.entries.iter().any(|e| e.contains("\"tokens\":2")),
+        "AGT-F-36 replacement turn must use its own usage: {:?}",
+        page.entries
+    );
+    assert!(!page.entries.iter().any(|e| e.contains("\"tokens\":91")));
 }
 
 #[test]
