@@ -28,15 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S560: agentic-harness upkeep (#300, #291, #320, #280)
-Upkeep lane. Sketched 2026-12-16 by Deputy Paper, without a spec-check (upkeep: each item is its issue's own check). No main-line slice is buildable here now (survey 2026-12-16: what #311 and #301 still need lives in watane's host and app; #343 waits for TECHNICAL 9.2's skill record). Builder Codex, reviewer Claude.
-1. Core first: #300. A test names each id it checks for AGT-F-26 (FUNCTIONAL 3.6) and AGT-F-36 (3.9; Claude per-turn token totals have no cited assertion); report any part with no behaviour behind it on the issue, so it returns to the main line.
-2. Then polish where cheap: what is left of #291 (the unchecked provider's `events` unknown-session and gone call sites in `provider/logic/src/lib.rs` have no test; the S35 `synced.writing` slow test), #320 (S480 leftovers), #280 (S423: `release.sh` argument errors, regress negations, accepted risks in TECHNICAL 17).
-- Leaves out #368 (needs a spec decision on whether a replacement ends a role key as interrupted).
-- Touches: agentic-harness `kernel/`, `provider/`, `console/test/`, `scripts/`, tests. Interfaces: none changed.
-- Protects: core (#300), else polish.
-- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part (comment the parts still open on the issue).
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
@@ -60,6 +51,7 @@ Upkeep lane. Sketched 2026-12-16 by Deputy Paper, without a spec-check (upkeep: 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-16 (Deputy Paper) S560 merged on r1 approve 0/7 with user-sim REJECTED (1): the rejection was the PR body's claim that #280 is done; the deputy corrected the body (behaviour outcome ACCEPTED). Accepted R1.1, R1.2 (#371 records them in TECHNICAL 9.8, 9.7). Undo: #371.
 - 2026-12-15 (Deputy Rock) S539 merged on r3 approve (r1 2/6, r2 1/8, r3 0/1; adversary HELD r2, user-sim ACCEPTED r3). r2 F2.1 ruled blocking (outcome 3 literal); accepted R2.1 (pending store base checks digest, not rev) and R2.2 narrowed ("writes nothing" = no profile, offer or access entry change). P2.3 -> #348, P2.7 + r3 P3.1 -> #349.
 - 2026-12-15 (Deputy Scissors) S539 handed out ahead of the spec rollout draft #334 (waiting on the human, no meaning change): #334 rebases on it. `offers.profiles` is an `async func` (ledger C-offers-async). Skill offers left out into #343.
 - 2026-12-14 (Deputy Paper) S523 merged on r2 approve with the user-sim's r2 REJECTED graded polish (it rested on one AGENTS.md row; both outcomes hold). Undo: #330.
