@@ -216,7 +216,8 @@
     ],
     [
       {
-        "idle": true
+        "idle": true,
+        "turn-tokens": 14175
       }
     ],
     [],
@@ -284,7 +285,8 @@
     ],
     [
       {
-        "idle": true
+        "idle": true,
+        "turn-tokens": 14203
       }
     ]
   ]

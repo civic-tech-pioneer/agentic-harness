@@ -30,6 +30,9 @@ pub struct Out {
     /// For the counters (9.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// Completed turn token total supplied by a provider result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_tokens: Option<u64>,
     /// `idle {completed}`.
     #[serde(skip_serializing_if = "is_false")]
     pub idle: bool,
