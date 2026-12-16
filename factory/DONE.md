@@ -1413,3 +1413,12 @@ Upkeep lane. Sketched 2026-12-15 by Deputy Scissors, without a spec-check (upkee
 - Protects: core (#362, #300), else polish.
 - PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part.
 - Done 2026-12-15 (PR #364, rebase 79f71254; builder Codex, reviewer Claude, 2 rounds: r1 1/6, r2 1/1, the r2 blocker a macOS runner cancel, re-run; user-sim ACCEPTED). Accepted: TECHNICAL 19 mock same-key, TECHNICAL 17 empty release option. Leftovers #365.
+
+### S556: agentic-harness upkeep (#361, #365, #320, #291)
+Upkeep lane. Sketched 2026-12-15 by Deputy Rock, without a spec-check (upkeep: each item is its issue's own check). Builder Codex, reviewer Claude.
+1. Core first: #361 (S546 review r1, P1.1-P1.6: `kernel/src/sessions.rs` settle and role-turn paths, the mock, `factory/PARTIAL-PINS.md`'s AGT-F-36 row), and #365 (run `factory/regress_S549_manager_note.sh` from `factory/gate.sh`).
+2. Then what is left of #320 and #291 where cheap; read each issue's latest comment first, since S523 and S528 already took parts. Close an issue only when none of it is left.
+- Touches: agentic-harness `kernel/`, `mock/`, `factory/gate.sh`, `factory/PARTIAL-PINS.md`, its tests. Interfaces: none changed.
+- Protects: polish only.
+- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part.
+- Done 2026-12-16 (PR #367, rebase 970a5b28; builder Codex, reviewer Claude, 2 rounds: r1 1/9, r2 0/0; adversary HELD (TECHNICAL 14), user-sim ACCEPTED; ~2 h in flight). A held, stopped, failed or deleted role turn now replays the same result to its caller, and a role key settles at terminal idle without mischarging session bytes. Fixes #361 #365, Refs #291 (P2.5 pin taken). Leftover #368 (interrupt with replacement leaves a role key Pending; needs a spec decision).
