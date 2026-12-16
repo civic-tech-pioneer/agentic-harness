@@ -33,6 +33,16 @@ fn kernel() -> K {
         },
     )
 }
+
+#[test]
+fn s556_f1_1_plain_drive_end_has_no_extra_record_put() {
+    let mut k = kernel();
+    let id = alloc(&mut k, "alice", "plain");
+    let turn = begin(&mut k, "alice", &id);
+    k.state.reset_counts();
+    end(&mut k, "alice", &id, turn, DriveOutcome::Completed);
+    assert_eq!(k.state.counts().puts, 8);
+}
 fn alloc(k: &mut K, owner: &str, key: &str) -> String {
     k.start(owner, key, "p", "{}", IN).unwrap().value
 }
