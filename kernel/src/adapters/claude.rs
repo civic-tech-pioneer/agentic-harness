@@ -385,7 +385,7 @@ impl ClaudeAdapter {
                             idle: true,
                             limit: self.limit_at(true),
                             failure: self.failure_at(true),
-                            usage: self.result_tokens.take().map(Value::from),
+                            turn_tokens: self.result_tokens.take(),
                             ..Out::default()
                         }]
                     } else {
@@ -433,10 +433,8 @@ impl ClaudeAdapter {
         self.thinking = Thinking::default();
         let idle = self.take_idle();
         vec![Out {
-            usage: idle
-                .then(|| self.result_tokens.take())
-                .flatten()
-                .map(Value::from),
+            usage: raw.get("usage").cloned(),
+            turn_tokens: idle.then(|| self.result_tokens.take()).flatten(),
             meter: Some(meter(raw)),
             idle,
             limit: self.limit_at(idle),

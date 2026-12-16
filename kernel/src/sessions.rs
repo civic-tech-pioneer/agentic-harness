@@ -931,6 +931,7 @@ pub(crate) fn delta_only(out: &adapters::Out) -> Option<Value> {
         && out.resolved.is_none()
         && out.watane.is_none()
         && out.usage.is_none()
+        && out.turn_tokens.is_none()
         && out.meter.is_none()
         && !out.idle;
     out.update.clone().filter(|_| bare)
@@ -5440,7 +5441,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         },
                         seconds: None,
                         tools: None,
-                        tokens: out.usage.as_ref().and_then(Value::as_u64),
+                        tokens: out.turn_tokens,
                     };
                     self.change_turn(&mut rec, past, idle, now, &mut work)?;
                 }

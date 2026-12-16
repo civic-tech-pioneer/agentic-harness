@@ -440,7 +440,7 @@ fn ac4_the_fake_default_turn_as_a_batch_and_as_single_lines() {
         assert_eq!(live[1]["_meta"]["watane"]["i"], messages[0]["i"]);
         assert_eq!(
             live[4]["_meta"]["watane"]["state"],
-            json!({"state":"idle","stop":{"kind":"completed"},"seconds":0})
+            json!({"state":"idle","stop":{"kind":"completed"},"seconds":0,"tokens":6})
         );
         let turns: Vec<&Value> = read.iter().filter(|e| e["kind"] == "turn").collect();
         assert_eq!(turns.last().unwrap()["body"]["state"], "idle");
