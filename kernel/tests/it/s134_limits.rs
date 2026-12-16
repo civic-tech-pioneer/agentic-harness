@@ -716,13 +716,32 @@ fn ac7_a_success_result_still_completes() {
 #[test]
 fn ac9_claude_result_reports_turn_token_total() {
     let (mut k, id, t, _) = claude();
-    feed(&mut k, &t, 1, &[&result("success", ""), IDLE]);
+    let counted = result("success", "").replace(
+        r#""output_tokens":1"#,
+        r#""output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4"#,
+    );
+    feed(&mut k, &t, 1, &[&counted, IDLE]);
     let page = k.read("alice", &id, 0, None, 256).unwrap();
     assert!(
         page.entries
             .iter()
-            .any(|e| { e.contains("\"kind\":\"turn\"") && e.contains("\"tokens\":2") }),
-        "AGT-F-36 Claude result usage must appear on the completed turn: {:?}",
+            .any(|e| { e.contains("\"kind\":\"turn\"") && e.contains("\"tokens\":10}") }),
+        "AGT-F-36 Claude total includes input, output and both cache counts: {:?}",
+        page.entries
+    );
+}
+
+#[test]
+fn ac9_claude_idle_before_result_reports_turn_token_total() {
+    let (mut k, id, t, _) = claude();
+    let counted = result("success", "").replace(r#""output_tokens":1"#, r#""output_tokens":7"#);
+    feed(&mut k, &t, 1, &[IDLE, &counted]);
+    let page = k.read("alice", &id, 0, None, 256).unwrap();
+    assert!(
+        page.entries
+            .iter()
+            .any(|e| { e.contains("\"kind\":\"turn\"") && e.contains("\"tokens\":8}") }),
+        "AGT-F-36 idle before result must keep this turn's total: {:?}",
         page.entries
     );
 }
@@ -760,11 +779,11 @@ fn ac7_the_late_result_of_an_interrupted_turn_does_not_end_the_replacement() {
     assert_eq!(stop_of(&mut k, &id), Stop::Completed);
     let page = k.read("alice", &id, 0, None, 256).unwrap();
     assert!(
-        page.entries.iter().any(|e| e.contains("\"tokens\":2")),
+        page.entries.iter().any(|e| e.contains("\"tokens\":2}")),
         "AGT-F-36 replacement turn must use its own usage: {:?}",
         page.entries
     );
-    assert!(!page.entries.iter().any(|e| e.contains("\"tokens\":91")));
+    assert!(!page.entries.iter().any(|e| e.contains("\"tokens\":91}")));
 }
 
 #[test]
