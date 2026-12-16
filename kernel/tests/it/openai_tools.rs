@@ -1818,6 +1818,10 @@ fn review_f1_2_waiting_job_sessions_keep_fifo_order() {
         .is_empty());
     k.tool_call_end("alice", &a, ta, "c1", Ok("one".into()))
         .unwrap();
+    assert!(matches!(
+        k.drive_openai_end("carol", &d, td, None).unwrap().value,
+        Some(agent_kernel::openai::OpenAiNext::WaitUntil(_))
+    )); // #291 P2.5: a newer drive waits while an older eligible job is queued
     assert!(k
         .tool_calls_ready("carol", &d, td)
         .unwrap()

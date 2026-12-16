@@ -1607,10 +1607,11 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     /// Keep a terminal role result with the idle record in this state transaction. An owner
     /// may delete the session as soon as it reads idle; its key must already replay the result.
-    fn complete_role_key_at_idle(&mut self, rec: &Record) -> Result<(), KernelError> {
+    fn complete_role_key_at_idle(&mut self, rec: &mut Record) -> Result<(), KernelError> {
         let Turn::Idle { stop, .. } = &rec.turn else {
             return Ok(());
         };
+        let stop = stop.clone();
         if matches!(stop, Stop::AwaitingDrive) {
             return Ok(());
         }
@@ -1633,9 +1634,14 @@ impl<S: State, H: Host> Kernel<S, H> {
         if turn != rec.drive_turn {
             return Ok(());
         }
-        let result = self
-            .role_result_from_stop(&rec.owner, &rec.id, turn, stop)
-            .unwrap();
+        // Only a completed role needs the saved record for final-text lookup.
+        // Ordinary turns and multi-session calls must leave sealing to their caller.
+        if matches!(stop, Stop::Completed) {
+            self.seal(rec)?;
+        }
+        let Some(result) = self.role_result_from_stop(&rec.owner, &rec.id, turn, &stop) else {
+            return Ok(());
+        };
         self.key_put(
             "role-turn",
             &rec.owner,
@@ -1987,7 +1993,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             };
             self.append_live(rec, entry, now, work)?;
         }
-        let entering_terminal_idle = !matches!(
+        rec.turn = stored;
+        // Settle a pending role key only when the turn enters terminal idle.
+        if matches!(
             rec.turn,
             Turn::Idle {
                 stop: Stop::Completed
@@ -1996,23 +2004,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                     | Stop::Failed { .. },
                 ..
             }
-        );
-        rec.turn = stored;
-        // Settle a pending role key only when the turn enters terminal idle.
-        if entering_terminal_idle
-            && matches!(
-                rec.turn,
-                Turn::Idle {
-                    stop: Stop::Completed
-                        | Stop::Interrupted
-                        | Stop::Stopped { .. }
-                        | Stop::Failed { .. },
-                    ..
-                }
-            )
-        {
-            // The final-text reader uses the stored record to identify the turn.
-            self.seal(rec)?;
+        ) {
             self.complete_role_key_at_idle(rec)?;
         }
         work.pushes.push(Push::of(&rec.id, turn_push(&t)));
@@ -2557,6 +2549,16 @@ impl<S: State, H: Host> Kernel<S, H> {
                             let mut work = Work::default();
                             self.settle(&mut rec, &mut acct, &mut slots, &mut work)?;
                             let now = self.host.now();
+                            self.key_put(
+                                "role-turn",
+                                owner,
+                                key,
+                                Some(&id),
+                                &RoleStored::Done {
+                                    turn,
+                                    result: Err(failure.clone()),
+                                },
+                            )?;
                             self.turn_to(
                                 &mut rec,
                                 acct.past,
@@ -2572,16 +2574,6 @@ impl<S: State, H: Host> Kernel<S, H> {
                             Queue::default().save(&mut self.state, &id)?;
                             rec.updated = now;
                             self.seal(&mut rec)?;
-                            self.key_put(
-                                "role-turn",
-                                owner,
-                                key,
-                                Some(&id),
-                                &RoleStored::Done {
-                                    turn,
-                                    result: Err(failure.clone()),
-                                },
-                            )?;
                             self.finish(None, &mut acct)?;
                             self.flush(work, None);
                             return Ok(Ok(RoleBegin::Replay(Err(failure))));
@@ -2826,6 +2818,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 let mut acct = self.accounts(owner);
                 let mut work = Work::default();
                 let now = self.host.now();
+                self.key_put("role-turn", owner, key, Some(session), &stored)?;
                 self.turn_to(
                     &mut rec,
                     acct.past,
@@ -2841,7 +2834,6 @@ impl<S: State, H: Host> Kernel<S, H> {
                 Queue::default().save(&mut self.state, session)?;
                 rec.updated = now;
                 self.seal(&mut rec)?;
-                self.key_put("role-turn", owner, key, Some(session), &stored)?;
                 self.finish(None, &mut acct)?;
                 self.flush(work, None);
             } else {

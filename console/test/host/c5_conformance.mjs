@@ -173,8 +173,9 @@ export async function conformance(client, label, ownerPage = null, sparePage = n
         ok(await api(client, "delete", { session: deletedId }), `${label}: delete held session`);
         const original = await bounded(`${label}: deleted held caller result`, () => sparePage.evaluate(() => window.__c5deleted), 10_000);
         assert.equal(errorKind(original), "failed", `${label}: original held caller sees deletion`);
+        assert.match(original.err.failed ?? original.err.Failed, /^deleted: /, `${label}: original caller sees stored deletion cause`);
         const repeatDelete = await api(client, "role-turn", { key: "c5-delete-held", profile: "rater", text: "item-cancel" });
-        assert.equal(errorKind(repeatDelete), "failed", `${label}: deleted held key replays failure`);
+        assert.deepEqual(repeatDelete, original, `${label}: deleted held key replays identical failure`);
         assert.deepEqual(ok(await api(client, "list"), `${label}: list after held replay`), beforeDelete, `${label}: replay starts no session`);
       }
       const before = ok(await api(client, "list"), `${label}: list before cancellation`);

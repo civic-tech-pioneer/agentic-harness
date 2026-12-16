@@ -940,9 +940,9 @@ impl Guest for Mock {
             session: Some(id.clone()),
             value: serde_json::to_string(&stored).unwrap(),
         });
-        #[cfg(all(target_arch = "wasm32", not(test)))]
         if is_held {
             d.pending.retain(|p| p.id != id);
+            #[cfg(all(target_arch = "wasm32", not(test)))]
             let _ = timers::cancel(&id);
         }
         save(&d);
@@ -1783,6 +1783,10 @@ mod review_tests {
         <Mock as ScriptGuest>::release("rater".into(), "item-cancel".into()).unwrap();
         fake::who("local/c5client");
         assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+        assert!(
+            load().pending.is_empty(),
+            "completed held turn has no pending entry"
+        );
     }
     #[test]
     fn ac2_drop_while_held_records_interrupted_turn() {
