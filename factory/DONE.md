@@ -1432,3 +1432,13 @@ Upkeep lane. Sketched 2026-12-16 by Deputy Paper, without a spec-check (upkeep: 
 - Protects: core (#300), else polish.
 - PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part (comment the parts still open on the issue).
 - Done 2026-12-16 (PR #370, rebase 86ed319b; builder Codex, reviewer Claude, 1 round: r1 0/7; adversary HELD (TECHNICAL 14), user-sim REJECTED (1) on the PR body's #280 claim only, corrected by the deputy; ~0.9 h in flight). A finished Claude turn now records its token total (AGT-F-36, named in tests). Refs #300 (AGT-F-26 host part -> watane#818). Accepted R1.1 (turn total carry-over on the provider-stream path), R1.2 (JS precision above 2^53), to be written by #371. Polish #371; open parts commented on #280 #291 #320.
+
+### S569: agentic-harness upkeep (#368, #371, #320, #291)
+Upkeep lane. Sketched 2026-12-16 by Deputy Paper, without a spec-check (upkeep: each item is its issue's own check). Builder Codex, reviewer Claude.
+1. Core first: #368. A role turn that is interrupted, with or without a replacement, ends as `interrupted`, and its role key keeps that typed failure: a later duplicate of the key returns it, and the replacement's answer never settles the key. A cancel before `drive_begin` still leaves the key pending. Deputy ruling (rung 1, a reading of TECHNICAL 9.1 "If the caller drops the call ... records the interrupted state; a later duplicate returns the recorded failure" and the interrupt rule "commits `idle {interrupted}` once. A replacement is a new pending numbered turn"): no spec change beyond one clarifying line if the build team finds it needed. Red test first, from the issue's scenario.
+2. #371: record S560's accepted risks R1.1 and R1.2 in TECHNICAL 9.8, the Claude total wording (P1.1), and its red test for idle before result (P1.2), P1.3; P1.5 if cheap.
+3. Then polish where cheap: what is left of #320 and #291 (their open parts are commented on each issue).
+- Touches: agentic-harness `kernel/` (sessions, role keys, Claude adapter), `design/TECHNICAL.md` 9, tests. Interfaces: none changed.
+- Protects: core (#368), else polish.
+- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part (comment the parts still open on the issue).
+- Done 2026-12-16 (PR #373, rebase 5a3df3e6; builder Codex, reviewer Claude; 1 round: r1 0/6, adversary HELD (9 probes on the role key), user-sim ACCEPTED (kernel crate; served paths by CI); about 2 h in flight). Digest: an interrupted role turn ends its role key as interrupted, with or without a replacement, and a test pins it on Claude and OpenAI (#368, fixed on main by 27807ba); #371 done; Refs #320; #291 left out. Polish #374.
