@@ -1542,6 +1542,16 @@ fn the_bytes_of_root_and_children_are_charged_exactly() {
     );
 }
 
+#[test]
+fn s556_f1_1_cancel_root_keeps_each_session_byte_charge() {
+    let mut k = kernel("");
+    let (root, c1, c2) = root_with_two(&mut k);
+    k.cancel("alice", &root).unwrap();
+    assert_eq!(rec(&mut k, &root).bytes, 1915);
+    assert_eq!(rec(&mut k, &c1).bytes, 483);
+    assert_eq!(rec(&mut k, &c2).bytes, 483);
+}
+
 // ---- the root's pushes go on the root's own stream
 
 #[test]
