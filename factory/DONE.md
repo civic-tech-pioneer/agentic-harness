@@ -1422,3 +1422,13 @@ Upkeep lane. Sketched 2026-12-15 by Deputy Rock, without a spec-check (upkeep: e
 - Protects: polish only.
 - PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part.
 - Done 2026-12-16 (PR #367, rebase 970a5b28; builder Codex, reviewer Claude, 2 rounds: r1 1/9, r2 0/0; adversary HELD (TECHNICAL 14), user-sim ACCEPTED; ~2 h in flight). A held, stopped, failed or deleted role turn now replays the same result to its caller, and a role key settles at terminal idle without mischarging session bytes. Fixes #361 #365, Refs #291 (P2.5 pin taken). Leftover #368 (interrupt with replacement leaves a role key Pending; needs a spec decision).
+
+### S560: agentic-harness upkeep (#300, #291, #320, #280)
+Upkeep lane. Sketched 2026-12-16 by Deputy Paper, without a spec-check (upkeep: each item is its issue's own check). No main-line slice is buildable here now (survey 2026-12-16: what #311 and #301 still need lives in watane's host and app; #343 waits for TECHNICAL 9.2's skill record). Builder Codex, reviewer Claude.
+1. Core first: #300. A test names each id it checks for AGT-F-26 (FUNCTIONAL 3.6) and AGT-F-36 (3.9; Claude per-turn token totals have no cited assertion); report any part with no behaviour behind it on the issue, so it returns to the main line.
+2. Then polish where cheap: what is left of #291 (the unchecked provider's `events` unknown-session and gone call sites in `provider/logic/src/lib.rs` have no test; the S35 `synced.writing` slow test), #320 (S480 leftovers), #280 (S423: `release.sh` argument errors, regress negations, accepted risks in TECHNICAL 17).
+- Leaves out #368 (needs a spec decision on whether a replacement ends a role key as interrupted).
+- Touches: agentic-harness `kernel/`, `provider/`, `console/test/`, `scripts/`, tests. Interfaces: none changed.
+- Protects: core (#300), else polish.
+- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part (comment the parts still open on the issue).
+- Done 2026-12-16 (PR #370, rebase 86ed319b; builder Codex, reviewer Claude, 1 round: r1 0/7; adversary HELD (TECHNICAL 14), user-sim REJECTED (1) on the PR body's #280 claim only, corrected by the deputy; ~0.9 h in flight). A finished Claude turn now records its token total (AGT-F-36, named in tests). Refs #300 (AGT-F-26 host part -> watane#818). Accepted R1.1 (turn total carry-over on the provider-stream path), R1.2 (JS precision above 2^53), to be written by #371. Polish #371; open parts commented on #280 #291 #320.
