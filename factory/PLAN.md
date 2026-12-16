@@ -28,14 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S556: agentic-harness upkeep (#361, #365, #320, #291)
-Upkeep lane. Sketched 2026-12-15 by Deputy Rock, without a spec-check (upkeep: each item is its issue's own check). Builder Codex, reviewer Claude.
-1. Core first: #361 (S546 review r1, P1.1-P1.6: `kernel/src/sessions.rs` settle and role-turn paths, the mock, `factory/PARTIAL-PINS.md`'s AGT-F-36 row), and #365 (run `factory/regress_S549_manager_note.sh` from `factory/gate.sh`).
-2. Then what is left of #320 and #291 where cheap; read each issue's latest comment first, since S523 and S528 already took parts. Close an issue only when none of it is left.
-- Touches: agentic-harness `kernel/`, `mock/`, `factory/gate.sh`, `factory/PARTIAL-PINS.md`, its tests. Interfaces: none changed.
-- Protects: polish only.
-- PR body: `Fixes #<n>` for each issue fixed, `Refs #<n>` for one fixed in part.
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
