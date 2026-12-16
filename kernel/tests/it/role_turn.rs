@@ -1085,3 +1085,57 @@ fn ac2_agt_f_58_kept_finished_role_sessions_fill_owner_cap() {
         Err(RoleFailure::Unavailable(cause)) if cause == "session-limit: 64 stored sessions per owner; delete a session to free a slot")
     );
 }
+
+#[test]
+fn s569_ac1_interrupted_role_key_replays_with_replacement() {
+    for profile in [
+        r#"{"backend":"claude","tools":[]}"#,
+        r#"{"backend":"openai","model":"gpt-5","tools":[]}"#,
+    ] {
+        for replacement in [None, Some("replacement")] {
+            let mut k = kernel(profile);
+            let RoleBegin::Pending { session, turn, .. } = k
+                .role_turn_begin("alice", "role", "p", "role prompt")
+                .unwrap()
+            else {
+                panic!("not pending")
+            };
+            assert_eq!(k.drive_begin("alice", &session).unwrap().turn, turn);
+            k.interrupt("alice", &session, replacement).unwrap();
+            let interrupted = RoleBegin::Replay(Err(RoleFailure::Failed("interrupted".into())));
+            assert_eq!(
+                k.role_turn_begin("alice", "role", "p", "role prompt")
+                    .unwrap(),
+                interrupted
+            ); // AGT-F-6 AGT-F-11
+            if replacement.is_some() {
+                let next = k.drive_begin("alice", &session).unwrap().turn;
+                assert_eq!(next, turn + 1);
+                k.drive_end("alice", &session, next, DriveOutcome::Completed)
+                    .unwrap();
+                assert_eq!(
+                    k.role_turn_begin("alice", "role", "p", "role prompt")
+                        .unwrap(),
+                    interrupted
+                ); // AGT-F-6 replacement cannot settle the role key
+            }
+        }
+    }
+}
+
+#[test]
+fn s569_ac3_cancel_before_drive_keeps_role_pending() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let first = k
+        .role_turn_begin("alice", "role", "p", "role prompt")
+        .unwrap();
+    let RoleBegin::Pending { ref session, .. } = first else {
+        panic!("not pending")
+    };
+    k.cancel("alice", session).unwrap();
+    assert!(matches!(
+        k.role_turn_begin("alice", "role", "p", "role prompt")
+            .unwrap(),
+        RoleBegin::Pending { .. }
+    )); // AGT-F-6
+}
