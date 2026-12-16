@@ -1063,8 +1063,10 @@ wire") are this JSON; the entry has no `activity`.
   "inputs":[…]}` under `_meta.watane`.
 - `interrupt` signals the in-instance drive controller, interrupts the
   provider resource when present, closes open asks with their recorded
-  decisions, and commits `idle {interrupted}` once. A replacement is a new
-  pending numbered turn; the owner starts it with `drive`. A late provider
+  decisions, and commits `idle {interrupted}` once. A driven role turn’s
+  key settles as the typed `failed {interrupted}` result before a
+  replacement starts; cancel before `drive_begin` leaves the key pending.
+  A replacement is a new pending numbered turn; the owner starts it with `drive`. A late provider
   event for the ended turn is discarded by turn number and boot-scoped
   routing token. `cancel` also cancels children and drops all pending work.
   `delete` removes the record, entries, queue and wire history but keeps
@@ -1969,7 +1971,12 @@ and window data: require `num_turns: 1` and one model in
 the sum of `inputTokens`, `cacheReadInputTokens` and
 `cacheCreationInputTokens`. The cumulative `modelUsage` and multi-step
 turn totals cannot supply the current context sample. Omit the sample when a reliable single-step count and
-positive window are unavailable. Claude decides its own compaction and
+positive window are unavailable. The Claude turn's `tokens` total sums `result.usage` `input_tokens`,
+`output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`;
+missing cache counts contribute zero. This total is distinct from the
+single-step context-use sample. The console represents totals as JavaScript
+numbers, so totals above 2^53 lose precision in display (accepted R1.2).
+Claude decides its own compaction and
 omits `compact-at`. Clear the prior Claude sample when a turn ends
 without a sample so the meter does not present it as current. Use
 `{"type":"usage","context-used":null,"context-window":null}` for this
@@ -1992,12 +1999,17 @@ fails safe (the next probe run after a `claude` update adds it, Upkeep).
 | `user` `tool_result` | `ToolCallUpdate` (completed or failed); a `tool` entry |
 | `ask`, `check`, `ask-resolved` items | an `ask` entry (9.4), pushed live as its `entry` item; its tool call id is the item's `tool_use_id`, its `expires-at` the item's, its `path` the item's when that is a string; an `ask-resolved` that closes an ask or check gives its one decision entry (9.8 rule 4); an item that breaks a rule below the table (1–6) is `unknown` |
 | `system/compact_boundary` | a `compaction` entry |
-| `result` | turn totals, optional context sample and native limit outcome (9.7); the ensuing Claude idle ends the current turn |
+| `result` | turn totals from all four `result.usage` counts (9.7), optional context sample and native limit outcome; the ensuing Claude idle ends the current turn |
 | Responses `response.output_text.delta` | `AgentMessageChunk` |
 | Responses `function_call` items | `ToolCall`, then `ToolCallUpdate` with the job's output |
 | Responses `reasoning` summaries | `AgentThoughtChunk` |
 | Responses `compaction` items | a `compaction` entry, once per item (from `output_item.done`, or from `response.completed` when it did not stream) |
 | anything else | an `unknown` entry |
+
+Accepted R1.1: on the provider-stream path, a `result` without idle followed
+by Stop without a `running` transition can carry that total into a later turn.
+The ordinary result/idle and idle/result pair clears it; this remaining
+sequence is not treated as an authority boundary.
 
 Give nothing (no update, no entry): Claude `system` `init` (its facts go to the record, below), `status`,
 `session_state_changed` (read for idle, 4.5 step 6), `hook_started`,
@@ -2425,6 +2437,7 @@ stage E).
 | Only the participant gives a client a profile | one writer: `manage`, callable only by `page` on the participant's lease (9.10); a profile is stored, edited, restored, adopted or deleted only on the host's granted item of a `store` or `remove` question about that exact text, and an access entry only on a granted `allow` question whose words the app owns and which names the client and the installation as watane knows them, the profile and its reach (the host ends the question if that installation changes); a client is listed only by its own call; an entry pins the profile's version (its digest and the index's `rev`), and a changed, restored or stale profile allows no new input or launch until a new allow; capacity counts open questions, and a write past 64 entries writes nothing; absent or unreadable entries allow none; adopting an offer writes no entry; `withdraw` refuses new input at once, the kernel's own timer ends the running turns, children included, without the page, and until it completes no session it will end takes new work, a re-allow of the same version included (9.10, 9.7 "Revoking") | `kernel/src/manage.rs`, `kernel/src/access.rs` (pinned entries and profile index), `kernel/src/offers.rs` (adoption and stale state), `kernel/src/withdraw.rs` (grant removal and timer), `kernel/src/named.rs` (the pinned entries read by `start`, `check`, `profiles`), `kernel/src/sessions.rs` (`may_work`: the record's `profile-digest`; the `withdraw` timer), `kernel/wasm/src/lib.rs` (`manage`'s owner and lease check by `caller.identity()` and `caller.connection()`, the access stream's routing), `kernel/wasm/wit/world.wit`; watane `host/` (`agent-access`, `caller.connection`, planned), `app/` (its consent words) |
 | A profile or overlay cannot widen what the participant set | compilation and the refuse table (9.2, 11; AGT-F-3, AGT-F-4) | `kernel/src/profile.rs` (also the OpenAI rule names, 9.6), `kernel/src/overlay.rs`, `kernel/src/refuse.rs`, `kernel/src/check.rs`, `kernel/src/access.rs` (pinned versions), `kernel/src/named.rs` (`check` and `profiles` read `access/` first, 9.1), `kernel/src/error.rs` |
 
+Not protected: the page-only `owner-reader` gate is defence in depth whose `owner == "page"` check has no direct host proof yet; the existing native test covers channel naming only (#320 P2.5).
 Not protected: an unacknowledged detached interrupt may name a reused provider session id after a provider restart; provider ids start again at `p1`.
 Not protected: a broken or hostile trusted provider can leave one pending interrupt subtask per failed turn; the kernel does not cap them.
 Not protected: after Stop's bounded write times out, a provider that never acknowledges can leave the detached interrupt pending and keep working outside the released slot.
