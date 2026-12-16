@@ -7,6 +7,51 @@ use serde_json::json;
 type K = Kernel<MemState, FakeHost>;
 
 #[test]
+fn s556_ac3_drive_end_with_role_result_does_not_read_transcript() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending { session, turn, .. } =
+        k.role_turn_begin("alice", "key", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    k.drive_begin("alice", &session).unwrap();
+    k.state.reset_counts();
+    let answer = k.role_turn_finish("alice", "key", &session, turn, Ok("final".into()));
+    assert_eq!(answer.unwrap().answer, "final");
+    let entries = format!("entries/{session}/");
+    let read = k.state.get_keys().to_vec();
+    assert_eq!(
+        read.iter().filter(|key| key.starts_with(&entries)).count(),
+        1,
+        "the explicit role result must not read the transcript: {read:?}"
+    );
+}
+
+#[test]
+fn s556_ac2_provider_end_cause_maps_to_role_result() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[],"ask":false}"#);
+    let RoleBegin::Pending { session, .. } =
+        k.role_turn_begin("alice", "ended", "p", "hello").unwrap()
+    else {
+        panic!("not pending")
+    };
+    let claim = k.drive_begin("alice", &session).unwrap();
+    k.drive_end(
+        "alice",
+        &session,
+        claim.turn,
+        DriveOutcome::ProviderEnded {
+            cause: Some("no-binary".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        k.role_turn_begin("alice", "ended", "p", "hello").unwrap(),
+        RoleBegin::Replay(Err(RoleFailure::Unavailable("no-binary".into())))
+    );
+}
+
+#[test]
 fn s556_ac1_idle_write_does_not_read_settled_role_key() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, turn, .. } =
