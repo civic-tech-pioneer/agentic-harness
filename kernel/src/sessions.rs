@@ -5440,7 +5440,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                         },
                         seconds: None,
                         tools: None,
-                        tokens: None,
+                        tokens: out.usage.as_ref().and_then(Value::as_u64),
                     };
                     self.change_turn(&mut rec, past, idle, now, &mut work)?;
                 }
