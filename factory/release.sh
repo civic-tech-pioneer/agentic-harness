@@ -59,6 +59,13 @@ if [[ $release_mode != loopback ]]; then
     echo "Channel site $channel_site does not match chosen site $site." >&2
     exit 2
   }
+  if [[ -d $publisher_home/dist/site/.git ]]; then
+    site_origin=$(git -C "$publisher_home/dist/site" remote get-url origin 2>/dev/null || true)
+    [[ $site_origin == "https://github.com/$repo.git" ]] || {
+      echo "Site Git origin ${site_origin:-<missing>} does not match $repo; re-point origin or remove dist/site/.git before publishing." >&2
+      exit 2
+    }
+  fi
 fi
 
 # A later release must update the kernel import and vendored interface before
