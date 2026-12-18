@@ -9,7 +9,7 @@
 # the last line printed is the one-line result.
 #
 # Needs, prepared once while online:
-#   WATANE_BIN_DIR  a Watane build directory (v0.1.5-rc.10) holding watane-app built with
+#   WATANE_BIN_DIR  a Watane build directory (v0.2.0-rc.2) holding watane-app built with
 #                   feature `driver`, watane-dev and fake-claude
 #   console/node_modules (`npm ci --prefix console`), Rust with the wasm32-wasip2 target and the
 #   crates of kernel/, provider/ and console/test/host/c5client fetched, and watane-dev's crate

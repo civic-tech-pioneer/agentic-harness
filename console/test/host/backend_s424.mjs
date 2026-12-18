@@ -92,7 +92,7 @@ try {
   dev(client, "add", skilloffers);
   cpSync(join(agent, "wit", "deps"), join(client, "wit", "deps"), { recursive: true });
   writeFileSync(script, JSON.stringify({ models: ["gpt-5"], replies: [
-    { "usage-limit": { resets_in_s: 4 } }, reply("resumed answer"), "stall", toolReply, reply("summary"), skillReply, reply("skill finished"),
+    { "usage-limit": { resets_in_s: 4 } }, reply("resumed answer"), "stall", toolReply, reply("summary"), skillReply, reply("skill finished"), skillReply, reply("new skill finished"),
   ] }));
   preview = dev(client, "serve", "--script", script, "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow", "--skill-store-answer", "allow");
   const clientPage = await pageAt(browser, urlOf(preview, "c5client"));
@@ -160,9 +160,18 @@ try {
   assert.match(JSON.stringify(skillPage.entries), /Use short sentences/, `AGT-F-2: skill tool returned the approved SKILL.md bytes: ${JSON.stringify(skillPage.entries)}`);
   await api(clientPage, "change-skilloffer");
   ok(await call(manager, "skill-manage.skill-offers", { after: 0, max: 16 }), "refresh changed skill offer");
-  assert.ok((await api(clientPage, "start", { key: "backend-skill-stale", profile: "writer-role", overlay: "{}", input: '[{"type":"text","text":"write"}]' })).err,
-    "AGT-F-2: changed skill refuses a new OpenAI session");
-  console.log("PASS AGT-F-2 skill OpenAI: approved bytes reached the skill tool");
+  const stale = await api(clientPage, "start", { key: "backend-skill-stale", profile: "writer-role", overlay: "{}", input: '[{"type":"text","text":"write"}]' });
+  assert.match(JSON.stringify(stale.err), /skills\[0\]\.adopted/, "AGT-F-2: changed skill refuses a new OpenAI session on its reference field");
+  const changed = ok(await call(manager, "skill-manage.skill-offers", { after: 0, max: 16 }), "changed skill offers").find((row) => row.name === "writer");
+  ok(await call(manager, "skill-manage.adopt-skill", { offer: "writer", digest: changed.digest, as: "my-writer" }), "readopt writer");
+  await until("writer readopted", async () => ok(await call(manager, "skill-manage.adopted-skills", { after: null, max: 16 }), "stored skills").some((row) => row.name === "my-writer" && row.rev === 2 && !row.stale));
+  ok(await call(manager, "manage.allow", { client: "local/c5client", profile: "writer-role" }), "reallow writer role");
+  await until("writer role reallowed", async () => (await api(clientPage, "profiles")).includes("writer-role"));
+  const renewed = ok(await api(clientPage, "start", { key: "backend-skill-renewed", profile: "writer-role", overlay: "{}", input: '[{"type":"text","text":"write"}]' }), "start renewed skill session");
+  ok(await api(clientPage, "drive", { session: renewed }), "drive renewed skill session");
+  const renewedPage = ok(await api(clientPage, "read", { session: renewed, after: 0, before: null, max: 256 }), "read renewed skill session");
+  assert.match(JSON.stringify(renewedPage.entries), /Use long sentences/, "AGT-F-2: readoption supplies new approved bytes to a new OpenAI session");
+  console.log("PASS AGT-F-2 skill OpenAI: approved bytes reached the skill tool, then readoption took effect");
   await spare.close(); await manager.close(); await clientPage.close();
 } catch (error) {
   const missing = error instanceof NotRun;

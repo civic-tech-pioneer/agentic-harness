@@ -543,6 +543,7 @@ struct WitHost {
     effect_error: Option<String>,
     offered_profiles: Vec<agent_kernel::manage::OfferedProfile>,
     offered_skills: Vec<agent_kernel::skill_offers::OfferedSkill>,
+    skill_collect_error: Option<String>,
 }
 
 impl Default for WitHost {
@@ -552,6 +553,7 @@ impl Default for WitHost {
             effect_error: None,
             offered_profiles: Vec::new(),
             offered_skills: Vec::new(),
+            skill_collect_error: None,
         }
     }
 }
@@ -618,7 +620,10 @@ impl Host for WitHost {
         self.offered_profiles.clone()
     }
     fn offers_skills(&mut self) -> Result<Vec<agent_kernel::skill_offers::OfferedSkill>, String> {
-        Ok(self.offered_skills.clone())
+        match &self.skill_collect_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.offered_skills.clone()),
+        }
     }
     fn request(&mut self, request: Request) {
         if self.is_probe() {
@@ -768,22 +773,6 @@ async fn run_offers<T>(
 
 static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
 
-fn access_question(q: agent_kernel::manage::AccessQuestion) -> agent_access::Question {
-    use agent_kernel::manage::AccessQuestion as Q;
-    match q {
-        Q::Manage => agent_access::Question::Manage,
-        Q::Allow {
-            client,
-            profile,
-            reach,
-        } => agent_access::Question::Allow((client, profile, reach)),
-        Q::Store { profile, text } => agent_access::Question::Store((profile, text)),
-        Q::Remove { profile } => agent_access::Question::Remove(profile),
-        Q::SkillStore { name, text } => agent_access::Question::SkillStore((name, text)),
-        Q::SkillRemove { name } => agent_access::Question::SkillRemove(name),
-    }
-}
-
 fn access_error(error: agent_access::AccessError) -> KernelError {
     use agent_access::AccessError as E;
     let cause = match error {
@@ -823,6 +812,7 @@ async fn run_access_with_collections<T>(
         effect_error: None,
         offered_profiles: offered_profiles.clone(),
         offered_skills: offered_skills.clone(),
+        skill_collect_error: None,
     };
     let (_, _, _) = call::run(WitState::preview(), probe, &f);
     let question = captured.borrow_mut().take();
@@ -834,7 +824,7 @@ async fn run_access_with_collections<T>(
         };
         return run_with_host(host, f);
     };
-    let mut reader = agent_access::ask(access_question(question.clone()))
+    let mut reader = agent_access::ask(map::access_question(question.clone()))
         .await
         .map_err(access_error)?;
     let id = format!(
@@ -847,6 +837,7 @@ async fn run_access_with_collections<T>(
         effect_error: None,
         offered_profiles,
         offered_skills,
+        skill_collect_error: None,
     };
     let (result, _, host) = call::run(WitState::default(), host, f);
     let result = match host.effect_error {
@@ -865,16 +856,17 @@ async fn run_access_with_collections<T>(
                         if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
                             let skill_pending =
                                 run(|k| Ok(k.pending_skill_question(&id))).unwrap_or(false);
-                            let current_skills = if skill_pending
+                            let (current_skills, skill_collect_error) = if skill_pending
                                 && value == serde_json::json!({"type":"granted"})
                             {
-                                collect_skills_for_answer().await.unwrap_or_default()
+                                map::skill_answer_collect(collect_skills_for_answer().await)
                             } else {
-                                Vec::new()
+                                (Vec::new(), None)
                             };
                             let _ = run_with_host(
                                 WitHost {
                                     offered_skills: current_skills,
+                                    skill_collect_error,
                                     ..WitHost::default()
                                 },
                                 |k| {

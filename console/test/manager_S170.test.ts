@@ -325,8 +325,15 @@ describe("S576 skill offers", () => {
       { name: "old", offer: "research", digest, rev: 1, bytes: 42, stale: true, gone: false },
       { name: "lost", offer: "missing", digest, rev: 1, bytes: 42, stale: false, gone: true },
     ] };
-    f.replies["skill-manage.skill-offers"] = { ok: [{ name: "research", description: "Find sources", digest, bytes: 42, "adopted-as": [] }] };
-    f.replies["skill-manage.skill-offer-text"] = { ok: { name: "research", description: "Find sources", files: [{ path: "SKILL.md", content: "FULL OFFER CONTENT" }] } };
+    f.replies["skill-manage.skill-offers"] = { ok: [
+      { name: "research", description: "Find sources", digest, bytes: 42, "adopted-as": [] },
+      { name: "other", description: "Another skill", digest: "b".repeat(64), bytes: 40, "adopted-as": [] },
+    ] };
+    f.replies["skill-manage.skill-offer-text"] = (args: any) => ({ ok: args.offer === "research"
+      ? { name: "research", description: "Find sources", files: [{ path: "SKILL.md", content: "FULL OFFER CONTENT" }] }
+      : { name: "other", description: "Another skill", files: [
+        { path: "SKILL.md", content: "SECOND OFFER" }, { path: "notes.txt", content: "ALL FILES VISIBLE" },
+      ] } });
     f.replies["skill-manage.adopt-skill"] = { ok: "question-1" };
     await open(f);
     expect(root.querySelector('[data-skill="old"]')?.textContent).toContain("offer changed");
@@ -338,6 +345,14 @@ describe("S576 skill offers", () => {
     expect(root.textContent).toContain("SKILL.md");
     expect(root.querySelector("pre")?.textContent).toContain("FULL OFFER CONTENT");
     expect(root.textContent).not.toContain("offered by"); // AGT-F-2: no source attribution
+    const other = root.querySelector('[data-skill-offer="other"]')!;
+    expect([...other.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(true);
+    click("View skill", other); await tick();
+    expect(root.textContent).toContain("notes.txt");
+    expect(root.textContent).toContain("ALL FILES VISIBLE");
+    expect([...root.querySelector('[data-skill-offer="research"]')!.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(true);
+    expect([...root.querySelector('[data-skill-offer="other"]')!.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(false);
+    click("View skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     click("Adopt skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     expect(f.calls.some((c) => c.fn === "skill-manage.adopt-skill" && c.args.offer === "research" && c.args.digest === digest)).toBe(true);
     expect(root.textContent).toContain("Confirm in the app");

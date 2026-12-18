@@ -302,7 +302,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             id: id.to_string(),
             owner: root.owner.clone(),
             profile: profile.to_string(),
-            skill_pins: root.skill_pins.clone(),
             backend: "openai".into(),
             boot: cx.slots.boot,
             created: cx.now,

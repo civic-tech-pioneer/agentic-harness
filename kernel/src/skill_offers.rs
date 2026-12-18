@@ -247,7 +247,10 @@ mod tests {
     fn s576_ac1_skill_record_and_digest() {
         let good = offer("---\nname: research\ndescription: Find sources\n---\nRead carefully.\n");
         assert!(valid(&good));
-        assert_eq!(digest(&good).len(), 64); // AGT-F-2: digest covers the exact approved content
+        assert_eq!(
+            digest(&good),
+            "d7a6c3a92bd29f76961175ef401cd2475ff7331d94762f1491e96fc4fa2bb7f9"
+        ); // AGT-F-2: canonical digest covers the exact approved content
         let mut bad = good.clone();
         bad.description = "Other".into();
         assert!(!valid(&bad));
@@ -258,8 +261,28 @@ mod tests {
         bad = good.clone();
         bad.files.push(bad.files[0].clone());
         assert!(!valid(&bad));
-        assert_eq!(collect(vec![good.clone(), good]).unwrap().len(), 1);
+        assert_eq!(collect(vec![good.clone(), good.clone()]).unwrap().len(), 1);
         assert!(collect(vec![offer(&"a".repeat(4 * 1_048_576 + 1))]).is_err());
+        let mut too_big = good.clone();
+        too_big.files[0].content.push_str(&"x".repeat(1_048_576));
+        assert!(!valid(&too_big));
+        let mut long_description = good.clone();
+        long_description.description = "x".repeat(257);
+        assert!(!valid(&long_description));
+        let mut uppercase = good.clone();
+        uppercase.name = "Research".into();
+        assert!(!valid(&uppercase));
+        let many: Vec<_> = (0..65)
+            .map(|i| {
+                let mut item = good.clone();
+                item.name = format!("research-{i}");
+                item.files[0].content = item.files[0]
+                    .content
+                    .replace("name: research\n", &format!("name: research-{i}\n"));
+                item
+            })
+            .collect();
+        assert_eq!(collect(many).unwrap().len(), 64);
     }
     #[test]
     fn s576_ac2_skill_collect_adopt_stale() {
@@ -410,11 +433,8 @@ impl<S: State, H: Host> Kernel<S, H> {
             return Err(manage::refusal("max", "must be positive"));
         }
         let offers = collect_from(self)?;
-        let mut rows = index(&mut self.state)
+        let rows = index(&mut self.state)
             .ok_or_else(|| manage::refusal("skills", "unreadable adopted skills"))?;
-        if refresh(&mut rows, &offers) {
-            put_index(&mut self.state, &rows);
-        }
         Ok(offers
             .into_iter()
             .skip(after as usize)
@@ -518,7 +538,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         )
         .map(|_| ())
     }
-    pub(crate) fn skill_on_item(&mut self, stream: &str, pending: Pending) {
+    pub(crate) fn skill_on_item(&mut self, pending: Pending) {
         let Some(lease) = manage::read::<BoundStream>(&mut self.state, "manage-lease") else {
             return;
         };
@@ -618,7 +638,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
             _ => {}
         }
-        let _ = stream;
     }
 }
 
@@ -751,6 +770,7 @@ mod journey_tests {
         k.manage_on_ended("t2");
         let profile = r#"{"backend":"claude","skills":[{"adopted":"mine"}]}"#;
         k.manage_put_profile("page", "p", profile).unwrap();
+        assert!(k.host.calls.iter().any(|c| matches!(c,HostCall::AccessAsk { question: crate::manage::AccessQuestion::Store { profile, text }, .. } if profile == "p" && text.contains("Skills: mine"))));
         k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
         k.manage_on_ended("t3");
         assert!(!k.may_use("page", "p")); // AGT-F-56: adoption gave no client access
@@ -772,6 +792,35 @@ mod journey_tests {
         assert!(k.may_use("page", "p"));
         assert!(k.say("page", &old_session, "k2", "Second").is_err()); // AGT-F-2: session pinned old revision
         assert!(k.manage_delete_skill("page", "mine").is_err());
+    }
+
+    #[test]
+    fn s576_ac3_readoption_while_allow_waits_grants_no_old_pin() {
+        let mut k = ready();
+        let o = offer("First");
+        let d = digest(&o);
+        k.host.offered_skills.push(o);
+        k.manage_adopt_skill("page", "research", &d, "mine")
+            .unwrap(); // t2
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        k.manage_put_profile(
+            "page",
+            "p",
+            r#"{"backend":"claude","skills":[{"adopted":"mine"}]}"#,
+        )
+        .unwrap(); // t3
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        k.manage_allow("page", "page", "p").unwrap(); // t4 proposes revision 1
+        k.manage_adopt_skill("page", "research", &d, "mine")
+            .unwrap(); // t5
+        k.manage_on_item("t5", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t5");
+        assert_eq!(current(&mut k.state, "mine").unwrap().rev, 2);
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        assert!(access::entries(&mut k.state, "page").is_none());
+        assert!(!k.may_use("page", "p"));
     }
 
     #[test]
@@ -807,6 +856,10 @@ mod journey_tests {
             .unwrap()
             .value;
         let rec = crate::record::Record::load(&mut k.state, &id).unwrap();
+        assert_eq!(
+            String::from_utf8(k.state.get(&format!("skills/{id}/research")).unwrap()).unwrap(),
+            offer("First").files[0].content
+        );
         assert_eq!(k.loop_load(&id).unwrap().skill_listing.len(), 1);
         let ls = k.loop_for(&rec);
         assert_eq!(ls.skill_listing.len(), 1);
@@ -883,12 +936,36 @@ mod boundary_tests {
         k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
         k
     }
+    fn allowed_skill() -> Kernel<MemState, FakeHost> {
+        let mut k = ready();
+        let o = offered("approved");
+        let d = digest(&o);
+        k.host.offered_skills.push(o);
+        k.manage_adopt_skill("page", "research", &d, "mine")
+            .unwrap(); // t2
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        k.manage_put_profile(
+            "page",
+            "p",
+            r#"{"backend":"claude","skills":[{"adopted":"mine"}]}"#,
+        )
+        .unwrap(); // t3
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t3");
+        k.manage_allow("page", "page", "p").unwrap(); // t4
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t4");
+        assert!(k.may_use("page", "p"));
+        k
+    }
     #[test]
     fn s576_ac4_skill_manage_page_lease_and_paged_adoptions() {
         let mut k = ready();
         let mut rows = Vec::new();
         let o = offered("approved");
         let d = digest(&o);
+        k.host.offered_skills.push(o.clone());
         for i in 0..17 {
             let name = format!("skill-{i:02}");
             k.state
@@ -919,7 +996,18 @@ mod boundary_tests {
         );
         let calls = k.host.calls.len();
         assert!(k.manage_skill_offers("local/rogue", 0, 16).is_err());
+        assert!(k
+            .manage_skill_offer_text("local/rogue", "research", &d)
+            .is_err());
+        assert!(k
+            .manage_adopt_skill("local/rogue", "research", &d, "new")
+            .is_err());
+        assert!(k.manage_delete_skill("local/rogue", "skill-00").is_err());
         assert_eq!(k.host.calls.len(), calls); // AGT-F-2: no collect for an unleased caller
+        assert_eq!(
+            k.manage_skill_offer_text("page", "research", &d).unwrap(),
+            o
+        );
         k.host.connection_id = Some("other".into());
         assert!(k.manage_skill_offers("page", 0, 16).is_err());
         assert_eq!(
@@ -928,7 +1016,7 @@ mod boundary_tests {
                 .iter()
                 .filter(|c| matches!(c, HostCall::OffersSkills))
                 .count(),
-            0
+            1
         ); // connection-bound lease makes no collect
     }
     #[test]
@@ -965,5 +1053,167 @@ mod boundary_tests {
         k.manage_on_item("t5", &serde_json::json!({"type":"granted"}));
         assert!(current(&mut k.state, "mine").is_ok()); // a profile stored during delete prevents it
         assert!(k.host.calls.iter().any(|c| matches!(c,HostCall::AccessAsk { question: crate::manage::AccessQuestion::SkillRemove { name }, .. } if name == "mine")));
+    }
+
+    #[test]
+    fn s576_ac5_skill_grant_requires_live_lease_base_and_answer() {
+        let mut k = ready();
+        let old = offered("old");
+        let old_digest = digest(&old);
+        k.host.offered_skills.push(old.clone());
+        k.manage_adopt_skill("page", "research", &old_digest, "mine")
+            .unwrap(); // t2
+        k.manage_on_item("t2", &serde_json::json!({"type":"denied"}));
+        assert!(k.state.get("adopted/mine").is_none());
+        k.manage_on_ended("t2");
+
+        k.manage_adopt_skill("page", "research", &old_digest, "mine")
+            .unwrap(); // t3
+        manage::put(
+            &mut k.state,
+            "manage-lease",
+            &BoundStream {
+                stream: "replacement".into(),
+                connection: "c".into(),
+            },
+        );
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        assert!(k.state.get("adopted/mine").is_none());
+        k.manage_on_ended("t3");
+
+        manage::put(
+            &mut k.state,
+            "manage-lease",
+            &BoundStream {
+                stream: "t1".into(),
+                connection: "c".into(),
+            },
+        );
+        k.manage_adopt_skill("page", "research", &old_digest, "mine")
+            .unwrap(); // t4
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t4");
+        assert_eq!(
+            current(&mut k.state, "mine").unwrap().offer.files[0].content,
+            old.files[0].content
+        );
+
+        let changed = offered("changed");
+        let changed_digest = digest(&changed);
+        k.host.offered_skills[0] = changed.clone();
+        k.manage_adopt_skill("page", "research", &changed_digest, "mine")
+            .unwrap(); // t5
+        let mut rows = index(&mut k.state).unwrap();
+        rows[0].digest = changed_digest;
+        put_index(&mut k.state, &rows); // another grant replaced the base while this question waited
+        k.manage_on_item("t5", &serde_json::json!({"type":"granted"}));
+        assert_eq!(
+            k.state.get("adopted/mine").unwrap(),
+            old.files[0].content.as_bytes()
+        );
+    }
+
+    #[test]
+    fn s576_ac5_transient_collect_error_preserves_existing_standing() {
+        let mut k = ready();
+        let old = offered("old");
+        let d = digest(&old);
+        k.host.offered_skills.push(old.clone());
+        k.manage_adopt_skill("page", "research", &d, "mine")
+            .unwrap(); // t2
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_on_ended("t2");
+        k.manage_adopt_skill("page", "research", &d, "mine")
+            .unwrap(); // t3
+        k.host.skills_collect_error = Some("transient host error".into());
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        assert_eq!(current(&mut k.state, "mine").unwrap().rev, 1);
+        assert!(!index(&mut k.state).unwrap()[0].gone);
+    }
+
+    #[test]
+    fn s576_ac3_missing_stale_gone_and_unreadable_adoption_refuse_check_and_start() {
+        for condition in ["missing", "stale", "gone", "unreadable"] {
+            let mut k = allowed_skill();
+            match condition {
+                "missing" => {
+                    k.state.delete("adopted/mine");
+                }
+                "unreadable" => {
+                    k.state
+                        .put("adopted/mine", b"wrong bytes".to_vec())
+                        .unwrap();
+                }
+                "stale" | "gone" => {
+                    let mut rows = index(&mut k.state).unwrap();
+                    if condition == "stale" {
+                        rows[0].stale = true;
+                    } else {
+                        rows[0].gone = true;
+                    }
+                    put_index(&mut k.state, &rows);
+                }
+                _ => unreachable!(),
+            }
+            let refusals = k.check_named("page", "p", "{}");
+            assert_eq!(refusals[0].field, "skills[0].adopted", "{condition}");
+            let start = k.start("page", &format!("k-{condition}"), "p", "{}", "work");
+            assert!(
+                matches!(&start, Err(KernelError::Refused(r)) if r[0].field == "skills[0].adopted"),
+                "{condition}: {start:?}"
+            );
+            assert!(
+                !k.host
+                    .calls
+                    .iter()
+                    .any(|c| matches!(c, HostCall::StartProvider { .. })),
+                "{condition}"
+            );
+        }
+    }
+
+    #[test]
+    fn s576_ac3_resolve_guard_and_overlay_cannot_select_new_adoption() {
+        let mut k = allowed_skill();
+        let overlay = r#"{"skills+":[{"adopted":"mine"}]}"#;
+        assert!(k
+            .check_named("page", "p", overlay)
+            .iter()
+            .any(|r| r.field == "overlay.skills+[0].adopted"));
+        assert!(k.start("page", "overlay", "p", overlay, "work").is_err());
+        // A legacy entry without skill pins reaches resolve_json as its only guard.
+        let mut entries = access::entries(&mut k.state, "page").unwrap();
+        entries[0].skills.clear();
+        manage::put(&mut k.state, "access/page", &entries);
+        k.state.delete("adopted/mine");
+        assert_eq!(
+            k.check_named("page", "p", "{}")[0].field,
+            "skills[0].adopted"
+        );
+        assert!(
+            matches!(k.start("page", "missing", "p", "{}", "work"), Err(KernelError::Refused(ref r)) if r[0].field == "skills[0].adopted")
+        );
+    }
+
+    #[test]
+    fn s576_ac3_reference_grammar_and_offered_profile_cannot_select_adoption() {
+        use crate::profile::{grammar_problems, parse_profile};
+        let valid = r#"{"skills":[{"adopted":"mine"}]}"#;
+        let (parsed, parse_errors) = parse_profile(valid);
+        assert!(parse_errors.is_empty());
+        assert_eq!(parsed.skills[0].adopted.as_deref(), Some("mine"));
+        assert!(grammar_problems(&parsed).is_empty());
+        for invalid in [
+            r#"{"skills":[{"adopted":"mine","name":"research"}]}"#,
+            r#"{"skills":[{"adopted":"Mine"}]}"#,
+            r#"{"skills":[{"adopted":"mine","files":{"SKILL.md":"text"}}]}"#,
+        ] {
+            let (parsed, parse_errors) = parse_profile(invalid);
+            assert!(
+                !parse_errors.is_empty() || !grammar_problems(&parsed).is_empty(),
+                "{invalid}"
+            );
+        }
+        assert!(!manage::valid_profile_text(valid)); // an offered profile cannot name the participant's local adoption
     }
 }

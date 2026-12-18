@@ -253,7 +253,17 @@ mod fallible_tests {
 
     #[test]
     fn s576_ac7_call_host_forwards_skill_collect() {
+        let mut state = MemState::new();
+        crate::manage::put(
+            &mut state,
+            "manage-lease",
+            &crate::manage::BoundStream {
+                stream: "lease".into(),
+                connection: "c".into(),
+            },
+        );
         let host = FakeHost {
+            connection_id: Some("c".into()),
             offered_skills: vec![crate::skill_offers::OfferedSkill {
                 name: "research".into(),
                 description: "Find sources".into(),
@@ -264,10 +274,12 @@ mod fallible_tests {
             }],
             ..FakeHost::default()
         };
-        let (result, _, _) = run(MemState::new(), host, |k| {
-            Ok(k.host.offers_skills().unwrap().len())
-        });
-        assert_eq!(result.unwrap(), 1);
+        let (result, _, host) = run(state, host, |k| k.manage_skill_offers("page", 0, 16));
+        assert_eq!(result.unwrap()[0].name, "research");
+        assert!(host
+            .calls
+            .iter()
+            .any(|c| matches!(c, crate::sessions::HostCall::OffersSkills)));
     }
 
     #[derive(Default)]

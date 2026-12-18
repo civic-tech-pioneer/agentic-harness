@@ -150,6 +150,82 @@ mod tests {
     use crate::{active::Slots, FakeHost, Kernel};
 
     #[test]
+    fn s576_ac3_access_entries_require_sorted_unique_skill_pins() {
+        let d = digest(b"approved");
+        let pin = |name: &str| SkillPin {
+            name: name.into(),
+            digest: d.clone(),
+            rev: 1,
+        };
+        let entry = |skills| AccessEntry {
+            profile: "p".into(),
+            digest: d.clone(),
+            rev: 1,
+            skills,
+        };
+        let mut state = MemState::new();
+        for skills in [vec![pin("b"), pin("a")], vec![pin("a"), pin("a")]] {
+            state
+                .put(
+                    "access/page",
+                    serde_json::to_vec(&vec![entry(skills)]).unwrap(),
+                )
+                .unwrap();
+            assert!(entries(&mut state, "page").is_none());
+        }
+        state
+            .put(
+                "access/page",
+                serde_json::to_vec(&vec![entry(vec![pin("a"), pin("b")])]).unwrap(),
+            )
+            .unwrap();
+        assert!(entries(&mut state, "page").is_some());
+    }
+
+    #[test]
+    fn s576_ac3_skill_pins_reject_reference_extra_keys() {
+        let mut state = MemState::new();
+        let content = "---\nname: research\ndescription: Find sources\n---\nRead.\n";
+        let offer = crate::skill_offers::OfferedSkill {
+            name: "research".into(),
+            description: "Find sources".into(),
+            files: vec![crate::skill_offers::SkillFile {
+                path: "SKILL.md".into(),
+                content: content.into(),
+            }],
+        };
+        crate::manage::put(
+            &mut state,
+            "adopted-skills",
+            &vec![crate::skill_offers::StoredSkill {
+                name: "mine".into(),
+                offer: "research".into(),
+                description: "Find sources".into(),
+                digest: crate::skill_offers::digest(&offer),
+                rev: 1,
+                bytes: content.len() as u32,
+                stale: false,
+                gone: false,
+                uses: vec![],
+            }],
+        );
+        state
+            .put("adopted/mine", content.as_bytes().to_vec())
+            .unwrap();
+        assert_eq!(
+            skill_pins(&mut state, r#"{"skills":[{"adopted":"mine"}]}"#)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(skill_pins(
+            &mut state,
+            r#"{"skills":[{"adopted":"mine","name":"other"}]}"#
+        )
+        .is_none());
+    }
+
+    #[test]
     fn ac2_invalid_index_name_poisoning_refuses_all_rows() {
         let mut state = MemState::new();
         let d = digest(b"profile");
