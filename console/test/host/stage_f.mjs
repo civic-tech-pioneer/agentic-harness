@@ -84,6 +84,7 @@ try {
   dev(skillonly, "add", agent);
   execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), offers], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
   execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), skillonly], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
+  execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), bad], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
   dev(client, "add", agent);
   dev(client, "add", offers);
   dev(client, "add", bad);
@@ -220,6 +221,7 @@ try {
   await allow("skill-claude");
   await until("skill profile reallowed", async () => (await profiles()).includes("skill-claude"));
   assert.ok((await api("say", { session: skillSession, key: "skill-again", input: "more" })).err, "old skill revision stays pinned");
+  assert.ok((await start("skill-renewed", "skill-claude")).ok, "a new Claude session starts with readopted skill bytes");
   await api("cancel", { session: skillSession });
   console.log("PASS AGT-F-2 skill Claude: full review, adoption, stale refusal, readoption and pin");
 

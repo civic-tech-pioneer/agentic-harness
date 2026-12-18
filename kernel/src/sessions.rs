@@ -2425,11 +2425,15 @@ impl<S: State, H: Host> Kernel<S, H> {
         if access::entries(&mut self.state, owner)
             .is_some_and(|entries| entries.iter().any(|e| e.profile == profile))
         {
-            if self
-                .profile_json(profile)
-                .is_some_and(|raw| crate::access::skill_pins(&mut self.state, &raw).is_none())
-            {
-                return refused("skills", "an adopted skill changed or is no longer offered");
+            if let Some(raw) = self.profile_json(profile) {
+                if let Err(e @ KernelError::Refused(_)) =
+                    crate::skill_offers::resolve_json(&mut self.state, &raw)
+                {
+                    return e;
+                }
+                if crate::access::skill_pins(&mut self.state, &raw).is_none() {
+                    return refused("skills", "an adopted skill changed or is no longer offered");
+                }
             }
             if access::index(&mut self.state)
                 .iter()

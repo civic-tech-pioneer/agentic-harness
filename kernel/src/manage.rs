@@ -441,7 +441,10 @@ pub(crate) fn reach(text: &str, client: Option<&str>) -> Result<String, KernelEr
     }
     if let Some(line) = list(
         "Skills",
-        &p.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        &p.skills
+            .iter()
+            .map(|s| s.adopted.clone().unwrap_or_else(|| s.name.clone()))
+            .collect::<Vec<_>>(),
     ) {
         lines.push(line);
     }
@@ -1028,7 +1031,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             question,
             Pending::SkillAdopt { .. } | Pending::SkillDelete { .. }
         ) {
-            self.skill_on_item(stream, question);
+            self.skill_on_item(question);
             self.state.delete(&format!("access-ask/{stream}"));
             return;
         }

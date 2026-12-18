@@ -943,7 +943,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 |---|---|
 | `profile/<name>` | a profile (9.2) |
 | `access/<identity>` | a JSON array of pinned entries `{"profile", "digest", "rev", "skills"?: [{"name", "digest", "rev"}]}`, at most 64; `skills` is the adopted-reference snapshot of 9.2 (absent means none), written only as 9.10 says; a name is allowed only while its entry holds: its digest and `rev` are the stored profile's, every pinned skill adoption revision and digest still matches, and neither the profile nor an adopted skill is stale or gone (9.10), and any other value, an array of names included, is unreadable. The rest of this cell names an entry's profile as "the profile names". `<identity>` is the caller's identity as `caller.identity()` gives it (2.1). An absent or unreadable value (not a JSON array of pinned entries, 9.10) allows none: fail closed, with one exception, the console's first run: for the identity `page` only, an absent `access/page` allows the built-in profile `scratch` and nothing else (an unreadable one still allows none). `profile/scratch` absent reads as the built-in `{"backend":"claude","partial":true,"ask":true}`: Claude's default model, no built-in tools, mode `manual` with its asks sent to the owner (`ask: true`, 4.1: without it the host denies every `can_use_tool` at once and pushes no ask, host 19.3), no allow rule, in a scratch workspace by default (4.6), which is less than any profile the participant can make: with no built-in tool and no `agent-handle`, `claude` has no tool to ask about, and every allow is the owner's own answer to one call. The first-run allowance covers only that built-in: a stored `profile/scratch` is a profile like any other and needs `access/page` to list it, and a stored `access/page` replaces the allowance `start` and `check` (2.3) check it before they read `profile/<name>` and refuse a name not listed with one refusal `{field: "profile"}` and one reason, whether or not the profile exists, so a client learns nothing about profiles it is not allowed to use (a listed name with no profile is refused `{field: "profile", reason: "no such profile"}`; `check` takes the profile by name, and an OpenAI profile without a model is refused `{field: "model"}`). `profiles()` lists the names the caller may use in this key's order, at most 64, each with the `backend` (default `claude`) and `model` of its stored profile, a name with no stored profile left out; it reads this key and at most 64 `profile/` keys, and for `page` with no `access/page` it lists the built-in `scratch`. A child session's profile needs no separate entry (9.7). Each call that gives a session more work reads it again (9.7, "Revoking") |
-| `adopted/<local skill name>` | `{digest, offer, skill, rev}`: the approved offered skill record, its source-free offer name and digest, and its adoption revision (9.2, 9.10). Profile and skill names are separate key namespaces and may coincide. No client can write it |
+| `adopted/<local skill name>` | the exact approved `SKILL.md` UTF-8 bytes; the source-free offer name, digest and adoption revision are in the `adopted-skills` index (9.2, 9.10). Profile and skill names are separate key namespaces and may coincide. No client can write it |
 | `adopted-skills` | ordered index of at most 64 `{name, digest, rev, bytes, offer, stale, gone, uses}` rows; `uses` is at most 256 stored profile names referencing this local skill, kept on profile store/delete (9.10). Standing changes rewrite this bounded index, never the 1 MiB adopted content. `skill-manage.adopted-skills` pages its metadata without a prefix scan |
 | `profiles` | the profile manager's index (9.10): a JSON array of at most 256 `{name, digest, rev, bytes, offer?: {name, digest}, stale?, gone?}` of at most 448 bytes each, in the order stored; `digest` and `bytes` are the stored profile's, `rev` the count of granted `store` answers for the name; written only by the answer to a `store` or `remove` question and by `manage.offers` (the stale and gone flags) |
 | `clients` | the identities the participant may allow (9.10): a JSON array of at most 64, in the order of their first `profiles` or `check` call; `page` and `agent:` identities never in it |
@@ -961,8 +961,8 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `entries/<id>/<n>` | chunk n of the transcript: at most 256 entries and at most 64 KiB, or exactly one entry when that entry is over 64 KiB (an entry is at most 256 KiB, 9.4); an append that would take the last chunk past 64 KiB starts a new chunk, so an append rewrites at most 64 KiB plus the entry and earlier chunks are never rewritten; the session record's `chunks` lists the first index of each, so a read starts at the right chunk without reading the ones before |
 | `wire/<id>/<n>` | chunk n of the OpenAI wire history; the loop state's `wire-chunks` (in `loop/<id>`) lists the first wire index of each, so a request finds the chunk holding `active` (9.5) and reads none before it |
 | `loop/<id>` | the OpenAI loop state (9.5), with `active`, `wire-chunks` and the rendered skill listing |
-| `skills/<id>/<name>` | for Claude, the complete pinned `{path, content}` map of every compiled skill, inline or adopted, including multi-file skills; for OpenAI, the exact `SKILL.md` bytes read for an allowed skill call (11). Written at root start or child admission, charged to the session; `skill-revisions/<id>` pins each file digest |
-| `skill-revisions/<id>` | for both backends, a session's skill names and SHA-256 file digests plus `{adopted, rev, digest}` for each adopted reference, pinned alongside the files for admission, new-work checks and deletion (9.2, 9.7, 11) |
+| `skills/<id>/<name>` | for OpenAI, the exact `SKILL.md` bytes read for an allowed skill call (11), written at root start or child admission and charged to the session. Claude does not write this key: each launch re-resolves its profile's live adoption under the session's pins (9.7) |
+| `skill-revisions/<id>` | for OpenAI, skill names and SHA-256 digests of the saved `SKILL.md` bytes (11); adopted `{name,digest,rev}` pins live in the session record's `skill-pins` and in `access/<identity>.skills` for both backends (9.2, 9.7) |
 | `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and stored session count (including finished role sessions until owner deletion), the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
 | `adapter/<session>` | the Claude adapter's durable parse state for the session (9.8), including the boot-scoped provider cursor; reset when its provider routing token is invalidated; counted in the session's `bytes` |
@@ -996,8 +996,7 @@ skill record, then applies the overlay and 11. An overlay's `skills+` accepts
 inline elements only; `{"adopted":...}` is refused on `skills+[i].adopted`: the client cannot select a
 new instruction source that the profile did not name. The effective profile has at most 1 MiB of skill path and content bytes
 across inline and resolved adopted records, as the 4.1 launch bound requires.
-Every Claude and OpenAI root and child session pins each adopted name, revision and digest alongside the exact
-file bytes; a child may use only the same pins (9.7). An inline skill has no
+Every Claude and OpenAI root session pins each adopted name, revision and digest in its record; a child checks its root's pins and can use only the root's approved subset (9.7). OpenAI saves the exact `SKILL.md` bytes at root start or child admission; Claude re-resolves approved bytes under the root's pins at each launch. An inline skill has no
 offer or adoption state. A profile store refuses `skills[i].adopted` when the local adoption is absent, stale, gone or unreadable; an offered profile containing an adopted reference is discarded at collect so an offering mod cannot select a participant's local adoption.
 
 An offered skill is `{name, description, files}`. Its offer name is the
@@ -1020,10 +1019,10 @@ canonical JSON object `{"name":name,"description":description,"files":
 [{"path":"SKILL.md","content":content}]}`. JSON string values preserve their
 exact Unicode scalar sequence; no newline or Unicode normalization is done.
 This covers every byte the participant sees and every byte the session gets.
-The adopted record stores the digest and exact accepted fields, not just a
-pointer to the current collect. `skill-revisions/<id>` additionally holds the
-SHA-256 of the exact `SKILL.md` bytes, as 11 already does. The offer digest is
-for adoption and stale detection; the file digest is for a session snapshot.
+The adopted index and content key together store the digest and exact accepted fields, not just a
+pointer to the current collect. For OpenAI, `skill-revisions/<id>` additionally holds the
+SHA-256 of the saved `SKILL.md` bytes, as 11 already does. The offer digest is
+for adoption and stale detection; the file digest is for an OpenAI tool snapshot.
 
 Those four per-session fields are refused in a profile (`refused`, the field
 named). `ask-expiry` is in seconds, a whole number from 0 up; Claude accepts
@@ -1082,7 +1081,7 @@ as a detached task. Stop still commits
 `idle {interrupted}` and closes the turn (AGT-F-60).
 
 
-Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `adopted-skills` (sorted `{name,digest,rev}` pins for every referenced adoption, empty if none), `backend`, `title`,
+Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `skill-pins` (sorted `{name,digest,rev}` pins for every referenced adoption, empty if none), `backend`, `title`,
 `workspace`, `requested-folder` (the launch path of a picked folder, for display and retry before initialization), `folder` (the workspace's own folder: the `cwd` of the first provider `system/init`, kept once when it is a plain absolute folder, 4.6; absent before it), `init-seen` (true once the first `system/init` was read: only that one sets `folder`), `claude-uuid`, `parent?`, `task-call?` (on a child: the root's `task` call id while its delegated first turn is outstanding, 9.7), `children`, `turn`,
 `boot` (the generation of the session's last restart step, or of its creation; "Restart" below), `owner-page` (the `owner/<owner>/<n>` page that lists it, 9.1), `bytes` (the bytes of the session's keys other than its record, 9.3 Quota, so `delete` frees them without reading them), `active-page` (the `active/` page that lists the session, absent when it is not listed; 9.1),
 `allows`
@@ -1936,13 +1935,14 @@ profile; a separate client grant to start that profile is unnecessary.
   `answer` with `deny`, `interrupt` without a replacement, `cancel`,
   `take-back`, `delete`. A call on a child session checks the root session's
   profile and skill pins against the root's owner, as `task` does. The child
-  also keeps its own adopted pins and refuses a new input if any no longer
-  matches the root's pinned subset or current adoption. This applies to
-  Claude and OpenAI sessions alike. At start or child admission, the kernel
-  writes `skills/<id>/<name>` and `skill-revisions/<id>` alongside the
-  session record; a later Claude launch reads those files, never a newly
-  offered or re-adopted skill. If any effective skill lacks its
-  `skills/<id>/<name>` snapshot, Claude refuses the launch on `skills`.
+  relies on the root's adopted pins; new work checks the root's access and the
+  current adoption. This applies to Claude and OpenAI sessions alike.
+  OpenAI saves `skills/<id>/<name>` and `skill-revisions/<id>` at root start
+  or child admission. A later Claude launch re-resolves the profile's live
+  adoption only while its name, digest and revision match the session pins;
+  a missing, stale, gone or unreadable adoption refuses before launch on
+  `skills[i].adopted`. An inline Claude skill needs no backfill: an older
+  inline session continues to resolve its unchanged profile at launch.
   Re-allowing a changed skill alone cannot make an older session's pins
   match: it refuses new work, as an older profile version does. Deletion
   and recreation with the same approved bytes and restarted revision can
@@ -2318,6 +2318,9 @@ local name can be refreshed only from the same offer name. Every granted
 adoption, identical bytes included, increments `rev`; a client access pin
 to the earlier rev then needs a new `allow`. Adoption of a different offer
 name needs a new local name or a separate delete first.
+An intent whose serialized JSON grows past the host state value limit after
+escaping can be dropped after the question is asked; its grant then changes
+nothing (14, accepted limit R1.2).
 
 `delete-skill(name)` is an async proposal worker. It verifies the local
 adoption exists and its `uses` list is empty, then commits a
@@ -2371,13 +2374,13 @@ profile or skill pins differ, and `current` only when all match.
 `manage.profiles.stale` and `.gone` continue to describe only the profile's
 own offer link; the adopted-skills listing supplies skill standing.
 When a profile is stored, changed, adopted from a profile offer or deleted,
-the same state transaction updates `adopted-skills.uses` for each local
-reference it adds or removes. A store with a missing reference is refused;
-an offered profile with a reference is discarded at collect. A failed
-transaction writes neither profile nor reverse index. The index is bounded
-by 64 skill rows and 256 profile names per `uses` list; a full list
-refuses a new reference. This lets `delete-skill` check references without
-scanning all profile text.
+the kernel refreshes `adopted-skills.uses` for display by scanning the bounded
+profile index. A store with a missing reference is refused; an offered
+profile with a reference is discarded at collect. The index is bounded
+by 64 skill rows and 256 profile names per `uses` list. At deletion the
+kernel scans live profile text again and refuses deletion if any reference
+exists or a profile is unreadable; the display list is not the deletion
+authority.
 
 An old client profile grant never gains a new skill by adoption alone. Running
 Claude turns and already dispatched OpenAI jobs follow the existing 9.10
@@ -2653,7 +2656,7 @@ stage E).
 | A session is private | owner checks on every `sessions` and `manage` call, including `drive` and `role-turn`; provider checks pinned kernel identity; the direct attach pipe belongs only to its caller (2.2, 2.3, 3, 9.3) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/transcript.rs`, `kernel/wasm/wit/world.wit`; `provider/logic/src/lib.rs`, `provider-checked/logic/src/lib.rs`; Watane host 0.2.0 runtime |
 | An ask reaches the owner only while she is attached | Watane rc.6 host `reader-stream` marks only an accepted page attachment present; the kernel checks its current generation and session with a nonblocking host write at each Claude ask, and denies on failure or replacement (9.4, 9.6); the console ignores the empty probe and disables ask actions on replacement | `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `kernel/wasm/wit/deps/watane-host/host.wit`, `kernel/src/sessions.rs`, `console/kit/watane.ts`; watane `host/src/runtime/reader_stream.rs`, `host/src/runtime/call.rs` |
 | A dropped role turn ends its work | `caller.on-cancel` in the same live task, kernel-owned deadline and Stop, durable interrupted state, resource and pipe closure; no answer after cancellation (2.3, 9.3, 9.5) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/openai/run.rs`, `kernel/wasm/wit/world.wit` |
-| Unadopted or changed skill text cannot enter a new turn | a reference resolves only from a granted `adopted/` record, successful collect marks changed or absent offers unusable, and `check`, start, new work and child admission compare adoption pins in profile access and session snapshots (9.2, 9.10). The collector and page cannot write approval or access; a host skill-change answer (W-SKILL-CONSENT, Watane v0.2.0-rc.2) approves adoption and a separate `allow` answer grants client access (9.10) | `kernel/src/skill_offers.rs`, `kernel/src/offers.rs`, `kernel/src/manage.rs`, `kernel/src/call.rs`, `kernel/src/profile.rs`, `kernel/src/access.rs`, `kernel/src/named.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`, `kernel/src/delegation.rs`, `kernel/src/openai/skill.rs`, `kernel/src/openai/run.rs`, `kernel/src/openai/task.rs`, `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `manager/` |
+| Unadopted or changed skill text cannot enter a new turn | a reference resolves only from a granted `adopted/` record, successful collect marks changed or absent offers unusable, and `check`, start, new work and child admission compare adoption pins in profile access and the root session record; OpenAI also saves exact tool bytes (9.2, 9.10). The collector and page cannot write approval or access; a host skill-change answer (W-SKILL-CONSENT, Watane v0.2.0-rc.2) approves adoption and a separate `allow` answer grants client access (9.10) | `kernel/src/skill_offers.rs`, `kernel/src/offers.rs`, `kernel/src/manage.rs`, `kernel/src/call.rs`, `kernel/src/profile.rs`, `kernel/src/access.rs`, `kernel/src/named.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`, `kernel/src/delegation.rs`, `kernel/src/openai/skill.rs`, `kernel/src/openai/run.rs`, `kernel/src/openai/task.rs`, `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `manager/` |
 | A child cannot widen its owner's authority | root access and named profile before load, effective-profile narrowing and depth/live checks at dispatch (9.7); owner, origin and consent checks still apply | `kernel/src/delegation.rs`, `kernel/src/openai/task.rs` (dispatch, the child's start and its one resolution), `kernel/src/openai/skill.rs` (reads from the checked skill snapshot), `kernel/src/openai/run.rs`, `kernel/src/openai/tools.rs`, `kernel/src/named.rs`, `kernel/src/access.rs` (pinned root access), `kernel/src/withdraw.rs` (root cutoff for children), `kernel/src/sessions.rs` (`may_work`: a child's calls checked against its root's access) |
 | A runaway agent stops | counters and delegation limits in the kernel (9.7); the OpenAI loop's slots, retries and pauses (9.5) | `kernel/src/delegation.rs`, `kernel/src/openai/` (`run.rs`, `tools.rs`, `task.rs`), `kernel/src/quota.rs` (the slot limits) |
 | A repeated call changes nothing | owner-scoped idempotency keys and committed turn result; tool calls retain their own effect keys; no host effect before the durable intent commit (2.3, 7, 9.3) | `kernel/src/sessions.rs`, `kernel/src/call.rs`, `kernel/wasm/src/lib.rs`, `mock/logic/src/lib.rs`; Watane host `agent-tools` |
@@ -2748,6 +2751,11 @@ adoption. A hostile offering mod can fill the 64 kept skill offers in host
 order so another mod's adoption reads “no longer offered”. A same-name
 offer from another mod can make an adoption stale; it stays stale until the
 participant re-adopts, and each referencing client then needs a new `allow`.
+An oversized pending skill adoption intent can be dropped after its question
+is shown when JSON escaping takes it past the host value limit; a grant then
+has no effect (R1.2). A client with a now invalid profile entry can learn
+from its refusal that the profile's referenced adoption changed; it already
+knew that profile was allowed (R1.3).
 The collect names no source, so a mod can also offer the old text and keep a
 changed answer looking unchanged. A page script or loopback client acting
 as the page can show one text in the manager and propose another; the host
@@ -3363,27 +3371,27 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     and a granted skill-store under W-SKILL-CONSENT; changed,
     gone, returned-old and re-adopted standing. Cases
     `s576_ac4_skill_manage_page_lease_and_paged_adoptions` and
-    `s576_ac5_skill_question_rechecks` cover every skill-manage caller,
-    connection and lease; 16-row adopted pages; four-question cap, exact
-    proposal text, pending metadata, a late changed offer, stale base and
-    a profile stored during delete, and a missing adopted reference at the profile-store grant. `kernel/src/profile.rs`
-    and `kernel/src/access.rs` cases `s576_ac3_skill_reference_access_pin`:
-    inline versus adopted syntax, missing/stale/gone refusal, revision and
-    digest invalidation of an existing client grant, re-allow, a late
-    adoption between allow proposal and grant, `allowed.standing` and
-    “Changed: skills” mapping, overlay rejection, and no new client access
-    on adoption (AGT-F-56). `kernel/src/sessions.rs` and
-    `kernel/src/delegation.rs` case `s576_ac6_both_backends_pin_adopted_skills`
-    checks Claude and OpenAI root and child session pins before every new
-    input and launch, including after re-adoption, re-allow, and delete/recreate with the same approved bytes and restarted revision.
+    `s576_ac5_skill_question_rechecks`,
+    `s576_ac5_skill_grant_requires_live_lease_base_and_answer` and
+    `s576_ac5_transient_collect_error_preserves_existing_standing` in
+    `kernel/src/skill_offers.rs` cover the page lease, 16-row adopted pages,
+    bound grant, stale base, denied answer, collect error and profile use at
+    deletion. Its `s576_ac3_missing_stale_gone_and_unreadable_adoption_refuse_check_and_start`
+    checks the reference refusal field and no start;
+    `s576_ac3_skill_reference_access_pin` and
+    `s576_ac6_pre_slice_inline_claude_session_keeps_new_work` cover revision
+    invalidation, re-allow, no access from adoption (AGT-F-56), and an older
+    inline Claude session continuing under its unchanged profile.
 83b. (2.3, 11, AGT-F-2 skill half)
-    `kernel/wasm/tests/offers-conformance.py` case
-    `s576_ac7_skill_offers_wit_and_host_collect` checks both collect
-    interfaces and matching async WIT, an old profile
-    offerer unchanged, one skill offerer and a dual offerer, and a
-    host failure on either collect. `kernel/src/openai/skill.rs` checks exact
-    pinned `SKILL.md` tool output and child subset at the same adoption
-    revision. `console/test/manager_S170.test.ts` case
+    `kernel/wasm/tests/offers-conformance.py` checks the skill collect WIT
+    alongside profile collect; `kernel/wasm/src/map.rs` case
+    `s576_ac7_skill_questions_keep_skill_app_words` checks the distinct
+    host question variants; `kernel/src/call.rs` case
+    `s576_ac7_call_host_forwards_skill_collect` checks the buffered host
+    forwarding. `kernel/src/openai/skill.rs` case
+    `s576_ac7_approved_skill_snapshot_is_exact_and_child_cannot_widen`
+    checks exact pinned `SKILL.md` tool output and child subset.
+    `console/test/manager_S170.test.ts` case
     `s576_ac8_skill_offer_review_and_standing` checks full text, file path,
     no source label, stale/gone words and proposal confirmation.
     `console/test/host/stage_f.mjs` case `s576_ac9_skill_offer_claude`

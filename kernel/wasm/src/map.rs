@@ -4,11 +4,39 @@ use crate::exports::mods::agent::manage as m;
 use crate::exports::mods::agent::sessions as wit;
 use crate::exports::mods::agent::skill_manage as sm;
 use crate::mods::agent::skill_offers as so;
-use crate::watane::host::{agent_tools, claude_types};
+use crate::watane::host::{agent_access, agent_tools, claude_types};
 use agent_kernel::manage::{ClientInfo, Standing, StoredProfile};
 use agent_kernel::offers::OfferInfo;
 use agent_kernel::{Host, Kernel, KernelError, Outcome, Refusal, SinkOutcome, State, StreamError};
 use serde_json::Value;
+
+pub fn access_question(q: agent_kernel::manage::AccessQuestion) -> agent_access::Question {
+    use agent_kernel::manage::AccessQuestion as Q;
+    match q {
+        Q::Manage => agent_access::Question::Manage,
+        Q::Allow {
+            client,
+            profile,
+            reach,
+        } => agent_access::Question::Allow((client, profile, reach)),
+        Q::Store { profile, text } => agent_access::Question::Store((profile, text)),
+        Q::Remove { profile } => agent_access::Question::Remove(profile),
+        Q::SkillStore { name, text } => agent_access::Question::SkillStore((name, text)),
+        Q::SkillRemove { name } => agent_access::Question::SkillRemove(name),
+    }
+}
+
+pub fn skill_answer_collect(
+    result: Result<Vec<agent_kernel::skill_offers::OfferedSkill>, KernelError>,
+) -> (
+    Vec<agent_kernel::skill_offers::OfferedSkill>,
+    Option<String>,
+) {
+    match result {
+        Ok(skills) => (skills, None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    }
+}
 
 /// Host channel and durable claim used by owner-reader.attach. Kept in this
 /// host-independent module so owner isolation is checked without a page shim.
@@ -694,6 +722,31 @@ mod s170_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn s576_r1_collect_error_is_not_an_empty_success() {
+        use super::{skill_answer_collect, KernelError};
+        let (skills, error) = skill_answer_collect(Err(KernelError::Backend("transient".into())));
+        assert!(skills.is_empty());
+        assert!(error.unwrap().contains("transient"));
+    }
+    #[test]
+    fn s576_ac7_skill_questions_keep_skill_app_words() {
+        use super::{access_question, agent_access};
+        use agent_kernel::manage::AccessQuestion as Q;
+        assert!(
+            matches!(access_question(Q::Store { profile: "p".into(), text: "profile".into() }), agent_access::Question::Store((name, text)) if name == "p" && text == "profile")
+        );
+        assert!(
+            matches!(access_question(Q::Remove { profile: "p".into() }), agent_access::Question::Remove(name) if name == "p")
+        );
+        assert!(
+            matches!(access_question(Q::SkillStore { name: "mine".into(), text: "skill".into() }), agent_access::Question::SkillStore((name, text)) if name == "mine" && text == "skill")
+        );
+        assert!(
+            matches!(access_question(Q::SkillRemove { name: "mine".into() }), agent_access::Question::SkillRemove(name) if name == "mine")
+        );
+    }
+
     #[test]
     fn s503_agt_f_40_role_drive_error_keeps_typed_quota_and_backend_causes() {
         use super::wit::Error;
