@@ -864,6 +864,7 @@ impl<S: State, H: Host> Kernel<S, H> {
     /// The session's profile with its overlay applied (9.2).
     fn compiled_of(&mut self, rec: &Record) -> crate::profile::Profile {
         let json = self.profile_json(&rec.profile).unwrap_or_default();
+        let json = crate::skill_offers::resolve_json(&mut self.state, &json).unwrap_or_default();
         let base = parse_profile(&json).0;
         apply_overlay(&base, &rec.overlay.clone().unwrap_or_default()).0
     }
@@ -896,6 +897,17 @@ impl<S: State, H: Host> Kernel<S, H> {
         let compiled = self.compiled_of(rec);
         let skills = compiled.skills.clone();
         Self::loop_from_profile(compiled, &skills)
+    }
+
+    /// Pin an adopted OpenAI skill at root admission, before the first drive.
+    pub(crate) fn seed_adopted_openai(
+        &mut self,
+        rec: &Record,
+        compiled: Profile,
+    ) -> Result<(), KernelError> {
+        let skills = compiled.skills.clone();
+        skill::save(&mut self.state, &rec.id, skills.clone())?;
+        self.loop_save(&rec.id, &Self::loop_from_profile(compiled, &skills))
     }
 
     pub(crate) fn loop_from_profile(compiled: Profile, skills: &[Skill]) -> LoopState {

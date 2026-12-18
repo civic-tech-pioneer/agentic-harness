@@ -51,6 +51,13 @@ pub enum AccessQuestion {
     Remove {
         profile: String,
     },
+    SkillStore {
+        name: String,
+        text: String,
+    },
+    SkillRemove {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +98,8 @@ pub struct ClientInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BoundStream {
-    stream: String,
-    connection: String,
+    pub(crate) stream: String,
+    pub(crate) connection: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +110,8 @@ pub(crate) enum Pending {
         profile: String,
         digest: String,
         rev: u32,
+        #[serde(default)]
+        skills: Vec<access::SkillPin>,
     },
     Store {
         profile: String,
@@ -115,6 +124,21 @@ pub(crate) enum Pending {
     Remove {
         profile: String,
         base: String,
+    },
+    SkillAdopt {
+        name: String,
+        offer: crate::skill_offers::OfferedSkill,
+        digest: String,
+        base: Option<String>,
+        connection: String,
+        lease_stream: String,
+        text: String,
+    },
+    SkillDelete {
+        name: String,
+        base: String,
+        connection: String,
+        lease_stream: String,
     },
 }
 
@@ -151,7 +175,9 @@ pub(crate) fn valid_profile_text(text: &str) -> bool {
         return false;
     }
     let (profile, problems) = parse_profile(text);
-    problems.is_empty() && grammar_problems(&profile).is_empty()
+    problems.is_empty()
+        && grammar_problems(&profile).is_empty()
+        && profile.skills.iter().all(|s| s.adopted.is_none())
 }
 /// Parse once while refusing duplicate keys at every depth. A duplicate cannot change what the
 /// manager says the participant allowed when a later parser picks a different occurrence.
@@ -486,10 +512,14 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         Ok(lease)
     }
-    pub(crate) fn question(&mut self, q: AccessQuestion, data: Pending) -> Result<(), KernelError> {
+    pub(crate) fn question(
+        &mut self,
+        q: AccessQuestion,
+        data: Pending,
+    ) -> Result<String, KernelError> {
         let mut ids = pending(&mut self.state);
-        if ids.len() >= 2 {
-            return Err(KernelError::Busy("2 profile questions".into()));
+        if ids.len() >= 4 {
+            return Err(KernelError::Busy("4 access questions".into()));
         }
         let stream = self
             .host
@@ -501,9 +531,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             &format!("stream/{stream}"),
             &serde_json::json!({"kind":"access"}),
         );
-        ids.push(stream);
+        ids.push(stream.clone());
         put(&mut self.state, "access-asks", &ids);
-        Ok(())
+        Ok(stream)
     }
     pub(crate) fn cancel_question(&mut self, stream: &str) {
         self.host.cancel_stream(stream);
@@ -647,6 +677,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         let _: Strict = serde_json::from_str(profile)
             .map_err(|_| refusal("profile", "invalid or duplicate JSON key"))?;
         let (parsed, problems) = parse_profile(profile);
+        let resolved = crate::skill_offers::resolve_json(&mut self.state, profile)?;
+        let checked = parse_profile(&resolved).0;
+        if !grammar_problems(&checked).is_empty() {
+            return Err(refusal("skills", "invalid adopted skill"));
+        }
         if !problems.is_empty() || !grammar_problems(&parsed).is_empty() {
             return Err(refusal("profile", "invalid profile"));
         }
@@ -721,6 +756,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 base,
             },
         )
+        .map(|_| ())
     }
     pub fn manage_clients(
         &mut self,
@@ -747,7 +783,27 @@ impl<S: State, H: Host> Kernel<S, H> {
                 .map(|entry| {
                     let standing = match index.iter().find(|p| p.name == entry.profile) {
                         Some(p) if p.stale => Standing::Stale,
-                        _ if access::holds(&entry, &index) => Standing::Current,
+                        _ if entry.skills.iter().any(|pin| {
+                            crate::skill_offers::index(&mut self.state).is_none_or(|rows| {
+                                rows.iter()
+                                    .find(|r| r.name == pin.name)
+                                    .is_none_or(|r| r.stale || r.gone)
+                            })
+                        }) =>
+                        {
+                            Standing::Stale
+                        }
+                        _ if access::holds(&entry, &index)
+                            && self
+                                .state
+                                .get(&format!("profile/{}", entry.profile))
+                                .and_then(|b| String::from_utf8(b).ok())
+                                .and_then(|raw| access::skill_pins(&mut self.state, &raw))
+                                .as_ref()
+                                == Some(&entry.skills) =>
+                        {
+                            Standing::Current
+                        }
                         _ => Standing::Changed,
                     };
                     Allowed {
@@ -819,10 +875,20 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         let digest = row.digest.clone();
         let rev = row.rev;
+        let raw_profile = self
+            .state
+            .get(&format!("profile/{profile}"))
+            .and_then(|b| String::from_utf8(b).ok())
+            .ok_or_else(|| refusal("profile", "unreadable profile"))?;
+        if access::digest(raw_profile.as_bytes()) != digest {
+            return Err(refusal("profile", "unreadable profile"));
+        }
+        let skills = access::skill_pins(&mut self.state, &raw_profile)
+            .ok_or_else(|| refusal("skills", "missing, stale, gone or unreadable adoption"))?;
         let entries = access::entries(&mut self.state, client).unwrap_or_default();
         if entries
             .iter()
-            .any(|e| e.profile == profile && access::holds(e, &index))
+            .any(|e| e.profile == profile && access::holds(e, &index) && e.skills == skills)
         {
             return Ok(());
         }
@@ -847,9 +913,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 _ => None,
             })
             .collect();
-        if questions.iter().any(|(_, q)| matches!(q, Some(Pending::Allow { client: c, profile: p, digest: d, rev: r }) if c == client && p == profile && d == &digest && *r == rev)) { return Ok(()); }
-        if ids.len() - old.len() >= 2 {
-            return Err(KernelError::Busy("2 profile questions".into()));
+        if questions.iter().any(|(_, q)| matches!(q, Some(Pending::Allow { client: c, profile: p, digest: d, rev: r, skills: ps }) if c == client && p == profile && d == &digest && *r == rev && ps == &skills)) { return Ok(()); }
+        if ids.len() - old.len() >= 4 {
+            return Err(KernelError::Busy("4 access questions".into()));
         }
         let reserved = questions
             .iter()
@@ -867,6 +933,9 @@ impl<S: State, H: Host> Kernel<S, H> {
             .and_then(|b| String::from_utf8(b).ok())
             .ok_or_else(|| refusal("profile", "no such profile"))?;
         let mut reach = reach(&text, Some(client))?;
+        for pin in &skills {
+            reach.push_str(&format!("\nSkill: {} {}", pin.name, pin.digest));
+        }
         if entries.iter().any(|e| e.profile == profile) {
             let old_fields: Option<BTreeMap<String, String>> = read(
                 &mut self.state,
@@ -882,9 +951,16 @@ impl<S: State, H: Host> Kernel<S, H> {
                     changed.join(", ")
                 ));
             }
-            if reach.len() > 4096 {
-                return Err(refusal("profile", "too wide to show"));
+            if entries
+                .iter()
+                .find(|e| e.profile == profile)
+                .is_some_and(|e| e.skills != skills)
+            {
+                reach.push_str("\nChanged: skills");
             }
+        }
+        if reach.len() > 4096 {
+            return Err(refusal("profile", "too wide to show"));
         }
         let stream = self
             .host
@@ -907,6 +983,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 profile: profile.into(),
                 digest,
                 rev,
+                skills,
             },
         );
         put(
@@ -947,7 +1024,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         else {
             return;
         };
+        if matches!(
+            question,
+            Pending::SkillAdopt { .. } | Pending::SkillDelete { .. }
+        ) {
+            self.skill_on_item(stream, question);
+            self.state.delete(&format!("access-ask/{stream}"));
+            return;
+        }
         match question {
+            Pending::SkillAdopt { .. } | Pending::SkillDelete { .. } => unreachable!(),
             Pending::Store {
                 profile,
                 digest,
@@ -955,6 +1041,9 @@ impl<S: State, H: Host> Kernel<S, H> {
                 text,
                 offer,
             } => {
+                if crate::skill_offers::resolve_json(&mut self.state, &text).is_err() {
+                    return;
+                }
                 let Some(mut index) = access::index_checked(&mut self.state) else {
                     return;
                 };
@@ -989,12 +1078,14 @@ impl<S: State, H: Host> Kernel<S, H> {
                     .state
                     .put(&format!("profile/{profile}"), text.into_bytes());
                 put(&mut self.state, "profiles", &index);
+                crate::skill_offers::refresh_uses(&mut self.state);
             }
             Pending::Allow {
                 client,
                 profile,
                 digest,
                 rev,
+                skills,
             } => {
                 let Some(index) = access::index_checked(&mut self.state) else {
                     return;
@@ -1011,6 +1102,11 @@ impl<S: State, H: Host> Kernel<S, H> {
                 if access::digest(&raw) != digest {
                     return;
                 }
+                if access::skill_pins(&mut self.state, &String::from_utf8_lossy(&raw)).as_ref()
+                    != Some(&skills)
+                {
+                    return;
+                }
                 let Some(fields) = String::from_utf8(raw).ok().and_then(|s| field_digests(&s))
                 else {
                     return;
@@ -1021,12 +1117,14 @@ impl<S: State, H: Host> Kernel<S, H> {
                         profile: profile.clone(),
                         digest,
                         rev,
+                        skills: skills.clone(),
                     };
                 } else if entries.len() < 64 {
                     entries.push(AccessEntry {
                         profile: profile.clone(),
                         digest,
                         rev,
+                        skills: skills.clone(),
                     });
                 } else {
                     return;
@@ -1054,6 +1152,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 index.remove(i);
                 self.state.delete(&format!("profile/{profile}"));
                 put(&mut self.state, "profiles", &index);
+                crate::skill_offers::refresh_uses(&mut self.state);
             }
         }
         self.state.delete(&format!("access-ask/{stream}"));
@@ -1343,6 +1442,7 @@ mod tests {
                 profile: format!("p{n}"),
                 digest: digest.clone(),
                 rev: 1,
+                skills: vec![],
             })
             .collect();
         put(&mut k.state, "access/local/c", &entries);
@@ -2085,6 +2185,7 @@ mod tests {
             profile: format!("p{n}"),
             digest: digest.clone(),
             rev: 1,
+            skills: vec![],
         };
         put(
             &mut k.state,
@@ -2120,6 +2221,7 @@ mod tests {
                     profile: format!("p{n}"),
                     digest: digest.clone(),
                     rev: 1,
+                    skills: vec![],
                 })
                 .collect::<Vec<_>>(),
         );
@@ -2129,16 +2231,17 @@ mod tests {
         assert!(k.state.get("access-fields/local/c/p63").is_some());
     }
 
-    // Mutant: `ids.len() >= 2` of `question`, or `ids.len() - old.len() >= 2` of `manage_allow`,
-    // removed or made `> 2`.
+    // The shared host cap is four questions, including skill changes.
     #[test]
-    fn ac7_a_third_profile_question_is_busy_and_asks_nothing() {
+    fn ac7_a_fifth_access_question_is_busy_and_asks_nothing() {
         let mut k = leased();
         k.manage_put_profile("page", "q", "{}").unwrap(); // t3
         k.manage_put_profile("page", "r", "{}").unwrap(); // t4
+        k.manage_put_profile("page", "s", "{}").unwrap(); // t5
+        k.manage_put_profile("page", "t", "{}").unwrap(); // t6
         let before = asks(&k);
         assert_eq!(
-            k.manage_put_profile("page", "s", "{}").unwrap_err().code(),
+            k.manage_put_profile("page", "u", "{}").unwrap_err().code(),
             "busy"
         );
         assert_eq!(
@@ -2150,7 +2253,7 @@ mod tests {
             "busy"
         );
         assert_eq!(asks(&k), before);
-        assert_eq!(pending(&mut k.state), vec!["t3", "t4"]);
+        assert_eq!(pending(&mut k.state), vec!["t3", "t4", "t5", "t6"]);
     }
 
     // Mutant: `| Pending::Remove { .. }` dropped from the `names_profile` match.
@@ -2340,6 +2443,7 @@ mod tests {
             profile: name.into(),
             digest,
             rev: index.iter().find(|r| r.name == name).unwrap().rev,
+            skills: vec![],
         };
         put(
             &mut k.state,

@@ -44,6 +44,12 @@ impl Guest for Factory {
     async fn change_offer() {
         mods::factoryoffers::api::change().await;
     }
+    async fn change_skill() {
+        mods::factoryoffers::api::change_skill().await;
+    }
+    async fn skill_ping() {
+        mods::skilloffers::api::ping().await;
+    }
     async fn badmode(mode: u8) {
         mods::badoffers::api::set_mode(mode).await;
     }

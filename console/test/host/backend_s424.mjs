@@ -13,14 +13,14 @@ import { ok } from "./c5_conformance.mjs";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const consoleDir = join(root, "console");
 const temp = mkdtempSync(join(tmpdir(), "backend-s424-"));
-const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
-// The host fixture isolates its build cache, while CI vendors the allowlist in
-// the invoking user's cache. Preserve that verified vendor before changing the
-// cache location; an explicit caller override still takes precedence.
+const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: process.env.WATANE_DEV_CACHE ?? join(temp, "cache") };
+// By default the host fixture isolates its build cache. A caller may reuse a
+// cache for local reruns; preserve an explicit verified vendor either way.
 const invokingVendor = join(process.env.WATANE_DEV_CACHE ?? join(homedir(), ".cache", "watane-dev"), "vendor");
 if (!env.WATANE_DEV_VENDOR && existsSync(invokingVendor)) env.WATANE_DEV_VENDOR = invokingVendor;
 const client = join(temp, "c5client");
 const agent = join(temp, "agent");
+const skilloffers = join(temp, "skilloffers");
 const script = join(temp, "responses.json");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const stage = (from, to) => cpSync(from, to, { recursive: true, filter: (path) => !path.split("/").some((part) => ["target", "logic.wasm", "node_modules"].includes(part)) });
@@ -54,6 +54,10 @@ const reply = (text) => ({ sse: [
   { raw: `data: ${JSON.stringify({ type: "response.output_item.done", item: { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text }] } })}\n\n` },
   { completed: { input_tokens: 12, output_tokens: 3 } },
 ] });
+const skillReply = { sse: [
+  { raw: `data: ${JSON.stringify({ type: "response.output_item.done", item: { type: "function_call", id: "fc_skill", call_id: "call_skill", name: "skill", arguments: '{"name":"writer"}' } })}\n\n` },
+  { completed: { input_tokens: 12, output_tokens: 3 } },
+] };
 const toolReply = { sse: [
   { raw: `data: ${JSON.stringify({ type: "response.output_item.done", item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "not_granted", arguments: "{}" } })}\n\n` },
   { completed: { input_tokens: 12, output_tokens: 3 } },
@@ -70,16 +74,27 @@ try {
   const kernelTarget = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel"))).target_directory;
   stage(join(root, "kernel", "wasm"), agent);
   stage(join(consoleDir, "test", "host", "c5client"), client);
+  stage(join(consoleDir, "test", "host", "skilloffers"), skilloffers);
   cpSync(join(kernelTarget, "wasm32-wasip2", "release", "agent_mod.wasm"), join(agent, "logic.wasm"));
   rmSync(join(agent, "ui"), { recursive: true, force: true });
   cpSync(join(root, "ui"), join(agent, "ui"), { recursive: true });
   dev(agent, "add", join(root, "provider"));
+  dev(skilloffers, "add", agent);
   dev(client, "add", agent);
+  // Keep the skill-only offerer in this served installation through a real nested call.
+  const clientWorld = join(client, "wit", "world.wit");
+  writeFileSync(clientWorld, readFileSync(clientWorld, "utf8")
+    .replace("  %list:", "  skill-ping: async func();\n  change-skilloffer: async func();\n  %list:")
+    .replace("  export api;", "  import mods:skilloffers/api@0.2.0;\n  export api;"));
+  const clientLogic = join(client, "logic", "src", "lib.rs");
+  writeFileSync(clientLogic, readFileSync(clientLogic, "utf8").replace("impl Guest for Client {",
+    "impl Guest for Client {\n    async fn skill_ping() { mods::skilloffers::api::ping().await; }\n    async fn change_skilloffer() { mods::skilloffers::api::change().await; }"));
+  dev(client, "add", skilloffers);
   cpSync(join(agent, "wit", "deps"), join(client, "wit", "deps"), { recursive: true });
   writeFileSync(script, JSON.stringify({ models: ["gpt-5"], replies: [
-    { "usage-limit": { resets_in_s: 4 } }, reply("resumed answer"), "stall", toolReply, reply("summary"),
+    { "usage-limit": { resets_in_s: 4 } }, reply("resumed answer"), "stall", toolReply, reply("summary"), skillReply, reply("skill finished"),
   ] }));
-  preview = dev(client, "serve", "--script", script, "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow");
+  preview = dev(client, "serve", "--script", script, "--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", "allow", "--skill-store-answer", "allow");
   const clientPage = await pageAt(browser, urlOf(preview, "c5client"));
   const manager = await pageAt(browser, new URL("manager/index.html", urlOf(preview, "agent")).href);
   await api(clientPage, "profiles");
@@ -123,6 +138,31 @@ try {
   assert.ok(cappedEntries.some((entry) => entry.kind === "message" && entry.body?.content?.some((block) => block.text === "summary")), "AGT-F-36: step cap requests one summary");
   assert.ok(cappedEntries.some((entry) => entry.kind === "turn" && entry.body?.stop?.limit === "model-steps"), "AGT-F-36: step cap stops the turn");
   console.log("PASS S424 backend OpenAI model-step cap and summary");
+  // s576_ac10_skill_offer_openai: real collect, app answer and exact OpenAI skill bytes.
+  const skillRows = ok(await call(manager, "skill-manage.skill-offers", { after: 0, max: 16 }), "skill offers");
+  const writer = skillRows.find((row) => row.name === "writer");
+  assert.ok(writer, `skill-only offerer linked: ${JSON.stringify(skillRows)}`);
+  const full = ok(await call(manager, "skill-manage.skill-offer-text", { offer: "writer", digest: writer.digest }), "skill text");
+  assert.equal(full.files[0].path, "SKILL.md");
+  assert.match(full.files[0].content, /Use short sentences/);
+  ok(await call(manager, "skill-manage.adopt-skill", { offer: "writer", digest: writer.digest, as: "my-writer" }), "adopt writer");
+  await until("writer adopted", async () => ok(await call(manager, "skill-manage.adopted-skills", { after: null, max: 16 }), "stored skills").some((row) => row.name === "my-writer"));
+  const skillProfile = JSON.stringify({ backend: "openai", model: "gpt-5", skills: [{ adopted: "my-writer" }], allow: ["skill"] });
+  ok(await call(manager, "manage.put-profile", { name: "writer-role", profile: skillProfile }), "store skill profile");
+  await until("writer role stored", async () => ok(await call(manager, "manage.profiles", { after: null, max: 64 }), "profiles").some((row) => row.name === "writer-role"));
+  assert.match(ok(await call(manager, "manage.profile", { name: "writer-role" }), "stored writer role"), /"adopted":"my-writer"/, "stored OpenAI role retains its adopted reference");
+  assert.ok(!(await api(clientPage, "profiles")).includes("writer-role"), "adoption grants no client access");
+  ok(await call(manager, "manage.allow", { client: "local/c5client", profile: "writer-role" }), "allow writer role");
+  await until("writer role allowed", async () => (await api(clientPage, "profiles")).includes("writer-role"));
+  const skillId = ok(await api(clientPage, "start", { key: "backend-skill", profile: "writer-role", overlay: "{}", input: '[{"type":"text","text":"write"}]' }), "start skill session");
+  ok(await api(clientPage, "drive", { session: skillId }), "drive skill session");
+  const skillPage = ok(await api(clientPage, "read", { session: skillId, after: 0, before: null, max: 256 }), "read skill session");
+  assert.match(JSON.stringify(skillPage.entries), /Use short sentences/, `AGT-F-2: skill tool returned the approved SKILL.md bytes: ${JSON.stringify(skillPage.entries)}`);
+  await api(clientPage, "change-skilloffer");
+  ok(await call(manager, "skill-manage.skill-offers", { after: 0, max: 16 }), "refresh changed skill offer");
+  assert.ok((await api(clientPage, "start", { key: "backend-skill-stale", profile: "writer-role", overlay: "{}", input: '[{"type":"text","text":"write"}]' })).err,
+    "AGT-F-2: changed skill refuses a new OpenAI session");
+  console.log("PASS AGT-F-2 skill OpenAI: approved bytes reached the skill tool");
   await spare.close(); await manager.close(); await clientPage.close();
 } catch (error) {
   const missing = error instanceof NotRun;

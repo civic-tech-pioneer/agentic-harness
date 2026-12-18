@@ -2,6 +2,8 @@
 
 use crate::exports::mods::agent::manage as m;
 use crate::exports::mods::agent::sessions as wit;
+use crate::exports::mods::agent::skill_manage as sm;
+use crate::mods::agent::skill_offers as so;
 use crate::watane::host::{agent_tools, claude_types};
 use agent_kernel::manage::{ClientInfo, Standing, StoredProfile};
 use agent_kernel::offers::OfferInfo;
@@ -1102,5 +1104,40 @@ mod tests {
         ] {
             assert_eq!(c(o).as_deref(), Some(n));
         }
+    }
+}
+
+pub fn stored_skill(s: agent_kernel::skill_offers::StoredSkill) -> sm::StoredSkill {
+    sm::StoredSkill {
+        name: s.name,
+        offer: s.offer,
+        digest: s.digest,
+        rev: s.rev,
+        bytes: s.bytes,
+        stale: s.stale,
+        gone: s.gone,
+    }
+}
+pub fn skill_offer_info(s: agent_kernel::skill_offers::SkillOfferInfo) -> sm::SkillOfferInfo {
+    sm::SkillOfferInfo {
+        name: s.name,
+        description: s.description,
+        digest: s.digest,
+        bytes: s.bytes,
+        adopted_as: s.adopted_as,
+    }
+}
+pub fn offered_skill(s: agent_kernel::skill_offers::OfferedSkill) -> so::OfferedSkill {
+    so::OfferedSkill {
+        name: s.name,
+        description: s.description,
+        files: s
+            .files
+            .into_iter()
+            .map(|f| so::SkillFile {
+                path: f.path,
+                content: f.content,
+            })
+            .collect(),
     }
 }

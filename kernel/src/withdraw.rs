@@ -264,6 +264,7 @@ mod tests {
                 profile: "p".into(),
                 digest,
                 rev: 1,
+                skills: vec![],
             }],
         );
         k.state
@@ -723,11 +724,13 @@ mod tests {
                     profile: "p".into(),
                     digest: digest.clone(),
                     rev: 1,
+                    skills: vec![],
                 },
                 AccessEntry {
                     profile: "q".into(),
                     digest: digest.clone(),
                     rev: 1,
+                    skills: vec![],
                 },
             ],
         );
@@ -738,6 +741,7 @@ mod tests {
                 profile: "p".into(),
                 digest: digest.clone(),
                 rev: 1,
+                skills: vec![],
             }],
         );
         k.state

@@ -43,9 +43,12 @@ pub enum SystemPrompt {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -473,7 +476,7 @@ pub(crate) fn skills(v: &Value, out: &mut Vec<Problem>) -> Vec<Skill> {
         };
         for k in m
             .keys()
-            .filter(|k| !["name", "files"].contains(&k.as_str()))
+            .filter(|k| !["name", "files", "adopted"].contains(&k.as_str()))
         {
             out.push(p(format!("{pre}.{k}"), "not a skill field"));
         }
@@ -497,7 +500,20 @@ pub(crate) fn skills(v: &Value, out: &mut Vec<Problem>) -> Vec<Skill> {
                 x,
             )),
         }
-        res.push(Skill { name, files });
+        let adopted = m
+            .get("adopted")
+            .and_then(|x| string(x, &format!("{pre}.adopted"), out));
+        if adopted.is_some() && (m.len() != 1 || !name.is_empty() || !files.is_empty()) {
+            out.push(p(
+                format!("{pre}.adopted"),
+                "an adopted reference has only adopted",
+            ));
+        }
+        res.push(Skill {
+            name,
+            files,
+            adopted,
+        });
     }
     res
 }
@@ -744,7 +760,7 @@ fn bad_path(path: &str) -> bool {
 
 /// Why the frontmatter of a `SKILL.md` is refused, if it has one that is not plainly
 /// `name:` and `description:` (4.1). Anything that might read as frontmatter must be strict.
-fn frontmatter_problem(text: &str) -> Option<String> {
+pub(crate) fn frontmatter_problem(text: &str) -> Option<String> {
     let rest = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     if !rest.starts_with("---") {
         return None;
@@ -934,6 +950,18 @@ pub fn grammar_problems(pr: &Profile) -> Vec<Problem> {
     let mut skill_names = std::collections::HashSet::new();
     for (i, s) in pr.skills.iter().enumerate() {
         let pre = format!("skills[{i}]");
+        if let Some(adopted) = &s.adopted {
+            if !slug_ok(adopted) {
+                o.push(p(format!("{pre}.adopted"), "invalid adopted skill name"));
+            }
+            if !s.name.is_empty() || !s.files.is_empty() {
+                o.push(p(
+                    format!("{pre}.adopted"),
+                    "an adopted reference has no inline fields",
+                ));
+            }
+            continue;
+        }
         if !skill_names.insert(s.name.as_str()) {
             o.push(p(
                 format!("{pre}.name"),

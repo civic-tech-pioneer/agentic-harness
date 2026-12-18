@@ -5,6 +5,7 @@
 wit_bindgen::generate!({ world: "factoryoffers", path: "../wit", generate_all });
 
 use exports::mods::agent::offers::{Guest as Offers, OfferedProfile};
+use exports::mods::agent::skill_offers::{Guest as SkillOffers, OfferedSkill, SkillFile};
 use exports::mods::factoryoffers::api::Guest;
 use watane::host::state;
 
@@ -36,5 +37,21 @@ impl Offers for Factory {
 impl Guest for Factory {
     async fn change() {
         let _ = state::put("changed", b"1");
+    }
+    async fn change_skill() {
+        let _ = state::put("skill-changed", b"1");
+    }
+}
+
+impl SkillOffers for Factory {
+    async fn skills() -> Result<Vec<OfferedSkill>, watane::host::refusal::Code> {
+        let changed = state::get("skill-changed").is_ok_and(|v| v.is_some());
+        let content = if changed {
+            "---\nname: research\ndescription: Find sources\n---\nChanged skill content.\n"
+        } else {
+            "---\nname: research\ndescription: Find sources\n---\nOriginal skill content.\n"
+        };
+        Ok(vec![OfferedSkill { name: "research".into(), description: "Find sources".into(),
+            files: vec![SkillFile { path: "SKILL.md".into(), content: content.into() }] }])
     }
 }

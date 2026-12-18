@@ -19,6 +19,7 @@ const agent = join(temp, "agent");
 const client = join(temp, "factory");
 const offers = join(temp, "factoryoffers");
 const bad = join(temp, "badoffers");
+const skillonly = join(temp, "skilloffers");
 const env = { ...process.env, WATANE_HOME: join(temp, "home"), WATANE_DEV_CACHE: join(temp, "cache") };
 const CLIENT = "local/factory";
 const EDITED = `{"backend":"claude","tools":["Read","Edit","Grep"],"deny":["Read(./secrets/**)"]}`;
@@ -42,7 +43,8 @@ async function until(what, f, ms = 15_000) {
 }
 
 let browser, preview, started = false;
-const answers = (access) => ["--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", access];
+const answers = (access) => ["--profile-manager-answer", "allow", "--profile-change-answer", "allow", "--profile-access-answer", access,
+  "--skill-store-answer", "allow", "--skill-remove-answer", "allow"];
 function serve(access) {
   preview = dev(client, "serve", ...answers(access));
   started = true;
@@ -69,6 +71,7 @@ try {
   stage(join(consoleDir, "test", "host", "factoryclient"), client);
   stage(join(consoleDir, "test", "host", "factoryoffers"), offers);
   stage(join(consoleDir, "test", "host", "badoffers"), bad);
+  stage(join(consoleDir, "test", "host", "skilloffers"), skillonly);
   run("cargo", ["build", "--release", "--target", "wasm32-wasip2", "-p", "agent-mod"], join(root, "kernel"));
   const { target_directory } = JSON.parse(run("cargo", ["metadata", "--no-deps", "--format-version", "1"], join(root, "kernel")));
   cpSync(join(target_directory, "wasm32-wasip2", "release", "agent_mod.wasm"), join(agent, "logic.wasm"));
@@ -78,10 +81,13 @@ try {
   dev(agent, "add", join(root, "provider"));
   dev(offers, "add", agent);
   dev(bad, "add", agent);
+  dev(skillonly, "add", agent);
   execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), offers], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
+  execFileSync("python3", [join(root, "kernel", "wasm", "tests", "offers-conformance.py"), skillonly], { cwd: root, env, stdio: "inherit", timeout: 900_000 });
   dev(client, "add", agent);
   dev(client, "add", offers);
   dev(client, "add", bad);
+  dev(client, "add", skillonly);
 
   // Step 1 (access questions refused): the factory lists nothing; she opens the manager, adopts both offers, refuses "reviewer".
   let urls = serve("deny");
@@ -182,6 +188,41 @@ try {
     (await api("turn", { session: first })).ok?.includes("idle") && (await api("turn", { session: second })).ok?.includes("idle"));
   console.log("PASS AGT-J7 6: adopted and allowed again; the earlier session stays refused");
 
+  // s576_ac9_skill_offer_claude: full review, skill consent, profile reference, changed-offer refusal.
+  const skillOffer = manager.locator('li[data-skill-offer="research"]');
+  await skillOffer.waitFor();
+  assert.doesNotMatch(await skillOffer.textContent(), /factoryoffers|local\//, "AGT-F-2: no skill source label");
+  assert.equal(await skillOffer.getByRole("button", { name: "Adopt skill" }).isDisabled(), true);
+  await skillOffer.getByRole("button", { name: "View skill" }).click();
+  await manager.locator("pre.wm-offer-text").getByText("Original skill content.", { exact: false }).waitFor();
+  await skillOffer.getByLabel("Adopt skill research as").fill("mine");
+  await skillOffer.getByRole("button", { name: "Adopt skill" }).click();
+  await until("skill adopted", async () => { await refresh(); return (await manager.locator('li[data-skill="mine"]').count()) === 1; });
+  const skillProfile = '{"backend":"claude","skills":[{"adopted":"mine"}]}';
+  const putSkillProfile = await manager.evaluate((profile) => window.watane.call("manage.put-profile", { name: "skill-claude", profile }), skillProfile);
+  assert.ok(putSkillProfile.ok, `skill profile proposal: ${JSON.stringify(putSkillProfile)}`);
+  await until("skill profile stored", async () => { await refresh(); return (await stored("skill-claude").count()) === 1; });
+  refused(await start("skill-before-allow", "skill-claude"), "this client may not use this profile");
+  await allow("skill-claude");
+  await until("skill profile allowed", async () => (await profiles()).includes("skill-claude"));
+  const skillSession = (await start("skill-1", "skill-claude")).ok;
+  assert.ok(skillSession, "Claude starts with the approved skill");
+  await api("change-skill"); await refresh();
+  await manager.locator('li[data-skill="mine"]').getByText("offer changed").waitFor();
+  refused(await start("skill-stale", "skill-claude"), "skill");
+  assert.ok((await api("say", { session: skillSession, key: "skill-next", input: "more" })).err, "stale skill refuses old session new work");
+  const changedOffer = manager.locator('li[data-skill-offer="research"]');
+  await changedOffer.getByRole("button", { name: "View skill" }).click();
+  await manager.locator("pre.wm-offer-text").getByText("Changed skill content.", { exact: false }).waitFor();
+  await changedOffer.getByLabel("Adopt skill research as").fill("mine");
+  await changedOffer.getByRole("button", { name: "Adopt skill" }).click();
+  await until("skill readopted", async () => { await refresh(); return (await manager.locator('li[data-skill="mine"]').getByText("offer changed").count()) === 0; });
+  await allow("skill-claude");
+  await until("skill profile reallowed", async () => (await profiles()).includes("skill-claude"));
+  assert.ok((await api("say", { session: skillSession, key: "skill-again", input: "more" })).err, "old skill revision stays pinned");
+  await api("cancel", { session: skillSession });
+  console.log("PASS AGT-F-2 skill Claude: full review, adoption, stale refusal, readoption and pin");
+
   // Step 5: she edits it (a deny rule); hers now, no longer linked; refused until she allows the edit.
   await stored("implementer").getByRole("button", { name: "implementer" }).click();
   await manager.getByText("Profile implementer").waitFor();
@@ -204,7 +245,7 @@ try {
   await manager.close();
   await until("third turn stopped", async () => (await api("turn", { session: third })).ok?.includes("idle"), 20_000);
   assert.ok((await api("say", { session: third, key: "k8", input: "more" })).err, "the stopped session's next input is refused");
-  assert.deepEqual(await profiles(), []);
+  assert.deepEqual(await profiles(), ["skill-claude"], "withdrawing implementer keeps the separately allowed skill profile");
 
   // Step 7: with the lease gone, a page reads no profile.
   manager = await browser.newPage();

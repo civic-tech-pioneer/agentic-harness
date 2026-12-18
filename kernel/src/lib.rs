@@ -21,6 +21,7 @@ pub mod record;
 pub mod refuse;
 pub mod rules;
 pub mod sessions;
+pub mod skill_offers;
 pub mod state;
 pub mod transcript;
 pub mod withdraw;

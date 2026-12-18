@@ -65,7 +65,12 @@ impl<S: State, H: Host> Kernel<S, H> {
             });
         }
         let model = parsed.model.unwrap_or_else(|| "default".to_string());
-        out.extend(check(&json, overlay, backend, &model, None));
+        let resolved = match crate::skill_offers::resolve_json(&mut self.state, &json) {
+            Ok(value) => value,
+            Err(crate::error::KernelError::Refused(r)) => return r,
+            Err(_) => return one("skills", "unreadable adopted skill"),
+        };
+        out.extend(check(&resolved, overlay, backend, &model, None));
         out
     }
 
@@ -73,26 +78,34 @@ impl<S: State, H: Host> Kernel<S, H> {
     /// 64; reads `access/<caller>` and at most 64 `profile/` keys.
     pub fn profiles(&mut self, caller: &str) -> Vec<ProfileInfo> {
         self.register_client(caller);
-        let names: Vec<String> = match access::entries(&mut self.state, caller) {
-            Some(entries) => {
-                let index = access::index(&mut self.state);
-                entries
-                    .into_iter()
-                    .filter(|e| access::holds(e, &index))
-                    .map(|e| e.profile)
-                    .collect()
-            }
-            None if self.may_use(caller, "scratch") => vec!["scratch".to_string()],
-            None => Vec::new(),
-        };
+        let entries = access::entries(&mut self.state, caller);
+        let scratch = entries.is_none() && self.may_use(caller, "scratch");
+        let index = entries.as_ref().map(|_| access::index(&mut self.state));
         let mut out = Vec::new();
-        for name in names.into_iter().take(MAX_PROFILES) {
-            let Some(json) = self.profile_json(&name) else {
+        if scratch {
+            let p = parse_profile(&self.profile_json("scratch").unwrap()).0;
+            out.push(ProfileInfo {
+                name: "scratch".into(),
+                backend: p.backend.unwrap_or_else(|| "claude".into()),
+                model: p.model,
+            });
+        }
+        for entry in entries.into_iter().flatten().take(MAX_PROFILES) {
+            if !access::holds(&entry, index.as_deref().unwrap_or(&[])) {
+                continue;
+            }
+            let Some(json) = self.profile_json(&entry.profile) else {
                 continue;
             };
+            if access::digest(json.as_bytes()) != entry.digest
+                || (!entry.skills.is_empty()
+                    && access::skill_pins(&mut self.state, &json).as_ref() != Some(&entry.skills))
+            {
+                continue;
+            }
             let p = parse_profile(&json).0;
             out.push(ProfileInfo {
-                name,
+                name: entry.profile,
                 backend: p.backend.unwrap_or_else(|| "claude".to_string()),
                 model: p.model,
             });

@@ -170,3 +170,53 @@ pub(crate) fn delete<S: State>(state: &mut Metered<S>, id: &str) {
     }
     state.delete_uncharged(&index_key(id));
 }
+
+#[cfg(test)]
+mod s576_tests {
+    use super::*;
+    use crate::profile::parse_profile;
+    use crate::state::MemState;
+    #[test]
+    fn s576_ac7_approved_skill_snapshot_is_exact_and_child_cannot_widen() {
+        let original = "---\nname: writer\ndescription: Write clearly\n---\nUse short sentences.\n";
+        let profile = serde_json::json!({"backend":"openai","model":"gpt-5","delegates":["child"],
+            "skills":[{"name":"writer","files":{"SKILL.md":original}}]})
+        .to_string();
+        let root = parse_profile(&profile).0;
+        let mut state = MemState::new();
+        save(&mut state, "root", root.skills.clone()).unwrap();
+        assert_eq!(
+            read(&mut state, "root", "writer").as_deref(),
+            Some(original)
+        ); // AGT-F-2: exact pinned bytes reach the skill tool
+        let pins = revisions(&mut state, "root");
+        let child = serde_json::json!({"backend":"openai","model":"gpt-5",
+            "skills":[{"name":"writer","files":{"SKILL.md":original}}]})
+        .to_string();
+        assert!(crate::delegation::admit_with_skills(
+            &root,
+            "gpt-5",
+            false,
+            0,
+            "child",
+            |_| Some(child.clone()),
+            |skill| revision(skill)
+                .as_ref()
+                .is_some_and(|d| pins.get(&skill.name) == Some(d))
+        )
+        .is_ok());
+        let altered = child.replace("Use short sentences.", "Use long sentences.");
+        assert!(crate::delegation::admit_with_skills(
+            &root,
+            "gpt-5",
+            false,
+            0,
+            "child",
+            |_| Some(altered),
+            |skill| revision(skill)
+                .as_ref()
+                .is_some_and(|d| pins.get(&skill.name) == Some(d))
+        )
+        .is_err());
+    }
+}

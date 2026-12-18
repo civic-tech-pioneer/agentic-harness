@@ -1,10 +1,10 @@
 //! The glue: the crate's `Host` and `State` over host 19's imports, and the exports (AC4-AC6).
 //! Each call builds a `Kernel` over the imports, runs the one crate call, and maps the result.
 
-use crate::exports::mods::agent::{manage, owner_reader, sessions};
+use crate::exports::mods::agent::{manage, owner_reader, sessions, skill_manage};
 use crate::exports::watane::host::timer_sink;
 use crate::map;
-use crate::mods::agent::offers;
+use crate::mods::agent::{offers, skill_offers};
 use crate::mods::claude_code::sessions as provider;
 use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{Fields, Method, Request as HttpRequest, Response, Scheme};
@@ -542,6 +542,7 @@ struct WitHost {
     access: AccessMode,
     effect_error: Option<String>,
     offered_profiles: Vec<agent_kernel::manage::OfferedProfile>,
+    offered_skills: Vec<agent_kernel::skill_offers::OfferedSkill>,
 }
 
 impl Default for WitHost {
@@ -550,6 +551,7 @@ impl Default for WitHost {
             access: AccessMode::Unavailable,
             effect_error: None,
             offered_profiles: Vec::new(),
+            offered_skills: Vec::new(),
         }
     }
 }
@@ -614,6 +616,9 @@ impl Host for WitHost {
     }
     fn offers_profiles(&mut self) -> Vec<agent_kernel::manage::OfferedProfile> {
         self.offered_profiles.clone()
+    }
+    fn offers_skills(&mut self) -> Result<Vec<agent_kernel::skill_offers::OfferedSkill>, String> {
+        Ok(self.offered_skills.clone())
     }
     fn request(&mut self, request: Request) {
         if self.is_probe() {
@@ -708,6 +713,48 @@ async fn collect_offers() -> Result<Vec<agent_kernel::manage::OfferedProfile>, K
     Ok(offered)
 }
 
+async fn collect_skills() -> Result<Vec<agent_kernel::skill_offers::OfferedSkill>, KernelError> {
+    run(|k| k.adopted_skills(&me(), None, 1).map(|_| ()))?;
+    collect_skills_for_answer().await
+}
+async fn collect_skills_for_answer(
+) -> Result<Vec<agent_kernel::skill_offers::OfferedSkill>, KernelError> {
+    skill_offers::skills()
+        .await
+        .map_err(|code| {
+            KernelError::Backend(format!("skill offers collect: {}", refusal_name(code)))
+        })
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|o| agent_kernel::skill_offers::OfferedSkill {
+                    name: o.name,
+                    description: o.description,
+                    files: o
+                        .files
+                        .into_iter()
+                        .map(|f| agent_kernel::skill_offers::SkillFile {
+                            path: f.path,
+                            content: f.content,
+                        })
+                        .collect(),
+                })
+                .collect()
+        })
+}
+async fn run_skills<T>(
+    f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+) -> Result<T, KernelError> {
+    let offered_skills = collect_skills().await?;
+    run_with_host(
+        WitHost {
+            offered_skills,
+            ..WitHost::default()
+        },
+        f,
+    )
+}
+
 async fn run_offers<T>(
     f: impl FnOnce(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
@@ -732,6 +779,8 @@ fn access_question(q: agent_kernel::manage::AccessQuestion) -> agent_access::Que
         } => agent_access::Question::Allow((client, profile, reach)),
         Q::Store { profile, text } => agent_access::Question::Store((profile, text)),
         Q::Remove { profile } => agent_access::Question::Remove(profile),
+        Q::SkillStore { name, text } => agent_access::Question::SkillStore((name, text)),
+        Q::SkillRemove { name } => agent_access::Question::SkillRemove(name),
     }
 }
 
@@ -753,24 +802,34 @@ fn access_error(error: agent_access::AccessError) -> KernelError {
 async fn run_access<T>(
     f: impl Fn(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
 ) -> Result<T, KernelError> {
-    run_access_with_offers(f, Vec::new()).await
+    run_access_with_collections(f, Vec::new(), Vec::new()).await
 }
 
 async fn run_access_with_offers<T>(
     f: impl Fn(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
     offered_profiles: Vec<agent_kernel::manage::OfferedProfile>,
 ) -> Result<T, KernelError> {
+    run_access_with_collections(f, offered_profiles, Vec::new()).await
+}
+
+async fn run_access_with_collections<T>(
+    f: impl Fn(&mut CallKernel<WitState, WitHost>) -> Result<T, KernelError>,
+    offered_profiles: Vec<agent_kernel::manage::OfferedProfile>,
+    offered_skills: Vec<agent_kernel::skill_offers::OfferedSkill>,
+) -> Result<T, KernelError> {
     let captured = Rc::new(RefCell::new(None));
     let probe = WitHost {
         access: AccessMode::Probe(captured.clone()),
         effect_error: None,
         offered_profiles: offered_profiles.clone(),
+        offered_skills: offered_skills.clone(),
     };
     let (_, _, _) = call::run(WitState::preview(), probe, &f);
     let question = captured.borrow_mut().take();
     let Some(question) = question else {
         let host = WitHost {
             offered_profiles,
+            offered_skills,
             ..WitHost::default()
         };
         return run_with_host(host, f);
@@ -787,6 +846,7 @@ async fn run_access_with_offers<T>(
         access: AccessMode::Granted(question, id.clone()),
         effect_error: None,
         offered_profiles,
+        offered_skills,
     };
     let (result, _, host) = call::run(WitState::default(), host, f);
     let result = match host.effect_error {
@@ -803,10 +863,25 @@ async fn run_access_with_offers<T>(
                 async {
                     while let Some(bytes) = reader.next().await {
                         if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                            let _ = run(|k| {
-                                k.manage_on_item(&id, &value);
-                                Ok(())
-                            });
+                            let skill_pending =
+                                run(|k| Ok(k.pending_skill_question(&id))).unwrap_or(false);
+                            let current_skills = if skill_pending
+                                && value == serde_json::json!({"type":"granted"})
+                            {
+                                collect_skills_for_answer().await.unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = run_with_host(
+                                WitHost {
+                                    offered_skills: current_skills,
+                                    ..WitHost::default()
+                                },
+                                |k| {
+                                    k.manage_on_item(&id, &value);
+                                    Ok(())
+                                },
+                            );
                         }
                     }
                 },
@@ -2303,6 +2378,54 @@ impl manage::Guest for Export {
     async fn adopt(offer: String, digest: String, as_: String) -> Result<String, sessions::Error> {
         let offered = collect_offers().await.map_err(map::error)?;
         run_access_with_offers(|k| k.manage_adopt(&me(), &offer, &digest, &as_), offered)
+            .await
+            .map_err(map::error)
+    }
+}
+
+impl skill_manage::Guest for Export {
+    async fn adopted_skills(
+        after: Option<String>,
+        max: u32,
+    ) -> Result<Vec<skill_manage::StoredSkill>, sessions::Error> {
+        run(|k| k.adopted_skills(&me(), after.as_deref(), max))
+            .map(|v| v.into_iter().map(map::stored_skill).collect())
+            .map_err(map::error)
+    }
+    async fn skill_offers(
+        after: u32,
+        max: u32,
+    ) -> Result<Vec<skill_manage::SkillOfferInfo>, sessions::Error> {
+        run_skills(|k| k.manage_skill_offers(&me(), after, max))
+            .await
+            .map(|v| v.into_iter().map(map::skill_offer_info).collect())
+            .map_err(map::error)
+    }
+    async fn skill_offer_text(
+        offer: String,
+        digest: String,
+    ) -> Result<skill_manage::OfferedSkill, sessions::Error> {
+        run_skills(|k| k.manage_skill_offer_text(&me(), &offer, &digest))
+            .await
+            .map(map::offered_skill)
+            .map_err(map::error)
+    }
+    async fn adopt_skill(
+        offer: String,
+        digest: String,
+        as_: String,
+    ) -> Result<String, sessions::Error> {
+        let offered = collect_skills().await.map_err(map::error)?;
+        run_access_with_collections(
+            |k| k.manage_adopt_skill(&me(), &offer, &digest, &as_),
+            Vec::new(),
+            offered,
+        )
+        .await
+        .map_err(map::error)
+    }
+    async fn delete_skill(name: String) -> Result<(), sessions::Error> {
+        run_access(|k| k.manage_delete_skill(&me(), &name))
             .await
             .map_err(map::error)
     }

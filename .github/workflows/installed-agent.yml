@@ -21,8 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: civic-tech-pioneer/watane
-          # Watane v0.1.5-rc.10 supplies the async offers collect and host 0.2.0.
-          ref: 7c02128abfe1367719f458d3abe44b42cb4a28c7 # Watane v0.1.5-rc.10
+          # Watane v0.2.0-rc.2 supplies the async offers collect and host 0.2.0.
+          ref: bc2ccb1e8f85a65983dc60efa5cf3a1faef11b09 # Watane v0.2.0-rc.2
           path: work/watane
           persist-credentials: false
       - name: Install desktop libraries for the release app

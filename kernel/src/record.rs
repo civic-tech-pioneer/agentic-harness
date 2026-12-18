@@ -193,6 +193,8 @@ pub struct Record {
     /// Exact stored bytes of the root profile allowed at start (9.10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_pins: Vec<crate::access::SkillPin>,
     pub backend: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,6 +271,7 @@ impl Default for Record {
             key: String::new(),
             profile: String::new(),
             profile_digest: None,
+            skill_pins: Vec::new(),
             backend: String::new(),
             title: String::new(),
             handle: None,

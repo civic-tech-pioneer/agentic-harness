@@ -117,6 +117,10 @@ impl<S: State + TryState, H: Host> Host for CallHost<S, H> {
         }
         self.inner.offers_profiles()
     }
+    fn offers_skills(&mut self) -> Result<Vec<crate::skill_offers::OfferedSkill>, String> {
+        self.fence().map_err(|error| format!("state: {error:?}"))?;
+        self.inner.offers_skills()
+    }
     fn request(&mut self, r: Request) {
         if self.fence().is_err() {
             return;
@@ -246,6 +250,25 @@ mod fallible_tests {
     use super::*;
     use crate::sessions::FakeHost;
     use crate::state::{MemState, StateError, TryState};
+
+    #[test]
+    fn s576_ac7_call_host_forwards_skill_collect() {
+        let host = FakeHost {
+            offered_skills: vec![crate::skill_offers::OfferedSkill {
+                name: "research".into(),
+                description: "Find sources".into(),
+                files: vec![crate::skill_offers::SkillFile {
+                    path: "SKILL.md".into(),
+                    content: "---\nname: research\ndescription: Find sources\n---\nRead.\n".into(),
+                }],
+            }],
+            ..FakeHost::default()
+        };
+        let (result, _, _) = run(MemState::new(), host, |k| {
+            Ok(k.host.offers_skills().unwrap().len())
+        });
+        assert_eq!(result.unwrap(), 1);
+    }
 
     #[derive(Default)]
     struct LatchedRead {
