@@ -28,6 +28,17 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S587: upkeep: pin AGT-F-26 and AGT-F-36, and the open review polish (#300, #381, #377, #374, #320, #291, #280)
+Sketched 2026-12-18 (Deputy Scissors). Upkeep lane (no slice in flight here; the main line's open ids, #311, #301 and #267, wait on joined watane app/host journeys, which go through /decompose). Core first, then polish. Builder Codex, reviewer Claude; no adversary (no boundary changes; #377's defence-in-depth note is a test or a 14 line, never a new check without a ruling).
+1. A test names AGT-F-26 and one names AGT-F-36 for each part of them it checks; each part with no behaviour behind it is reported on #300 and goes back to the main line as a `requirement` issue (#300, core).
+2. Each test the issues ask for exists and passes: the two-turn usage test (#374 P1.2), the role_stop detached interrupt write, the P2.6/P2.7 and single `sessions.drive` tests (#320), the `Quota`/`Backend` mapping pins (#291 P3.2), the release script's Pages-link signing and real negations (#280 P1.1, P1.2), the S576 pins and the two surviving hand mutants (#381 P2.2, P2.3).
+3. The slow kernel set is green: S35 `synced.writing` asserts the delta-only limit of TECHNICAL 9, or stays ignored with a reason naming it (#291).
+4. `factory/release.sh` names each argument error it refuses, and checks the site's origin before signing (#280 P1.3 to P1.6); the console's re-allow note and the refusal's named cause are right (#381 P2.5, P2.6; #320 P3.5).
+5. design/TECHNICAL.md carries the accepted risks these issues record (S576 R2.1, S423 R1.1 to R1.3 in 17, the #374 wording, 9.3 keeps the queue) and the doc lines they name; each item of each issue is done, or ruled out on the issue with why.
+- Touches: `kernel/` (tests, `map.rs`, `role_stop.rs`, `component.rs`), `console/` tests and messages, `factory/release.sh`, `factory/regress_A2_release.sh`, `design/TECHNICAL.md` (9, 14, 17).
+- Leaves out: the main-line ids of #311, #301 and #267. No test is ignored or retried to pass, but for #291's named limit.
+- Fixes #300 only if every part of AGT-F-26 and AGT-F-36 is built (else Refs and a comment), and each polish issue it finishes.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
@@ -51,6 +62,7 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-18 (Deputy Scissors) S587 sketched without its own spec-check: an upkeep slice of tests, polish and accepted-risk lines already ruled at merge; it changes no requirement. Undo: run spec-check on design/ before S587 round 1.
 - 2026-12-18 (Deputy Scissors) S575 merged on r3 approve (r1 5/8, r2 1/7, r3 0/6; adversary HELD). Accepted: R2.1, one offerer's skill answer over 4 MiB makes every skill collect a backend error (only approved bytes run; in 9.10 and 14). Ruled, not accepted: R3.1 (pre-S576 Claude sessions with an inline skill stop after upgrade) goes into S576 as outcome 5; the user-sim's one rejection was this point.
 - 2026-12-18 (Deputy Scissors) S575 sketched without its own spec-check: it is the design slice for 9.2/9.10, whose first job is reading those sections against FUNCTIONAL; S576 waits on it. Undo: run spec-check on design/ before S575 round 1.
 - 2026-12-16 (Deputy Paper) S560 merged on r1 approve 0/7 with user-sim REJECTED (1): the rejection was the PR body's claim that #280 is done; the deputy corrected the body (behaviour outcome ACCEPTED). Accepted R1.1, R1.2 (#371 records them in TECHNICAL 9.8, 9.7). Undo: #371.
