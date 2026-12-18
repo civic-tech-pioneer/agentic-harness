@@ -1156,7 +1156,7 @@ wire") are this JSON; the entry has no `activity`.
   replacement starts; cancel before `drive_begin` leaves the key pending.
   A replacement is a new pending numbered turn; the owner starts it with `drive`. A late provider
   event for the ended turn is discarded by turn number and boot-scoped
-  routing token. `cancel` also cancels children and keeps the pending input queue for `unqueue` or `delete`.
+  routing token. `cancel` also cancels children and drops their queued inputs; the session's own pending input queue stays for `unqueue` or `delete`.
   `delete` removes the record, entries, queue and wire history but keeps
   idempotency keys; it signals the controller before freeing state. A failed
   delete has no effect. If a provider event pipe closes while the turn is
@@ -2330,7 +2330,7 @@ escaping can be dropped after the question is asked; its grant then changes
 nothing (14, accepted limit).
 
 `delete-skill(name)` is an async proposal worker. It verifies the local
-adoption exists and its `uses` list is empty; a profile using it gives
+adoption exists and scans stored profiles for references, refusing deletion on unreadable profile data; a profile using it gives
 `refused {field: "skill"}`. Without the host's skill consent case, the
 proposal returns `backend` and writes no deletion. It then commits a
 `kind: skill-delete` intent with the local name and base digest. It proposes
@@ -2338,7 +2338,7 @@ a `skill-remove` question and returns after the proposal receipt is
 committed; its WIT `result<_, error>` has no question id, as
 `manage.delete-profile` does. The same host stream, connection, lease,
 pending-intent and base-digest checks apply. At grant the worker rereads
-`uses` and refuses deletion if a profile was stored meanwhile. A granted
+stored profiles and refuses deletion if a profile was stored meanwhile. A granted
 delete removes `adopted/<name>` and its index row together. A local name
 may later be reused; `rev` starts at 1 again. A pending adoption that
 compares only the base digest may apply after a delete and recreation of
@@ -2602,7 +2602,7 @@ returns `session-limit`; other causes retain their existing mappings.
 | `destination`, `forbidden-header`, `too-large`, `no-app`, `no-account` | accounts | 5 (`no-account`: no judge key entered) |
 | `not-granted`, `unknown-handle`, `unknown-tool` | agent-tools | 6 |
 | `too-many`, `bad-id`, `bad-delay` | timers | 7 (`bad-delay`: a delay over 30 days) |
-| `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` and `skill-manage` (9.10) use the same codes: `not-owner` for any caller but `page`; `skill-manage` uses `refused` fields `offer`, `as` and `skill` and `too-large` for an oversized summary |
+| `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` and `skill-manage` (9.10) use the same codes: `not-owner` for any caller but `page`; `skill-manage` uses `refused` fields `offer`, `as`, `skill` and `skills` (unreadable index), and `too-large` for an oversized summary |
 | `not-page`, `no-mod`, `too-large`, `too-many` | agent-access | 2.1, 9.10 |
 | `not-owner`, `not-direct` | providers | 2.2, 10 (`not-owner`: the caller is not the kernel) |
 | `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused` or `failed` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present; a checked-provider host `say` error maps to `failed` with `say:` detail unless the host reports `Gone` (cause `gone`) or a consent refusal (cause `consent-refused`) |
@@ -3519,6 +3519,8 @@ link and `--site` before building or signing. For example, use
 https://civic-tech-pioneer.github.io/watane-apps/` for the public Pages channel.
 The script does not check that the named repository serves the requested site;
 the repository must already have Pages (or equivalent site hosting) enabled.
+The origin fetch URL can differ from its push URL, including through `pushInsteadOf`; the script pins the publisher key but does not check the effective push URL.
+The origin check requires the exact HTTPS GitHub URL and refuses an SSH URL for the same repository; this fails closed.
 A rerun after changing `--site` can report the new link for a version signed
 under the old site. The publisher key stays the same, but confirm the signed
 version and site before publishing again.

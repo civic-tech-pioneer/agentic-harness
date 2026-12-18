@@ -178,6 +178,16 @@ if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_R
 grep -Fq 're-point origin or remove dist/site/.git' "$case_dir/err"
 if grep -q 'dev publish' "$TEST_LOG"; then exit 1; fi
 unset TEST_ORIGIN
+# A site checkout represented by a .git file is still checked.
+rm -rf "$case_dir/home/dist/site/.git"
+: > "$case_dir/home/dist/site/.git"
+export TEST_ORIGIN=https://github.com/other/site.git
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq 'does not match' "$case_dir/err"
+if grep -q 'dev publish' "$TEST_LOG"; then exit 1; fi
+rm -f "$case_dir/home/dist/site/.git"
+unset TEST_ORIGIN
 # ac2: a mismatch is named and refused before any signing or build.
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://other.example/ > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
@@ -212,6 +222,11 @@ if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo --site "
 grep -Fq 'Usage:' "$case_dir/err"
 test ! -s "$TEST_LOG"
 unset TEST_REPO
+# The raw default site mismatch explains how to select the channel's site.
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq -- "--repo <owner/name> --site $pages_site" "$case_dir/err"
+if grep -q 'dev publish' "$TEST_LOG"; then exit 1; fi
 for args in 'bad' "watane:$key@http://example.test/"; do
   : > "$TEST_LOG"
   if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$args" > "$case_dir/out" 2>/dev/null; then exit 1; fi

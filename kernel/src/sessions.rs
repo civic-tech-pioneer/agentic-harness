@@ -2427,7 +2427,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         {
             if let Some(raw) = self.profile_json(profile) {
                 if let Err(e) = crate::skill_offers::resolve_json(&mut self.state, &raw) {
-                    return e;
+                    return if owner == "page" {
+                        e
+                    } else {
+                        refused("profile", "changed since the participant allowed it")
+                    };
                 }
                 if crate::access::skill_pins(&mut self.state, &raw).is_none() {
                     return refused("skills", "an adopted skill changed or is no longer offered");
@@ -2439,7 +2443,14 @@ impl<S: State, H: Host> Kernel<S, H> {
             {
                 return refused("profile", "its offer changed");
             }
-            refused("profile", "changed since the participant allowed it")
+            refused(
+                "profile",
+                if owner == "page" {
+                    "changed since the participant allowed it; allow it again in the manager"
+                } else {
+                    "changed since the participant allowed it"
+                },
+            )
         } else {
             Self::revoked()
         }

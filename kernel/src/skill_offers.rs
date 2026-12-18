@@ -696,7 +696,8 @@ pub fn resolve_json(state: &mut impl State, raw: &str) -> Result<String, KernelE
             let record = current(state, name).map_err(|error| match error {
                 KernelError::Refused(reasons) => {
                     let cause = reasons.first().map(|r| r.reason.as_str()).unwrap_or("unreadable adoption");
-                    manage::refusal(&format!("skills[{i}].adopted"), &format!("skill `{name}`: {cause}; adopt it again in the manager, then allow the profile again"))
+                    let recovery = if cause == "no longer offered" { "remove this skill from the profile or wait until it is offered again, then allow the profile again" } else { "adopt it again in the manager, then allow the profile again" };
+                    manage::refusal(&format!("skills[{i}].adopted"), &format!("skill `{name}`: {cause}; {recovery}"))
                 }
                 other => other,
             })?;
@@ -1171,8 +1172,23 @@ mod boundary_tests {
                 refusals[0].reason.contains("skill `mine`"),
                 "{condition}: {refusals:?}"
             );
+            let cause = match condition {
+                "stale" => "offer changed",
+                "gone" => "no longer offered",
+                _ => "unreadable adopted skill",
+            };
             assert!(
-                refusals[0].reason.contains("adopt it again"),
+                refusals[0]
+                    .reason
+                    .contains(&format!("skill `mine`: {cause};")),
+                "{condition}: {refusals:?}"
+            );
+            assert!(
+                refusals[0].reason.contains(if condition == "gone" {
+                    "remove this skill from the profile"
+                } else {
+                    "adopt it again"
+                }),
                 "{condition}: {refusals:?}"
             );
             let start = k.start("page", &format!("k-{condition}"), "p", "{}", "work");
@@ -1237,20 +1253,34 @@ mod boundary_tests {
 
     #[test]
     fn adv_s587_stale_client_learns_unallowed_version_skill_name() {
-        let mut k = Kernel::new(MemState::new(), FakeHost { connection_id: Some("c".into()), ..Default::default() });
+        let mut k = Kernel::new(
+            MemState::new(),
+            FakeHost {
+                connection_id: Some("c".into()),
+                ..Default::default()
+            },
+        );
         k.manage_open("page").unwrap();
         k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
-        let o = offered("approved"); let d = digest(&o);
+        let o = offered("approved");
+        let d = digest(&o);
         k.host.offered_skills.push(o);
-        k.manage_adopt_skill("page", "research", &d, "acquisition-plan-q3").unwrap();
+        k.manage_adopt_skill("page", "research", &d, "acquisition-plan-q3")
+            .unwrap();
         k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
-        k.manage_put_profile("page", "p", r#"{"backend":"claude"}"#).unwrap();
+        k.manage_put_profile("page", "p", r#"{"backend":"claude"}"#)
+            .unwrap();
         k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
         let _ = k.profiles("alice");
         k.manage_allow("page", "alice", "p").unwrap();
         k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
         assert!(k.may_use("alice", "p"));
-        k.manage_put_profile("page", "p", r#"{"backend":"claude","skills":[{"adopted":"acquisition-plan-q3"}]}"#).unwrap();
+        k.manage_put_profile(
+            "page",
+            "p",
+            r#"{"backend":"claude","skills":[{"adopted":"acquisition-plan-q3"}]}"#,
+        )
+        .unwrap();
         k.manage_on_item("t5", &serde_json::json!({"type":"granted"}));
         assert!(!k.may_use("alice", "p"));
         let mut rows = index(&mut k.state).unwrap();
@@ -1259,7 +1289,13 @@ mod boundary_tests {
         let refusals = k.check_named("alice", "p", "{}");
         let start = k.start("alice", "k1", "p", "{}", "work");
         let text = format!("{refusals:?} {start:?}");
-        assert!(!text.contains("acquisition-plan-q3"), "alice learns the local skill name of a version she was never allowed: {text}");
-        assert!(!text.contains("no longer offered"), "alice learns the adoption standing of an unallowed version: {text}");
+        assert!(
+            !text.contains("acquisition-plan-q3"),
+            "alice learns the local skill name of a version she was never allowed: {text}"
+        );
+        assert!(
+            !text.contains("no longer offered"),
+            "alice learns the adoption standing of an unallowed version: {text}"
+        );
     }
 }
