@@ -747,6 +747,22 @@ fn ac9_claude_idle_before_result_reports_turn_token_total() {
 }
 
 #[test]
+fn ac9_idle_before_result_never_reuses_previous_turn_total() {
+    let (mut k, id, t, _) = claude();
+    let first = result("success", "").replace(r#""output_tokens":1"#, r#""output_tokens":70"#);
+    feed(&mut k, &t, 1, &[&first, IDLE]);
+    assert_eq!(stop_of(&mut k, &id), Stop::Completed);
+    k.say("alice", &id, "next", MORE).unwrap();
+    let next = k.drive_begin("alice", &id).unwrap().turn;
+    let second = result("success", "").replace(r#""output_tokens":1"#, r#""output_tokens":7"#);
+    feed(&mut k, &t, 3, &[IDLE, &second]);
+    let page = k.read("alice", &id, 0, None, 256).unwrap();
+    let turns: Vec<_> = page.entries.iter().filter(|e| e.contains("\"kind\":\"turn\"")).collect();
+    assert!(turns.iter().any(|e| e.contains("\"tokens\":8}")), "AGT-F-36 turn {next} uses only its own late result: {turns:?}");
+    assert!(!turns.iter().any(|e| e.contains("\"tokens\":78}")), "AGT-F-36 previous turn usage must not leak: {turns:?}");
+}
+
+#[test]
 fn ac7_the_late_result_of_an_interrupted_turn_does_not_end_the_replacement() {
     let (mut k, id, t, o) = claude();
     let old = rec(&mut k, &id).drive_turn;

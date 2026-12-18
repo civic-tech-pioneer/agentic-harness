@@ -218,6 +218,7 @@ mod tests {
                 .len(),
             1
         );
+        assert!(skill_pins(&mut state, r#"{"skills":[{"adopted":"mine"},{"adopted":"mine"}]}"#).is_none());
         assert!(skill_pins(
             &mut state,
             r#"{"skills":[{"adopted":"mine","name":"other"}]}"#

@@ -2426,9 +2426,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             .is_some_and(|entries| entries.iter().any(|e| e.profile == profile))
         {
             if let Some(raw) = self.profile_json(profile) {
-                if let Err(e @ KernelError::Refused(_)) =
-                    crate::skill_offers::resolve_json(&mut self.state, &raw)
-                {
+                if let Err(e) = crate::skill_offers::resolve_json(&mut self.state, &raw) {
                     return e;
                 }
                 if crate::access::skill_pins(&mut self.state, &raw).is_none() {
