@@ -28,6 +28,25 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S575: design the skill record and skill offers (AGT-F-2, skill half; design slice)
+Sketched 2026-12-18 (Deputy Scissors) from the survey of 2026-12-17: AGT-F-2's skill half is the highest-ranked unbuilt requirement here (Priority 1, the backend), held by #343; TECHNICAL 9.10 says it "awaits the skill record of 9.2". It is a design slice because it fixes a format other mods build on (the offered skill's record, and the `mods:agent/offers` interface that carries it): settled before code depends on it. Builder Codex, reviewer Claude. S576 builds on it once it merges.
+1. TECHNICAL 9.2 defines the skill record: what an offered skill holds (name, files, the limits of the `skills` launch field and its frontmatter rule), how its content hash is taken, and how it differs from a profile's `skills` entry; the state rows `adopted/<offer id>` and `skill-revisions/<id>` cite it.
+2. TECHNICAL 9.10 says how a skill offer travels: whether `mods:agent/offers@0.2.0` carries it as it stands or needs a new version (with the migration for today's profile offerers), how the console shows its content, how adoption, a changed offer ("stale until adopted again") and "no source named" apply to it, and how a profile or session names an adopted skill.
+3. The contract tests S576 must pass are named (which test files, which cases), and the trace ids are placed: AGT-F-2 (skill half) and any FUNCTIONAL line the design shows missing, proposed through spec-change, never added silently.
+4. Section 14's boundary rows for an offered skill: what a hostile offering mod can and cannot do with a skill's content (steer the agent through its text is "Not protected" or guarded, said either way).
+- Touches: `design/TECHNICAL.md` (9.2, 9.10, 14, the state table), `design/FUNCTIONAL.md` only through spec-change, a design note under `design/` if needed. No code.
+- Constraints: an offer still names no source mod; adoption alone gives no client access (AGT-F-56); nothing here changes the profile half S539 built. A departure from a human answer (N1 to N11, R1) goes to the human, not into the design.
+
+### S576: skill offers, built (AGT-F-2 skill half; waits on S575)
+Sketched 2026-12-18 with S575 (design slices get their build sketched at once). Hand out once S575 merges; S575 may re-scope this sketch. Builder Codex, reviewer Claude; the adversary runs (section 14 changes).
+1. A mod that offers a skill: the participant sees its full content in the console and adopts it; before adoption no session uses it (AGT-F-2).
+2. An adopted skill reaches a session that names it, on Claude and on OpenAI, and the session can call it.
+3. The offering mod changes the skill's content: sessions stop using it until the participant adopts the new content; the console says it changed (AGT-F-2).
+4. Nowhere does the console or the kernel name which mod offered it (AGT-F-2).
+- Touches: `kernel/` (offers, `skill.rs`, state), `console/`, the offers WIT as S575 decides, test fixture mods.
+- Fixes #343 when every outcome holds.
+
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
