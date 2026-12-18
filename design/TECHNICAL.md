@@ -66,7 +66,7 @@ and 14 in the same commit):
   dev 7.1): dev's builder takes only `logic/src` and the crates of its allowlist (dev 6.2:
   `wit-bindgen`, `serde`, `serde_json`), and the kernel needs the crates of 13.
   World `agent` imports the async, error-bearing `mods:agent/offers@0.2.0`
-  collect on Watane rc.10 (9.10).
+  collect and `mods:agent/skill-offers@0.2.0` collect (9.10).
 - `manager/`: the profile manager view of the kernel's page, built into `ui/manager/` by the
   console's toolchain (`console/vite.manager.config.ts`; 18.1).
 - `console/` (source) and `ui/` (built from it), 18.
@@ -944,7 +944,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `profile/<name>` | a profile (9.2) |
 | `access/<identity>` | a JSON array of pinned entries `{"profile", "digest", "rev", "skills"?: [{"name", "digest", "rev"}]}`, at most 64; `skills` is the adopted-reference snapshot of 9.2 (absent means none), written only as 9.10 says; a name is allowed only while its entry holds: its digest and `rev` are the stored profile's, every pinned skill adoption revision and digest still matches, and neither the profile nor an adopted skill is stale or gone (9.10), and any other value, an array of names included, is unreadable. The rest of this cell names an entry's profile as "the profile names". `<identity>` is the caller's identity as `caller.identity()` gives it (2.1). An absent or unreadable value (not a JSON array of pinned entries, 9.10) allows none: fail closed, with one exception, the console's first run: for the identity `page` only, an absent `access/page` allows the built-in profile `scratch` and nothing else (an unreadable one still allows none). `profile/scratch` absent reads as the built-in `{"backend":"claude","partial":true,"ask":true}`: Claude's default model, no built-in tools, mode `manual` with its asks sent to the owner (`ask: true`, 4.1: without it the host denies every `can_use_tool` at once and pushes no ask, host 19.3), no allow rule, in a scratch workspace by default (4.6), which is less than any profile the participant can make: with no built-in tool and no `agent-handle`, `claude` has no tool to ask about, and every allow is the owner's own answer to one call. The first-run allowance covers only that built-in: a stored `profile/scratch` is a profile like any other and needs `access/page` to list it, and a stored `access/page` replaces the allowance `start` and `check` (2.3) check it before they read `profile/<name>` and refuse a name not listed with one refusal `{field: "profile"}` and one reason, whether or not the profile exists, so a client learns nothing about profiles it is not allowed to use (a listed name with no profile is refused `{field: "profile", reason: "no such profile"}`; `check` takes the profile by name, and an OpenAI profile without a model is refused `{field: "model"}`). `profiles()` lists the names the caller may use in this key's order, at most 64, each with the `backend` (default `claude`) and `model` of its stored profile, a name with no stored profile left out; it reads this key and at most 64 `profile/` keys, and for `page` with no `access/page` it lists the built-in `scratch`. A child session's profile needs no separate entry (9.7). Each call that gives a session more work reads it again (9.7, "Revoking") |
 | `adopted/<local skill name>` | the exact approved `SKILL.md` UTF-8 bytes; the source-free offer name, digest and adoption revision are in the `adopted-skills` index (9.2, 9.10). Profile and skill names are separate key namespaces and may coincide. No client can write it |
-| `adopted-skills` | ordered index of at most 64 `{name, digest, rev, bytes, offer, stale, gone, uses}` rows; `uses` is at most 256 stored profile names referencing this local skill, kept on profile store/delete (9.10). Standing changes rewrite this bounded index, never the 1 MiB adopted content. `skill-manage.adopted-skills` pages its metadata without a prefix scan |
+| `adopted-skills` | ordered index of at most 64 `{name, digest, rev, bytes, offer, stale, gone, uses}` rows; `uses` is at most 256 stored profile names referencing this local skill, refreshed for display by scanning stored profiles (9.10), never used as deletion authority. At most 64 rows × 256 names fit within the 4 MiB value limit. Standing changes rewrite this bounded index, never the 1 MiB adopted content. `skill-manage.adopted-skills` pages its metadata without a prefix scan |
 | `profiles` | the profile manager's index (9.10): a JSON array of at most 256 `{name, digest, rev, bytes, offer?: {name, digest}, stale?, gone?}` of at most 448 bytes each, in the order stored; `digest` and `bytes` are the stored profile's, `rev` the count of granted `store` answers for the name; written only by the answer to a `store` or `remove` question and by `manage.offers` (the stale and gone flags) |
 | `clients` | the identities the participant may allow (9.10): a JSON array of at most 64, in the order of their first `profiles` or `check` call; `page` and `agent:` identities never in it |
 | `access-ask/<question>` | durable proposal metadata `{kind, client?, profile?, digest?, rev?, text?, local?, offer?, offer-digest?, base-digest?, skill-bytes?, skill-pins?}` keyed by a kernel question id; skill adoption stores the exact approved skill record in `skill-bytes`, deletion its local name and base digest, and allow its proposed skill pins (9.10); no WIT stream resource is persisted. An in-instance worker holds the direct `agent-access.ask` stream. Delete on answer, cancellation, lease loss or restart (9.10) |
@@ -962,7 +962,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `wire/<id>/<n>` | chunk n of the OpenAI wire history; the loop state's `wire-chunks` (in `loop/<id>`) lists the first wire index of each, so a request finds the chunk holding `active` (9.5) and reads none before it |
 | `loop/<id>` | the OpenAI loop state (9.5), with `active`, `wire-chunks` and the rendered skill listing |
 | `skills/<id>/<name>` | for OpenAI, the exact `SKILL.md` bytes read for an allowed skill call (11), written at root start or child admission and charged to the session. Claude does not write this key: each launch re-resolves its profile's live adoption under the session's pins (9.7) |
-| `skill-revisions/<id>` | for OpenAI, skill names and SHA-256 digests of the saved `SKILL.md` bytes (11); adopted `{name,digest,rev}` pins live in the session record's `skill-pins` and in `access/<identity>.skills` for both backends (9.2, 9.7) |
+| `skill-revisions/<id>` | for OpenAI, validated skill names followed by NUL and 32 raw SHA-256 bytes of each saved `SKILL.md`, repeated; malformed records read as empty (11). Adopted `{name,digest,rev}` pins live in the session record's `skill-pins` and in `access/<identity>.skills` for both backends (9.2, 9.7) |
 | `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and stored session count (including finished role sessions until owner deletion), the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
 | `adapter/<session>` | the Claude adapter's durable parse state for the session (9.8), including the boot-scoped provider cursor; reset when its provider routing token is invalidated; counted in the session's `bytes` |
@@ -1137,7 +1137,7 @@ The turn state is this JSON, one line per state:
 drive turn match; a consent activity takes precedence. The display key is
 outside the session record and transcript. `asks` and `expires-at` of `waiting` count asks
 (`kind: "ask"`) only, not checks; `expires-at` is the earliest open ask's. `until` of `paused` is absent for a pause with no time. `stop.kind`
-`interrupted` has the footer “Stopped after N s · M tools”; `completed`
+`interrupted` has the footer “Stopped after N s (interrupted) · M tools”; `completed`
 has “Completed in N s · M tools”. `seconds`, `tools` and `tokens` are the turn's
 wall time, tool calls and tokens, for the footer of 18.3; each is optional.
 The body of a `turn` entry (9.4) and the `state` of a `turn` item (9.4, "The
@@ -1156,7 +1156,7 @@ wire") are this JSON; the entry has no `activity`.
   replacement starts; cancel before `drive_begin` leaves the key pending.
   A replacement is a new pending numbered turn; the owner starts it with `drive`. A late provider
   event for the ended turn is discarded by turn number and boot-scoped
-  routing token. `cancel` also cancels children and drops all pending work.
+  routing token. `cancel` also cancels children and keeps the pending input queue for `unqueue` or `delete`.
   `delete` removes the record, entries, queue and wire history but keeps
   idempotency keys; it signals the controller before freeing state. A failed
   delete has no effect. If a provider event pipe closes while the turn is
@@ -1946,7 +1946,7 @@ profile; a separate client grant to start that profile is unnecessary.
   Re-allowing a changed skill alone cannot make an older session's pins
   match: it refuses new work, as an older profile version does. Deletion
   and recreation with the same approved bytes and restarted revision can
-  match an older pin, as profile restoration can (14). A missing root is
+  match an older pin once a new `allow` holds, as profile restoration can (14, test 80). A missing root is
   `refused` on `profile` for new work. A `resume` deadline (9.3) that fires after a
   revocation does not resume the turn: it stays `paused` with no time, as at
   the timer cap (the deadline is gone, so a session with no other deadline
@@ -2077,7 +2077,7 @@ positive window are unavailable. The Claude turn's `tokens` total sums `result.u
 `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`;
 missing cache counts contribute zero. This total is distinct from the
 single-step context-use sample. The console represents totals as JavaScript
-numbers, so totals above 2^53 lose precision in display (accepted R1.2).
+numbers, so totals above 2^53 lose precision in display (accepted, #371 R1.2).
 Claude decides its own compaction and
 omits `compact-at`. Clear the prior Claude sample when a turn ends
 without a sample so the meter does not present it as current. Use
@@ -2108,7 +2108,7 @@ fails safe (the next probe run after a `claude` update adds it, Upkeep).
 | Responses `compaction` items | a `compaction` entry, once per item (from `output_item.done`, or from `response.completed` when it did not stream) |
 | anything else | an `unknown` entry |
 
-Accepted R1.1: on the provider-stream path, a `result` without idle followed
+Accepted (#371 R1.1): on the provider-stream path, a `result` without idle followed
 by Stop without a `running` transition can carry that total into a later turn.
 The ordinary result/idle and idle/result pair clears it; this remaining
 sequence is not treated as an authority boundary.
@@ -2280,12 +2280,15 @@ adoptions or proposals; otherwise it returns `not-owner`. The page does not
 write an adoption by itself. `adopted-skills(after,max)` returns the ordered
 `adopted-skills` index in pages of at most 16, metadata only, including gone
 and stale rows. `after` is an exclusive local name cursor, and `max == 0` is
-refused. `skill-offers(after,max)` collects, updates only the index's
+refused. Its `stored-skill` rows omit `uses`, so the page cannot name which
+profiles block a deletion; the kernel checks them again at proposal and grant.
+`skill-offers(after,max)` collects, updates only the index's
 standing, and returns pages of at most 16 with name, description, digest,
 `bytes` (the UTF-8 byte length of `SKILL.md` content), and local adoption
 names. `skill-offer-text(offer,digest)` collects again and returns the exact
 matching record, at most 1 MiB of file content plus bounded name, path and
-description. `adopt-skill` collects at proposal time and again after a host
+description; a mismatched digest is `refused {field: "offer", reason: "no longer offered"}`.
+`adopt-skill` collects at proposal time and again after a host
 answer; it never relies on an earlier manager call's offer cache. There is
 no persisted source identity or offer cache between calls. A host-level
 collect failure leaves standing and adoption unchanged. Each of these
@@ -2318,12 +2321,18 @@ local name can be refreshed only from the same offer name. Every granted
 adoption, identical bytes included, increments `rev`; a client access pin
 to the earlier rev then needs a new `allow`. Adoption of a different offer
 name needs a new local name or a separate delete first.
+An invalid local name and the 65th adoption are `refused {field: "as"}`;
+a name tied to another offer is also `refused {field: "as"}`. An adoption
+question over 4 KiB is `too-large`. Without the host's skill consent cases,
+the proposal returns `backend` and writes no adoption.
 An intent whose serialized JSON grows past the host state value limit after
 escaping can be dropped after the question is asked; its grant then changes
-nothing (14, accepted limit R1.2).
+nothing (14, accepted limit).
 
 `delete-skill(name)` is an async proposal worker. It verifies the local
-adoption exists and its `uses` list is empty, then commits a
+adoption exists and its `uses` list is empty; a profile using it gives
+`refused {field: "skill"}`. Without the host's skill consent case, the
+proposal returns `backend` and writes no deletion. It then commits a
 `kind: skill-delete` intent with the local name and base digest. It proposes
 a `skill-remove` question and returns after the proposal receipt is
 committed; its WIT `result<_, error>` has no question id, as
@@ -2593,7 +2602,7 @@ returns `session-limit`; other causes retain their existing mappings.
 | `destination`, `forbidden-header`, `too-large`, `no-app`, `no-account` | accounts | 5 (`no-account`: no judge key entered) |
 | `not-granted`, `unknown-handle`, `unknown-tool` | agent-tools | 6 |
 | `too-many`, `bad-id`, `bad-delay` | timers | 7 (`bad-delay`: a delay over 30 days) |
-| `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` (9.10) uses the same codes: `not-owner` for any caller but `page` |
+| `not-owner`, `unknown-session`, `refused`, `queue-full`, `quota`, `paused`, `backend`, `busy`, `too-large {limit}` | kernel | 9, 9.3, 9.5 (`busy`: no provider or request slot, 64 pending answers on the session, 1 024 active sessions, 9.3, A3, or 4 open access questions, 9.10); `manage` and `skill-manage` (9.10) use the same codes: `not-owner` for any caller but `page`; `skill-manage` uses `refused` fields `offer`, `as` and `skill` and `too-large` for an oversized summary |
 | `not-page`, `no-mod`, `too-large`, `too-many` | agent-access | 2.1, 9.10 |
 | `not-owner`, `not-direct` | providers | 2.2, 10 (`not-owner`: the caller is not the kernel) |
 | `provider-ended` with cause `closed`, `cancelled`, `gone`, `mismatch`, `no-binary`, `version`, `consent-refused` or `failed` | provider `events` terminal JSON item | 2.2, 10; `message` names the field, version, scope or host failure when present; a checked-provider host `say` error maps to `failed` with `say:` detail unless the host reports `Gone` (cause `gone`) or a consent refusal (cause `consent-refused`) |
@@ -2764,7 +2773,10 @@ full text is shown by the page. A pending skill adoption whose base check is
 digest-only can apply after deletion and recreation of the same name and
 text; it stores only approved bytes and grants no client access. A changed
 skill remains effective until the next successful collect; an already
-running Claude turn or dispatched OpenAI job may finish as in 9.10. A hostile
+running Claude turn or dispatched OpenAI job may finish as in 9.10. A preview
+snapshot taken before a host adoption question can temporarily clear a concurrent
+`gone` standing; the answer pass recollects, and only approved bytes can run
+(S576 R2.1). A hostile
 description can imitate manager words in its own text; host consent words
 remain host-owned. Each manager call that collects may make the host receive
 and concatenate an unbounded invalid answer before the kernel can apply its
