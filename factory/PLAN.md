@@ -28,17 +28,6 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S576: skill offers, built (AGT-F-2 skill half; waits on S575)
-Sketched 2026-12-18 with S575 (design slices get their build sketched at once). S575 merged (2ceef21b): build against design/TECHNICAL.md 9.2, 9.7, 9.10 and 14 as merged. Its watane need W-SKILL-CONSENT (the app's words for the skill store and remove questions, section 15) is skill-offers part W, built by watane S580 (merged 1e8b10a7, contract C-SK1) and carried by watane v0.2.0-rc.2 (Wasmtime 51.0.2): ready. Pin v0.2.0-rc.2 exactly wherever CI takes watane (`.github/workflows/mock-ci.yml`, `installed-agent.yml`), and build against rc.2's agent-access skill questions (refused items carry `what` = `skill-store:<name>` / `skill-remove:<name>`). Builder Codex, reviewer Claude; the adversary runs (section 14 changes).
-1. A mod that offers a skill: the participant sees its full content in the console and adopts it; before adoption no session uses it (AGT-F-2).
-2. An adopted skill reaches a session that names it, on Claude and on OpenAI, and the session can call it.
-3. The offering mod changes the skill's content: sessions stop using it until the participant adopts the new content; the console says it changed (AGT-F-2).
-4. Nowhere does the console or the kernel name which mod offered it (AGT-F-2).
-5. A Claude session made before this slice whose profile holds an inline skill keeps taking new work after the upgrade: its skill snapshot is backfilled (S575 review r3, R3.1, ruled into this slice rather than accepted).
-- Touches: `kernel/` (offers, `skill.rs`, state), `console/`, the offers WIT as S575 decides, test fixture mods, the watane pin in `.github/workflows/`.
-- Fixes #343 when every outcome holds.
-
-
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
