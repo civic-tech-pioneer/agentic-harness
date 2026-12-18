@@ -13,11 +13,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 publisher_home=$(cd "$1" && pwd)
 channel=$2
 shift 2
-repo= site= release_mode=--public
+repo= site= default_site= release_mode=--public
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --repo) [[ $# -ge 2 ]] && [[ -z $repo && $2 != --* ]] || { usage; exit 2; }; repo=$2; shift 2;;
-    --site) [[ $# -ge 2 ]] && [[ -z $site && $2 != --* ]] || { usage; exit 2; }; site=$2; shift 2;;
+    --repo) [[ $# -ge 2 ]] && [[ -z $repo && $2 != --* ]] || { echo "Missing or duplicate --repo value." >&2; usage; exit 2; }; repo=$2; shift 2;;
+    --site) [[ $# -ge 2 ]] && [[ -z $site && $2 != --* ]] || { echo "Missing or duplicate --site value." >&2; usage; exit 2; }; site=$2; shift 2;;
     --loopback) release_mode=loopback; shift;;
     *) echo "Unknown release option: $1" >&2; exit 2;;
   esac
@@ -49,6 +49,7 @@ fi
 publisher=${BASH_REMATCH[1]}
 if [[ $release_mode != loopback ]]; then
   if [[ -z $repo ]]; then
+    default_site=yes
     gh_owner=$(gh api user --jq .login)
     [[ -n $gh_owner ]] || { echo "Sign in to GitHub with gh auth login before publishing." >&2; exit 2; }
     repo="$gh_owner/watane-channel"
@@ -57,9 +58,10 @@ if [[ $release_mode != loopback ]]; then
   channel_site=${channel#*@}
   [[ $channel_site == "$site" ]] || {
     echo "Channel site $channel_site does not match chosen site $site." >&2
+    [[ $default_site != yes ]] || echo "For another site, pass --repo <owner/name> --site $channel_site." >&2
     exit 2
   }
-  if [[ -d $publisher_home/dist/site/.git ]]; then
+  if [[ -e $publisher_home/dist/site/.git ]]; then
     site_origin=$(git -C "$publisher_home/dist/site" remote get-url origin 2>/dev/null || true)
     [[ $site_origin == "https://github.com/$repo.git" ]] || {
       echo "Site Git origin ${site_origin:-<missing>} does not match $repo; re-point origin or remove dist/site/.git before publishing." >&2

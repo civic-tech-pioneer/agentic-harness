@@ -749,26 +749,31 @@ fn ac9_claude_idle_before_result_reports_turn_token_total() {
 #[test]
 fn ac9_idle_before_result_never_reuses_previous_turn_total() {
     let (mut k, id, t, _) = claude();
-    let first = result("success", "").replace(r#""output_tokens":1"#, r#""output_tokens":70"#);
-    feed(&mut k, &t, 1, &[&first, IDLE]);
-    assert_eq!(stop_of(&mut k, &id), Stop::Completed);
-    k.say("alice", &id, "next", MORE).unwrap();
-    let next = k.drive_begin("alice", &id).unwrap().turn;
-    let second = result("success", "").replace(r#""output_tokens":1"#, r#""output_tokens":7"#);
-    feed(&mut k, &t, 3, &[IDLE, &second]);
+    let mut adapter = ClaudeAdapter::new();
+    let first = result("success", "").replace(r#""input_tokens":1"#, r#""input_tokens":40"#);
+    for (i, raw) in [first.as_str(), IDLE].iter().enumerate() {
+        for out in adapter.line(raw.as_bytes(), 1 + i as u64) {
+            k.provider(&t, ProviderEvent::Out(out)).unwrap();
+        }
+    }
+    k.say("alice", &id, "k2", MORE).unwrap();
+    k.drive_begin("alice", &id).unwrap();
+    let second =
+        result("success", "").replace(r#","usage":{"input_tokens":1,"output_tokens":1}"#, "");
+    for (i, raw) in [IDLE, second.as_str()].iter().enumerate() {
+        for out in adapter.line(raw.as_bytes(), 3 + i as u64) {
+            k.provider(&t, ProviderEvent::Out(out)).unwrap();
+        }
+    }
     let page = k.read("alice", &id, 0, None, 256).unwrap();
-    let turns: Vec<_> = page
-        .entries
-        .iter()
-        .filter(|e| e.contains("\"kind\":\"turn\""))
-        .collect();
-    assert!(
-        turns.iter().any(|e| e.contains("\"tokens\":8}")),
-        "AGT-F-36 turn {next} uses only its own late result: {turns:?}"
-    );
-    assert!(
-        !turns.iter().any(|e| e.contains("\"tokens\":78}")),
-        "AGT-F-36 previous turn usage must not leak: {turns:?}"
+    assert_eq!(
+        page.entries
+            .iter()
+            .filter(|e| e.contains("\"tokens\":41}"))
+            .count(),
+        1,
+        "AGT-F-36 the second turn must not carry the first turn's total: {:?}",
+        page.entries
     );
 }
 
