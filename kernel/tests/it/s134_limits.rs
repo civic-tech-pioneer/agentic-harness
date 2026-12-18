@@ -757,9 +757,19 @@ fn ac9_idle_before_result_never_reuses_previous_turn_total() {
     let second = result("success", "").replace(r#""output_tokens":1"#, r#""output_tokens":7"#);
     feed(&mut k, &t, 3, &[IDLE, &second]);
     let page = k.read("alice", &id, 0, None, 256).unwrap();
-    let turns: Vec<_> = page.entries.iter().filter(|e| e.contains("\"kind\":\"turn\"")).collect();
-    assert!(turns.iter().any(|e| e.contains("\"tokens\":8}")), "AGT-F-36 turn {next} uses only its own late result: {turns:?}");
-    assert!(!turns.iter().any(|e| e.contains("\"tokens\":78}")), "AGT-F-36 previous turn usage must not leak: {turns:?}");
+    let turns: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| e.contains("\"kind\":\"turn\""))
+        .collect();
+    assert!(
+        turns.iter().any(|e| e.contains("\"tokens\":8}")),
+        "AGT-F-36 turn {next} uses only its own late result: {turns:?}"
+    );
+    assert!(
+        !turns.iter().any(|e| e.contains("\"tokens\":78}")),
+        "AGT-F-36 previous turn usage must not leak: {turns:?}"
+    );
 }
 
 #[test]
