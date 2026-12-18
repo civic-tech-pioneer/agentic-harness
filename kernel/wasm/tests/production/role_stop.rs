@@ -468,7 +468,7 @@ fn main() {
             .iter()
             .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
             .any(|entry| entry["kind"] == "turn" && entry["body"]["stop"]["kind"] == "interrupted"),
-        "Stop did not commit idle interrupted: {page}"
+        "AGT-F-36: Stop did not commit idle interrupted: {page}"
     );
     assert!(
         delivery_start.elapsed() < Duration::from_secs(2),

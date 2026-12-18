@@ -196,7 +196,14 @@ pub fn current(state: &mut impl State, name: &str) -> Result<AdoptedSkill, Kerne
         .find(|r| r.name == name)
         .ok_or_else(|| manage::refusal("skills", "no such adopted skill"))?;
     if row.stale || row.gone {
-        return Err(manage::refusal("skills", if row.stale { "offer changed" } else { "no longer offered" }));
+        return Err(manage::refusal(
+            "skills",
+            if row.stale {
+                "offer changed"
+            } else {
+                "no longer offered"
+            },
+        ));
     }
     let content = String::from_utf8(
         state
@@ -265,7 +272,10 @@ mod tests {
         assert!(!valid(&too_big));
         let mut long_description = good.clone();
         long_description.description = "x".repeat(257);
-        long_description.files[0].content = format!("---\nname: research\ndescription: {}\n---\nRead.\n", "x".repeat(257));
+        long_description.files[0].content = format!(
+            "---\nname: research\ndescription: {}\n---\nRead.\n",
+            "x".repeat(257)
+        );
         assert!(!valid(&long_description));
         let mut uppercase = offer("---\nname: Research\ndescription: Find sources\n---\nRead.\n");
         uppercase.name = "Research".into();
@@ -1157,8 +1167,14 @@ mod boundary_tests {
             }
             let refusals = k.check_named("page", "p", "{}");
             assert_eq!(refusals[0].field, "skills[0].adopted", "{condition}");
-            assert!(refusals[0].reason.contains("skill `mine`"), "{condition}: {refusals:?}");
-            assert!(refusals[0].reason.contains("adopt it again"), "{condition}: {refusals:?}");
+            assert!(
+                refusals[0].reason.contains("skill `mine`"),
+                "{condition}: {refusals:?}"
+            );
+            assert!(
+                refusals[0].reason.contains("adopt it again"),
+                "{condition}: {refusals:?}"
+            );
             let start = k.start("page", &format!("k-{condition}"), "p", "{}", "work");
             assert!(
                 matches!(&start, Err(KernelError::Refused(r)) if r[0].field == "skills[0].adopted"),
