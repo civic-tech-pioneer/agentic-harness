@@ -355,6 +355,10 @@ describe("S576 skill offers", () => {
     click("View skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     click("Adopt skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     expect(f.calls.some((c) => c.fn === "skill-manage.adopt-skill" && c.args.offer === "research" && c.args.digest === digest)).toBe(true);
-    expect(root.textContent).toContain("Confirm in the app");
+    expect(root.textContent).toContain("Confirm adoption in the app. Then allow profiles that use this skill again.");
+    f.replies["skill-manage.skill-offers"] = { ok: [{ name: "research", description: "Find sources", digest: "c".repeat(64), bytes: 42, "adopted-as": [] }] };
+    click("Refresh"); await tick();
+    const changed = root.querySelector('[data-skill-offer="research"]')!;
+    expect([...changed.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(true); // AGT-F-2: viewed digest cannot authorize changed bytes
   });
 });

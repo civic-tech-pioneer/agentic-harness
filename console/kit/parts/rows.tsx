@@ -204,7 +204,7 @@ export function DecisionRow({ row }: { row: Of<"decision"> }) {
 
 export function FooterRow({ row }: { row: Of<"footer"> }) {
   const duration = row.stopped !== undefined ? `Stopped at the ${row.stopped} after ${row.seconds} s`
-    : row.interrupted ? `Stopped after ${row.seconds} s`
+    : row.interrupted ? `Stopped after ${row.seconds} s (interrupted)`
     : row.failed ? "Turn failed"
     : `Completed in ${row.seconds} s`;
   const parts = [duration, plural(row.tools, "tool", "tools")];
