@@ -33,7 +33,7 @@ describe("S156-1 words after Stop", () => {
     const v = cancelledLaunch();
     expect(rows(v, "footer")[0]).toMatchObject({ tools: 0, interrupted: true });
     show(v);
-    expect(screen.getByText("Stopped after 3 s · 0 tools")).toBeInTheDocument();
+    expect(screen.getByText("Stopped after 3 s (interrupted) · 0 tools")).toBeInTheDocument();
   });
 
   it("ac1_a_call_that_ran_still_counts", () => {
@@ -86,7 +86,7 @@ describe("S156 r1 F1.1 a kernel cleanup result after a cancelled ask", () => {
     expect(rows(v, "footer")[0]).toMatchObject({ tools: 0, interrupted: true });
     show(v);
     expect(badge("a1")).toBe("Cancelled");
-    expect(screen.getByText("Stopped after 3 s · 0 tools")).toBeInTheDocument();
+    expect(screen.getByText("Stopped after 3 s (interrupted) · 0 tools")).toBeInTheDocument();
   });
 
   it("f1_1_her_own_deny_then_a_failed_result_still_reads_failed", () => {
@@ -114,7 +114,7 @@ describe("S156 r1 F1.2 Claude's result after Stop", () => {
     expect(rows(v, "footer")[0]).toMatchObject({ tools: 1, interrupted: true });
     show(v);
     expect(badge("a1")).toBe("Done");
-    expect(screen.getByText("Stopped after 3 s · 1 tool")).toBeInTheDocument();
+    expect(screen.getByText("Stopped after 3 s (interrupted) · 1 tool")).toBeInTheDocument();
   });
 
   it("ac1_attach_replays_the_late_completed_result_into_the_stopped_turn", () => {
@@ -137,7 +137,7 @@ describe("S156 r1 F1.2 Claude's result after Stop", () => {
     expect(rows(v, "footer")).toEqual([expect.objectContaining({ tools: 1, interrupted: true })]);
     show(v);
     expect(badge("a1")).toBe("Done");
-    expect(screen.getByText("Stopped after 3 s · 1 tool")).toBeInTheDocument();
+    expect(screen.getByText("Stopped after 3 s (interrupted) · 1 tool")).toBeInTheDocument();
   });
 });
 

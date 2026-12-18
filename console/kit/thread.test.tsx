@@ -188,7 +188,7 @@ describe("other rows", () => {
     );
     expect(feed(entry(2, "unknown", { raw: ack })).lastIndex).toBe(2);
     show(view);
-    expect(screen.getByText("Stopped after 2 s · 0 tools")).toBeInTheDocument();
+    expect(screen.getByText("Stopped after 2 s (interrupted) · 0 tools")).toBeInTheDocument();
     expect(screen.getAllByText("An event this console does not know")).toHaveLength(1);
   });
 
