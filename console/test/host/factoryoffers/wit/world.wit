@@ -6,10 +6,12 @@ package mods:factoryoffers@0.2.0;
 interface api {
   /// Offer the second implementer text from now on (AGT-J7: the factory changes its offer).
   change: async func();
+  change-skill: async func();
 }
 
 world factoryoffers {
   import watane:host/state@0.2.0;
   export mods:agent/offers@0.2.0;
+  export mods:agent/skill-offers@0.2.0;
   export api;
 }

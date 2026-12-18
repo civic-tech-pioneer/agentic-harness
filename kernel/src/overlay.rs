@@ -70,7 +70,17 @@ pub fn parse_overlay(json: &str) -> (Overlay, Vec<Problem>) {
         let e = &mut own;
         match k.as_str() {
             "system-prompt-append" => o.system_prompt_append = string(x, &f, e),
-            "skills+" => o.skills_plus = skills(x, e),
+            "skills+" => {
+                o.skills_plus = skills(x, e);
+                for (i, skill) in o.skills_plus.iter().enumerate() {
+                    if skill.adopted.is_some() {
+                        e.push(Problem::new(
+                            format!("skills[{i}].adopted"),
+                            "an overlay cannot add an adopted skill",
+                        ));
+                    }
+                }
+            }
             "tools-" => o.tools_minus = list(x, &f, e),
             "deny+" => o.deny_plus = list(x, &f, e),
             "max-turns" => o.max_turns = narrow(x, &f, "1..1000", e),

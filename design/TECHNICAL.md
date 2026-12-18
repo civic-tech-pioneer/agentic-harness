@@ -166,17 +166,15 @@ interface accounts {
 }
 ```
 
-**W-SKILL-CONSENT, Watane interface need (unprovided).** The host
+**W-SKILL-CONSENT, supplied by Watane v0.2.0-rc.2.** The host
 `agent-access.ask` question variant and app consent view need two distinct
 skill operations. `skill-store(local-name, summary)` carries a kernel-built
 summary of at most 4 KiB, and `skill-remove(local-name)` names the skill to
 delete. Each uses the existing direct answer stream, page and connection
 binding, cancellation, and open-question cap. The app must say “skill” in
 its own save and delete words and display the kernel summary as untrusted
-plain text. The present `store` and `remove` cases always say “profile”, so
-they cannot serve this need. Watane owns the WIT version and implementation;
-no current host WIT is claimed to provide these cases. Skill adoption and
-deletion remain blocked until Watane supplies them (8, 9.10).
+plain text. The `store` and `remove` cases say “profile” and cannot serve this need.
+Watane v0.2.0-rc.2 supplies the skill cases and app words; Watane owns their WIT and implementation (8, 9.10).
 
 The snippets omit unchanged type definitions only; the two host WIT files are
 normative for their `code`, `end`, `progress`, `tool`, `question` and error
@@ -881,7 +879,7 @@ Realises: AGT-F-28, AGT-F-29, AGT-F-30, AGT-F-31, AGT-F-56
 | Profile manager | the kernel's `manage.open` (9.10) through `agent-access.ask(manage)` (2.1), from its page | by the kernel, as `manage-lease` bound to that page connection, until the participant ends it in the app, the connection closes, or 30 minutes (9.10); the host keeps nothing | "Open {kernel}'s profile manager with the code {code}? Grant it only if your manager window shows {code}. It shows your agent profiles and which mods may use them. Each change asks you here." ({code}: the pairing code of 9.10) |
 | Profile access | the kernel's `manage.allow` (9.10) through `agent-access.ask(allow)` (2.1), for a client and a version of a profile the client has no entry for | by the kernel, as a pinned entry of `access/<client>` (9.10); the host keeps nothing | "Let {client} start agents with {kernel}'s profile "{profile}"? It can: {reach}" ({client} and {kernel} the names watane shows for those mods, "the agent console" for `page`; {reach} as plain text, 9.10) |
 | Profile change | the kernel's `manage.put-profile`, `adopt` or `delete-profile` (9.10) through `agent-access.ask(store)` or `ask(remove)` (2.1) | applied once by the kernel (9.10); the host keeps nothing | "Save {kernel}'s profile "{profile}"? It can: {reach}. Changed: {fields}" (or "New profile", "Adopted from an offer; watane does not say which mod offered it"); "Delete {kernel}'s profile "{profile}"?" |
-| Skill change (W-SKILL-CONSENT, unprovided) | the kernel's `skill-manage.adopt-skill` or `delete-skill` (9.10) through distinct host `skill-store` or `skill-remove` questions (2.1), after the page manager shows the full record | applied once by the kernel after a bound granted item; the host keeps nothing | The app must name **skill** and the local skill name in its own save/delete words; for save it shows the kernel-built summary (local name, offered name, digest, byte count and no-source statement), at most 4 KiB, as untrusted plain text. The app never receives offered file bytes in the question |
+| Skill change (W-SKILL-CONSENT, Watane v0.2.0-rc.2) | the kernel's `skill-manage.adopt-skill` or `delete-skill` (9.10) through distinct host `skill-store` or `skill-remove` questions (2.1), after the page manager shows the full record | applied once by the kernel after a bound granted item; the host keeps nothing | The app must name **skill** and the local skill name in its own save/delete words; for save it shows the kernel-built summary (local name, offered name, digest, byte count and no-source statement), at most 4 KiB, as untrusted plain text. The app never receives offered file bytes in the question |
 
 - **Origin client:** the page's mod for a page call; the mod of the handle
   for an agent's call; for an item, job or timer, the origin of the call that
@@ -2338,17 +2336,14 @@ approved text and grants no profile or client access. `skill-adopt` and
 and restart cleanup rules of 9.10. A collect or agent cannot write either
 adoption key.
 
-**Host interface need W-SKILL-CONSENT (unprovided).** The current
-`watane:host/agent-access` question cases are only `manage`, `allow`,
-`store` and `remove`. The last two always render app words about a
-*profile* (8), so using them for a skill would misstate the confirmed
-object. Watane must provide distinct `skill-store` and `skill-remove`
-question cases that take respectively `(local name, kernel-built text)`
-and `local name`, preserve `ask`'s cancellable direct answer stream,
+**Host interface W-SKILL-CONSENT (Watane v0.2.0-rc.2).**
+`watane:host/agent-access` supplies distinct `skill-store` and
+`skill-remove` cases. They take respectively `(local name, kernel-built
+text)` and `local name`, preserve `ask`'s cancellable direct answer stream,
 connection binding, four-question cap and host-owned confirmation, and
-render app words that say **skill**. The kernel does not send either
-question until that interface and its app words exist. Watane owns the WIT
-version and app wording; this repository does not change either.
+render app words that say **skill**. The older `store` and `remove` cases
+remain profile-only. The kernel uses the distinct skill cases for adoption
+and deletion (8). Watane owns the WIT version and app wording.
 
 A successful skill collect compares each adoption row's *offer name* and
 digest, never its local name, against kept pairs. When its offer name is
@@ -2658,7 +2653,7 @@ stage E).
 | A session is private | owner checks on every `sessions` and `manage` call, including `drive` and `role-turn`; provider checks pinned kernel identity; the direct attach pipe belongs only to its caller (2.2, 2.3, 3, 9.3) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/transcript.rs`, `kernel/wasm/wit/world.wit`; `provider/logic/src/lib.rs`, `provider-checked/logic/src/lib.rs`; Watane host 0.2.0 runtime |
 | An ask reaches the owner only while she is attached | Watane rc.6 host `reader-stream` marks only an accepted page attachment present; the kernel checks its current generation and session with a nonblocking host write at each Claude ask, and denies on failure or replacement (9.4, 9.6); the console ignores the empty probe and disables ask actions on replacement | `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `kernel/wasm/wit/deps/watane-host/host.wit`, `kernel/src/sessions.rs`, `console/kit/watane.ts`; watane `host/src/runtime/reader_stream.rs`, `host/src/runtime/call.rs` |
 | A dropped role turn ends its work | `caller.on-cancel` in the same live task, kernel-owned deadline and Stop, durable interrupted state, resource and pipe closure; no answer after cancellation (2.3, 9.3, 9.5) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/openai/run.rs`, `kernel/wasm/wit/world.wit` |
-| Unadopted or changed skill text cannot enter a new turn | a reference resolves only from a granted `adopted/` record, successful collect marks changed or absent offers unusable, and `check`, start, new work and child admission compare adoption pins in profile access and session snapshots (9.2, 9.10). The collector and page cannot write approval or access; a host skill-change answer (W-SKILL-CONSENT, unprovided) approves adoption and a separate `allow` answer grants client access (9.10) | `kernel/src/offers.rs`, `kernel/src/manage.rs`, `kernel/src/profile.rs`, `kernel/src/access.rs`, `kernel/src/named.rs`, `kernel/src/sessions.rs`, `kernel/src/delegation.rs`, `kernel/src/openai/skill.rs`, `kernel/wasm/src/lib.rs`, `kernel/wasm/wit/world.wit`, `manager/` |
+| Unadopted or changed skill text cannot enter a new turn | a reference resolves only from a granted `adopted/` record, successful collect marks changed or absent offers unusable, and `check`, start, new work and child admission compare adoption pins in profile access and session snapshots (9.2, 9.10). The collector and page cannot write approval or access; a host skill-change answer (W-SKILL-CONSENT, Watane v0.2.0-rc.2) approves adoption and a separate `allow` answer grants client access (9.10) | `kernel/src/skill_offers.rs`, `kernel/src/offers.rs`, `kernel/src/manage.rs`, `kernel/src/call.rs`, `kernel/src/profile.rs`, `kernel/src/access.rs`, `kernel/src/named.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`, `kernel/src/delegation.rs`, `kernel/src/openai/skill.rs`, `kernel/src/openai/run.rs`, `kernel/src/openai/task.rs`, `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `manager/` |
 | A child cannot widen its owner's authority | root access and named profile before load, effective-profile narrowing and depth/live checks at dispatch (9.7); owner, origin and consent checks still apply | `kernel/src/delegation.rs`, `kernel/src/openai/task.rs` (dispatch, the child's start and its one resolution), `kernel/src/openai/skill.rs` (reads from the checked skill snapshot), `kernel/src/openai/run.rs`, `kernel/src/openai/tools.rs`, `kernel/src/named.rs`, `kernel/src/access.rs` (pinned root access), `kernel/src/withdraw.rs` (root cutoff for children), `kernel/src/sessions.rs` (`may_work`: a child's calls checked against its root's access) |
 | A runaway agent stops | counters and delegation limits in the kernel (9.7); the OpenAI loop's slots, retries and pauses (9.5) | `kernel/src/delegation.rs`, `kernel/src/openai/` (`run.rs`, `tools.rs`, `task.rs`), `kernel/src/quota.rs` (the slot limits) |
 | A repeated call changes nothing | owner-scoped idempotency keys and committed turn result; tool calls retain their own effect keys; no host effect before the durable intent commit (2.3, 7, 9.3) | `kernel/src/sessions.rs`, `kernel/src/call.rs`, `kernel/wasm/src/lib.rs`, `mock/logic/src/lib.rs`; Watane host `agent-tools` |
@@ -2793,7 +2788,7 @@ Realises: – (what watane's host gives the layer, and what it needs from it)
 Watane 0.2.0 provides the existing host imports of 2.1: per-task state and explicit
 commit, cancellation, typed refusal, durable timers, Claude session
 resources, account-bound HTTP, toolset resources and app access questions.
-W-SKILL-CONSENT remains an unprovided Watane interface need before skill adoption or deletion.
+Watane v0.2.0-rc.2 supplies W-SKILL-CONSENT for skill adoption and deletion.
 The canonical WIT files are `host/wit/v0.2.0/host.wit` and `accounts.wit` in
 Watane. No host 0.1 stream, HTTPS-stream, request table, sink callback or
 hand-off is required. Pkg links the 0.2.0 imports by the installed mod's
@@ -3359,13 +3354,13 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     error and changes no profile, offer or access entry. An invalid offer or
     more than 64 valid offers does not block the manager or grant work. An
     unleased page makes no collect call.
-83a. (9.2, 9.10, AGT-F-2 skill half) `kernel/src/offers.rs`
+83a. (9.2, 9.10, AGT-F-2 skill half) `kernel/src/skill_offers.rs`
     native cases `s576_ac1_skill_record_and_digest` and
     `s576_ac2_skill_collect_adopt_stale`: exact canonical digest (including
     description and bytes), frontmatter/name match, size/path/duplicate
     rejection, lease before collect, host-error no-write, failed offerer
     omission, 4 MiB aggregate and 64-per-kind caps, source-free full text,
-    and a granted skill-store only after W-SKILL-CONSENT exists; changed,
+    and a granted skill-store under W-SKILL-CONSENT; changed,
     gone, returned-old and re-adopted standing. Cases
     `s576_ac4_skill_manage_page_lease_and_paged_adoptions` and
     `s576_ac5_skill_question_rechecks` cover every skill-manage caller,
@@ -3397,9 +3392,8 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     `s576_ac10_skill_offer_openai` checks the same for OpenAI with
     scripted-responses; AGENTS.md must name that prerequisite for the new
     slow case. The hosted checks are slow because only the real collect
-    broker and providers show the joined path. The skill cases depend on
-    W-SKILL-CONSENT. No new FUNCTIONAL line is needed: AGT-F-2 owns skill
-    adoption and AGT-F-56 owns the rule that adoption gives no access.
+    broker and providers show the joined path. The skill cases use Watane v0.2.0-rc.2's W-SKILL-CONSENT.
+    No new FUNCTIONAL line is needed: AGT-F-2 owns skill adoption and AGT-F-56 owns the rule that adoption gives no access.
 84. (9.10 "Reach") Kernel crate, golden: the reach text of a Claude profile
     with file and shell tools and three allow rules, of the factory's
     reviewer (OpenAI, no tools), the ask line for a client, for `page`, for

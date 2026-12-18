@@ -67,6 +67,9 @@ pub trait Host {
     fn offers_profiles(&mut self) -> Vec<OfferedProfile> {
         Vec::new()
     }
+    fn offers_skills(&mut self) -> Result<Vec<crate::skill_offers::OfferedSkill>, String> {
+        Ok(Vec::new())
+    }
     /// `host-info.generation()` (2.1, G1).
     fn generation(&mut self) -> u64;
     /// Milliseconds.
@@ -333,6 +336,7 @@ pub enum HostCall {
         stream: String,
     },
     OffersProfiles,
+    OffersSkills,
     Generation,
     TimerAfter {
         id: String,
@@ -392,6 +396,8 @@ pub struct FakeHost {
     pub connection_id: Option<String>,
     pub access_error: Option<AccessError>,
     pub offered_profiles: Vec<OfferedProfile>,
+    pub offered_skills: Vec<crate::skill_offers::OfferedSkill>,
+    pub skills_collect_error: Option<String>,
     pub generation: u64,
     pub now: u64,
     pub firing_origin: Option<String>,
@@ -447,6 +453,13 @@ impl Host for FakeHost {
     fn offers_profiles(&mut self) -> Vec<OfferedProfile> {
         self.calls.push(HostCall::OffersProfiles);
         self.offered_profiles.clone()
+    }
+    fn offers_skills(&mut self) -> Result<Vec<crate::skill_offers::OfferedSkill>, String> {
+        self.calls.push(HostCall::OffersSkills);
+        match &self.skills_collect_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.offered_skills.clone()),
+        }
     }
     fn generation(&mut self) -> u64 {
         self.calls.push(HostCall::Generation);
@@ -1316,6 +1329,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         // A later launch is checked as `start` is (9.2, 11, 14), against the refuse table of the
         // session's backend: the one its stream runs, whatever the edited profile now says.
+        let json = crate::skill_offers::resolve_json(&mut self.state, &json)?;
         let overlay = rec.overlay.clone().unwrap_or_default();
         let backend = rec.backend.parse::<Backend>().unwrap_or(Backend::Claude);
         let model = parse_profile(&json)
@@ -2393,13 +2407,30 @@ impl<S: State, H: Host> Kernel<S, H> {
         let entries = access::entries(&mut self.state, owner)?;
         let entry = entries.iter().find(|entry| entry.profile == profile)?;
         let index = access::index(&mut self.state);
-        access::holds(entry, &index).then(|| entry.digest.clone())
+        if !access::holds(entry, &index) {
+            return None;
+        }
+        // A profile with no pinned adoptions keeps the pre-S576 admission path;
+        // its bytes are checked at launch. Adoption pins need an immediate check.
+        if entry.skills.is_empty() {
+            return Some(entry.digest.clone());
+        }
+        let raw = self.state.get(&format!("profile/{profile}"))?;
+        let raw = String::from_utf8(raw).ok()?;
+        (access::skill_pins(&mut self.state, &raw).as_ref() == Some(&entry.skills))
+            .then(|| entry.digest.clone())
     }
 
     pub(crate) fn profile_access_error(&mut self, owner: &str, profile: &str) -> KernelError {
         if access::entries(&mut self.state, owner)
             .is_some_and(|entries| entries.iter().any(|e| e.profile == profile))
         {
+            if self
+                .profile_json(profile)
+                .is_some_and(|raw| crate::access::skill_pins(&mut self.state, &raw).is_none())
+            {
+                return refused("skills", "an adopted skill changed or is no longer offered");
+            }
             if access::index(&mut self.state)
                 .iter()
                 .any(|row| row.name == profile && row.stale)
@@ -2450,7 +2481,29 @@ impl<S: State, H: Host> Kernel<S, H> {
             return false;
         }
         match &rec.profile_digest {
-            Some(digest) => self.access_digest(owner, &rec.profile).as_deref() == Some(digest),
+            Some(digest) => {
+                let Some(entries) = access::entries(&mut self.state, owner) else {
+                    return false;
+                };
+                let Some(entry) = entries.iter().find(|e| e.profile == rec.profile) else {
+                    return false;
+                };
+                if entry.digest != *digest
+                    || entry.skills != rec.skill_pins
+                    || !access::holds(entry, &access::index(&mut self.state))
+                {
+                    return false;
+                }
+                if entry.skills.is_empty() {
+                    return true;
+                }
+                self.state
+                    .get(&format!("profile/{}", rec.profile))
+                    .and_then(|raw| String::from_utf8(raw).ok())
+                    .and_then(|raw| access::skill_pins(&mut self.state, &raw))
+                    .as_ref()
+                    == Some(&entry.skills)
+            }
             None => self.scratch_allowed(owner, &rec.profile),
         }
     }
@@ -2978,7 +3031,8 @@ impl<S: State, H: Host> Kernel<S, H> {
                 "changed since the participant allowed it",
             ));
         }
-        let parsed = parse_profile(&json).0;
+        let resolved = crate::skill_offers::resolve_json(&mut self.state, &json)?;
+        let parsed = parse_profile(&resolved).0;
         let backend = parsed
             .backend
             .as_deref()
@@ -3007,7 +3061,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
         }
         let model = parsed.model.as_deref().unwrap_or("default");
-        let refusals = check(&json, overlay, backend, model, None);
+        let refusals = check(&resolved, overlay, backend, model, None);
         if !refusals.is_empty() {
             return Err(KernelError::Refused(refusals));
         }
@@ -3031,6 +3085,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             key: key.to_string(),
             profile: profile.to_string(),
             profile_digest: self.access_digest(caller, profile),
+            skill_pins: access::skill_pins(&mut self.state, &json).unwrap_or_default(),
             backend: backend.as_str().to_string(),
             boot: _slots.boot,
             created: now,
@@ -3042,6 +3097,16 @@ impl<S: State, H: Host> Kernel<S, H> {
         // A later launch narrows as this one does (9.2).
         let narrowing = parse_overlay(overlay).0;
         rec.overlay = (narrowing != Overlay::default()).then(|| narrowing.clone());
+        if backend == Backend::Openai && !rec.skill_pins.is_empty() {
+            let compiled = apply_overlay(&parsed, &narrowing).0;
+            if compiled.skills.len() < rec.skill_pins.len() {
+                return Err(refused(
+                    "skills",
+                    "an adopted skill is missing from the compiled profile",
+                ));
+            }
+            self.seed_adopted_openai(&rec, compiled)?;
+        }
         let mut work = Work::default();
         self.prepare_first_input(&mut rec, past, input, now, &mut work)?;
         page.push(id.clone());

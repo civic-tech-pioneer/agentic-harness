@@ -41,6 +41,7 @@ pub fn put(state: &mut impl State, key: &str, value: Vec<u8>) -> Result<(), TooL
                 .unwrap_or_else(|| digest(&[])),
             profile: name,
             rev: 1,
+            skills: Vec::new(),
         })
         .collect();
     state.put("profiles", serde_json::to_vec(&index).unwrap())?;

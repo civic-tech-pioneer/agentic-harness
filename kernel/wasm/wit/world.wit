@@ -69,6 +69,25 @@ interface manage {                                   // the kernel's page, on th
   adopt: async func(offer: string, digest: string, %as: string) -> result<string, error>;
 }
 
+interface skill-offers {
+  use watane:host/refusal@0.2.0.{code};
+  record skill-file { path: string, content: string }
+  record offered-skill { name: string, description: string, files: list<skill-file> }
+  skills: async func() -> result<list<offered-skill>, code>;
+}
+
+interface skill-manage {
+  use sessions.{error};
+  use skill-offers.{offered-skill};
+  record skill-offer-info { name: string, description: string, digest: string, bytes: u32, adopted-as: list<string> }
+  record stored-skill { name: string, offer: string, digest: string, rev: u32, bytes: u32, stale: bool, gone: bool }
+  adopted-skills: async func(after: option<string>, max: u32) -> result<list<stored-skill>, error>;
+  skill-offers: async func(after: u32, max: u32) -> result<list<skill-offer-info>, error>;
+  skill-offer-text: async func(offer: string, digest: string) -> result<offered-skill, error>;
+  adopt-skill: async func(offer: string, digest: string, %as: string) -> result<string, error>;
+  delete-skill: async func(name: string) -> result<_, error>;
+}
+
 world agent {
   import watane:host/state@0.2.0;
   import watane:host/caller@0.2.0;
@@ -82,8 +101,10 @@ world agent {
   import watane:host/agent-access@0.2.0;
   import mods:claude-code/sessions@0.2.0;
   import offers;
+  import skill-offers;
   export sessions;
   export owner-reader;
   export manage;
+  export skill-manage;
   export watane:host/timer-sink@0.2.0;
 }

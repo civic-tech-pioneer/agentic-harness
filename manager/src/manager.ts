@@ -7,6 +7,9 @@ interface Stored { name: string; digest: string; rev: number; bytes: number; off
 interface Allowed { profile: string; digest: string; standing: string }
 interface Client { identity: string; allowed: Allowed[]; asking: string[] }
 interface Offer { name: string; description: string; digest: string; bytes: number; "adopted-as": string[] }
+interface StoredSkill { name: string; offer: string; digest: string; rev: number; bytes: number; stale: boolean; gone: boolean }
+interface SkillOffer { name: string; description: string; digest: string; bytes: number; "adopted-as": string[] }
+interface OfferedSkill { name: string; description: string; files: { path: string; content: string }[] }
 interface Refusal { field: string; backend?: string; model?: string; reason: string }
 
 /** A failed call: `kind` is the error case ("not-owner", "busy", "refused", "backend", ...), `payload` its value. */
@@ -30,6 +33,9 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     clients: [] as Client[],
     offers: [] as Offer[],
     offersFailed: false,
+    skills: [] as StoredSkill[], skillOffers: [] as SkillOffer[], skillOffersFailed: false,
+    skillView: null as { name: string; digest: string; record: OfferedSkill } | null,
+    skillAs: {} as Record<string,string>,
     editName: "", editText: "", selected: "",
     offerView: null as { name: string; digest: string; text: string } | null,
     adoptAs: {} as Record<string, string>,
@@ -39,7 +45,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
 
   async function call(fn: string, args: object): Promise<unknown> {
     let r: any;
-    try { r = await w.call(`manage.${fn}`, args); }
+    try { r = await w.call(fn.startsWith("skill-manage.") ? fn : `manage.${fn}`, args); }
     catch (e) { throw new Failure("host", (e as Error)?.message ?? String(e)); }
     if (r && typeof r === "object" && !Array.isArray(r) && "err" in r) {
       const e = r.err;
@@ -72,7 +78,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
   }
   function backToClosed(msg: string) {
     run++; clearTimeout(timer);
-    s.phase = "closed"; s.profiles = []; s.clients = []; s.offers = []; s.selected = ""; s.editName = ""; s.editText = ""; s.offerView = null; s.code = "";
+    s.phase = "closed"; s.profiles = []; s.clients = []; s.offers = []; s.skills = []; s.skillOffers = []; s.skillView = null; s.selected = ""; s.editName = ""; s.editText = ""; s.offerView = null; s.code = "";
     say(msg);
   }
 
@@ -90,6 +96,9 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
   const loadClients = (): Promise<Client[]> => pageAll<Client>("clients", (a) => ({ after: a.length ? a[a.length - 1].identity : null, max: CLIENTS_PAGE }), CLIENTS_PAGE);
   const loadOffers = (): Promise<Offer[]> => pageAll<Offer>("offers", (a) => ({ after: a.length, max: OFFERS_PAGE }), OFFERS_PAGE);
 
+  const loadSkills = (): Promise<StoredSkill[]> => pageAll<StoredSkill>("skill-manage.adopted-skills", (a) => ({ after: a.length ? a[a.length - 1].name : null, max: 16 }), 16);
+  const loadSkillOffers = (): Promise<SkillOffer[]> => pageAll<SkillOffer>("skill-manage.skill-offers", (a) => ({ after: a.length, max: 16 }), 16);
+
   async function loadAll() {
     const mine = ++run;
     try {
@@ -100,14 +109,21 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
         if (e instanceof Failure && e.kind === "not-owner") throw e;
         offerError = e;
       }
+      let skillOffers: SkillOffer[] = [], skillError: unknown;
+      try { skillOffers = await loadSkillOffers(); }
+      catch (e) { if (e instanceof Failure && e.kind === "not-owner") throw e; skillError = e; }
       const profiles = await loadProfiles();
+      const skills = await loadSkills();
       const clients = await loadClients();
       if (mine !== run || dead) return;
-      s.profiles = profiles; s.clients = clients; s.offers = offers; s.offersFailed = !!offerError; s.phase = "open";
-      if (offerError) fail(offerError);
+      s.profiles = profiles; s.clients = clients; s.offers = offers; s.offersFailed = !!offerError; s.skills = skills; s.skillOffers = skillOffers;
+      s.skillOffersFailed = !!skillError; s.phase = "open";
+      if (skillError) fail(skillError);
+      else if (offerError) fail(offerError);
       else {
         if (s.error) say("");
         if (s.offerView && !offers.some((o) => o.name === s.offerView?.name && o.digest === s.offerView.digest)) s.offerView = null;
+        if (s.skillView && !skillOffers.some((o) => o.name === s.skillView?.name && o.digest === s.skillView.digest)) s.skillView = null;
       }
     } catch (e) { if (mine === run && !dead) fail(e); }
     draw();
@@ -219,6 +235,30 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     return row;
   }
 
+  function skillRow(v: StoredSkill): HTMLElement {
+    const row=h("li","wm-row"); row.dataset.skill=v.name;
+    row.append(h("span","wm-grow wm-name",v.name),h("span","wm-muted wm-mono",short(v.digest)));
+    if(v.stale) row.append(chip("offer changed",true));
+    if(v.gone) row.append(chip("no longer offered",true));
+    row.append(btn("Delete skill",()=>act("skill-manage.delete-skill",{name:v.name},confirmInApp)));
+    return row;
+  }
+  function skillOfferRow(v: SkillOffer): HTMLElement {
+    const row=h("li","wm-row"); row.dataset.skillOffer=v.name;
+    row.append(h("div","wm-grow",h("span","wm-name",v.name)," ",h("span","wm-muted wm-mono",short(v.digest)),h("div","wm-muted",v.description)));
+    row.append(btn("View skill",async()=>{
+      try { const record=await call("skill-manage.skill-offer-text",{offer:v.name,digest:v.digest}) as OfferedSkill;
+        if(!record || record.name!==v.name || !Array.isArray(record.files)) throw new Failure("unreadable","skill offer");
+        s.skillView={name:v.name,digest:v.digest,record};
+      } catch(e) { fail(e); s.skillView=null; } draw();
+    }));
+    const as=h("input","wm-adopt-as"); as.type="text"; as.value=s.skillAs[v.name]??v.name;
+    as.setAttribute("aria-label",`Adopt skill ${v.name} as`); as.addEventListener("input",()=>{s.skillAs[v.name]=as.value;});
+    const adopt=btn("Adopt skill",()=>act("skill-manage.adopt-skill",{offer:v.name,digest:v.digest,as:as.value},confirmInApp));
+    adopt.disabled=s.skillView?.name!==v.name || s.skillView?.digest!==v.digest;
+    row.append(as,adopt); return row;
+  }
+
   function clientCard(c: Client): HTMLElement {
     const card = h("div", "wm-card");
     card.dataset.client = c.identity;
@@ -289,6 +329,16 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
       for (const o of s.offers) ol.append(offerRow(o));
       page.append(ol);
       if (s.offerView) page.append(h("div", "wm-card", h("div", "wm-muted", `Offer ${s.offerView.name}`), h("pre", "wm-offer-text", s.offerView.text)));
+      page.append(h("h2","","Stored skills"));
+      const sl=h("ul","wm-card"); sl.style.listStyle="none";
+      if(!s.skills.length) sl.append(h("li","wm-muted","No stored skills."));
+      for(const skill of s.skills) sl.append(skillRow(skill)); page.append(sl);
+      page.append(h("h2","","Skill offers"));
+      const sol=h("ul","wm-card"); sol.style.listStyle="none";
+      if(!s.skillOffers.length) sol.append(h("li","wm-muted",s.skillOffersFailed?"Skill offers could not be loaded.":"No skill offers."));
+      for(const offer of s.skillOffers) sol.append(skillOfferRow(offer)); page.append(sol);
+      if(s.skillView) { const view=h("div","wm-card",h("div","wm-muted",`Skill offer ${s.skillView.name}`));
+        for(const file of s.skillView.record.files) view.append(h("div","wm-mono",file.path),h("pre","wm-offer-text",file.content)); page.append(view); }
       page.append(h("h2", "", "Clients"));
       if (!s.clients.length) page.append(h("div", "wm-muted", "No clients yet."));
       for (const c of s.clients) page.append(clientCard(c));

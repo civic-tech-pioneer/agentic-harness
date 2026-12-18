@@ -1,0 +1,7 @@
+package mods:skilloffers@0.2.0;
+interface api { ping: async func(); change: async func(); }
+world skilloffers {
+  import watane:host/state@0.2.0;
+  export mods:agent/skill-offers@0.2.0;
+  export api;
+}

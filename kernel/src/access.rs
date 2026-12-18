@@ -11,6 +11,41 @@ pub struct AccessEntry {
     pub profile: String,
     pub digest: String,
     pub rev: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillPin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillPin {
+    pub name: String,
+    pub digest: String,
+    pub rev: u32,
+}
+
+pub fn skill_pins(state: &mut impl State, raw: &str) -> Option<Vec<SkillPin>> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let mut pins = Vec::new();
+    if let Some(skills) = value.get("skills") {
+        for skill in skills.as_array()? {
+            if let Some(name) = skill.get("adopted").and_then(|v| v.as_str()) {
+                if skill.as_object()?.len() != 1 {
+                    return None;
+                }
+                let a = crate::skill_offers::current(state, name).ok()?;
+                pins.push(SkillPin {
+                    name: name.into(),
+                    digest: a.digest,
+                    rev: a.rev,
+                });
+            }
+        }
+    }
+    pins.sort_by(|a, b| a.name.cmp(&b.name));
+    if pins.windows(2).any(|p| p[0].name == p[1].name) {
+        return None;
+    }
+    Some(pins)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +91,17 @@ pub fn entries(state: &mut impl State, owner: &str) -> Option<Vec<AccessEntry>> 
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
                 && valid_digest(&e.digest)
                 && e.rev > 0
+                && e.skills.len() <= 64
+                && e.skills.iter().all(|p| {
+                    !p.name.is_empty()
+                        && p.name.len() <= 64
+                        && p.name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && valid_digest(&p.digest)
+                        && p.rev > 0
+                })
+                && e.skills.windows(2).all(|p| p[0].name < p[1].name)
                 && names.insert(&e.profile)
         }))
     .then_some(entries)
@@ -178,6 +224,7 @@ mod tests {
                         profile: name,
                         digest: hash,
                         rev,
+                        skills: vec![],
                     }])
                     .unwrap(),
                 )
@@ -194,6 +241,7 @@ mod tests {
                 profile: format!("p{i}"),
                 digest: digest(b"profile"),
                 rev: 1,
+                skills: vec![],
             })
             .collect();
         state
@@ -209,6 +257,7 @@ mod tests {
             profile: "p".into(),
             digest: digest.clone(),
             rev: 1,
+            skills: vec![],
         };
         let mut row = ProfileIndexEntry {
             name: "p".into(),
@@ -284,6 +333,7 @@ mod tests {
                     profile: "p".into(),
                     digest: d,
                     rev: 1,
+                    skills: vec![],
                 }])
                 .unwrap(),
             )
@@ -333,6 +383,7 @@ mod tests {
                     profile: "p".into(),
                     digest: d.clone(),
                     rev: 1,
+                    skills: vec![],
                 }])
                 .unwrap(),
             )
@@ -452,6 +503,7 @@ mod tests {
             profile: "p".into(),
             digest: d.clone(),
             rev: 1,
+            skills: vec![],
         };
         let row = |name: &str, digest: &str| ProfileIndexEntry {
             name: name.into(),
@@ -477,6 +529,7 @@ mod tests {
             profile: name.into(),
             digest: digest.into(),
             rev,
+            skills: vec![],
         };
         let mut state = MemState::new();
         let put = |state: &mut MemState, rows: &Vec<AccessEntry>| {

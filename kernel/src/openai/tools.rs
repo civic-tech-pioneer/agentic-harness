@@ -285,6 +285,11 @@ impl<S: State, H: Host> Kernel<S, H> {
         let ls = self
             .loop_load(session)
             .ok_or_else(|| KernelError::Backend("OpenAI loop state is missing".into()))?;
+        // The wrapper checks for a toolset again after a response yields built-in
+        // calls. A skill-only profile has none to open, and is already in Tools.
+        if ls.policy.toolsets.is_empty() {
+            return Ok(None);
+        }
         if !rec.drive_active
             || rec.drive_turn != turn
             || !matches!(ls.phase, Phase::Driving { turn: t, .. } if t == turn)
@@ -308,7 +313,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             }
         }
-        Ok((!ls.policy.toolsets.is_empty()).then_some(ls.policy.toolsets))
+        Ok(Some(ls.policy.toolsets))
     }
 
     pub fn toolset_described(
