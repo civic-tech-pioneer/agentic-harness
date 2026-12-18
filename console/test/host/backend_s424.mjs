@@ -161,7 +161,10 @@ try {
   await api(clientPage, "change-skilloffer");
   ok(await call(manager, "skill-manage.skill-offers", { after: 0, max: 16 }), "refresh changed skill offer");
   const stale = await api(clientPage, "start", { key: "backend-skill-stale", profile: "writer-role", overlay: "{}", input: '[{"type":"text","text":"write"}]' });
-  assert.match(JSON.stringify(stale.err), /skills\[0\]\.adopted/, "AGT-F-2: changed skill refuses a new OpenAI session on its reference field");
+  const staleError = JSON.stringify(stale.err);
+  assert.match(staleError, /"field":"profile"/, "AGT-F-2: changed skill refuses the stale client's new OpenAI session");
+  assert.match(staleError, /changed since the participant allowed it/, "AGT-F-2: the client receives the fixed stale-profile reason");
+  assert.doesNotMatch(staleError, /my-writer|offer changed|no longer offered/, "AGT-F-2: an unallowed client learns no local skill name or standing");
   const changed = ok(await call(manager, "skill-manage.skill-offers", { after: 0, max: 16 }), "changed skill offers").find((row) => row.name === "writer");
   ok(await call(manager, "skill-manage.adopt-skill", { offer: "writer", digest: changed.digest, as: "my-writer" }), "readopt writer");
   await until("writer readopted", async () => ok(await call(manager, "skill-manage.adopted-skills", { after: null, max: 16 }), "stored skills").some((row) => row.name === "my-writer" && row.rev === 2 && !row.stale));
