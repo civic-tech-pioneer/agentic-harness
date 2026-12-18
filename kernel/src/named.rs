@@ -36,7 +36,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         if !self.may_use(caller, profile) {
             return match self.profile_access_error(caller, profile) {
                 crate::error::KernelError::Refused(r) => r,
-                _ => unreachable!(),
+                other => one("skills", &other.to_string()),
             };
         }
         let Some(json) = self.profile_json(profile) else {
