@@ -48,7 +48,7 @@ cat > "$case_dir/bin/git" <<'SH'
 #!/usr/bin/env bash
 set -eu
 printf 'git %s\n' "$*" >> "$TEST_LOG"
-if [[ $* == *'remote get-url origin'* ]]; then echo "https://github.com/${TEST_REPO:-tester/watane-channel}.git"; exit; fi
+if [[ $* == *'remote get-url origin'* ]]; then echo "${TEST_ORIGIN:-https://github.com/${TEST_REPO:-tester/watane-channel}.git}"; exit; fi
 if [[ $* == *'push -q'* && ${FAIL_PUSH:-} == yes ]]; then exit 1; fi
 if [[ $* == *'ls-remote'* || $* == *'diff --cached --quiet'* ]]; then exit 1; fi
 if [[ $* == *'init -q -b main'* ]]; then
@@ -171,6 +171,13 @@ test -f "$case_dir/agent-0.2.1"
 grep -q 'gh repo view civic-tech-pioneer/watane-apps' "$TEST_LOG"
 grep -q 'remote add origin https://github.com/civic-tech-pioneer/watane-apps.git' "$TEST_LOG"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
+# An existing site checkout aimed at another repository fails before signing.
+export TEST_ORIGIN=https://github.com/other/site.git
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq 're-point origin or remove dist/site/.git' "$case_dir/err"
+if grep -q 'dev publish' "$TEST_LOG"; then exit 1; fi
+unset TEST_ORIGIN
 # ac2: a mismatch is named and refused before any signing or build.
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://other.example/ > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
