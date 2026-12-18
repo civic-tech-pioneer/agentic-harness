@@ -1234,4 +1234,32 @@ mod boundary_tests {
         }
         assert!(!manage::valid_profile_text(valid)); // an offered profile cannot name the participant's local adoption
     }
+
+    #[test]
+    fn adv_s587_stale_client_learns_unallowed_version_skill_name() {
+        let mut k = Kernel::new(MemState::new(), FakeHost { connection_id: Some("c".into()), ..Default::default() });
+        k.manage_open("page").unwrap();
+        k.manage_on_item("t1", &serde_json::json!({"type":"granted"}));
+        let o = offered("approved"); let d = digest(&o);
+        k.host.offered_skills.push(o);
+        k.manage_adopt_skill("page", "research", &d, "acquisition-plan-q3").unwrap();
+        k.manage_on_item("t2", &serde_json::json!({"type":"granted"}));
+        k.manage_put_profile("page", "p", r#"{"backend":"claude"}"#).unwrap();
+        k.manage_on_item("t3", &serde_json::json!({"type":"granted"}));
+        let _ = k.profiles("alice");
+        k.manage_allow("page", "alice", "p").unwrap();
+        k.manage_on_item("t4", &serde_json::json!({"type":"granted"}));
+        assert!(k.may_use("alice", "p"));
+        k.manage_put_profile("page", "p", r#"{"backend":"claude","skills":[{"adopted":"acquisition-plan-q3"}]}"#).unwrap();
+        k.manage_on_item("t5", &serde_json::json!({"type":"granted"}));
+        assert!(!k.may_use("alice", "p"));
+        let mut rows = index(&mut k.state).unwrap();
+        rows[0].gone = true;
+        put_index(&mut k.state, &rows);
+        let refusals = k.check_named("alice", "p", "{}");
+        let start = k.start("alice", "k1", "p", "{}", "work");
+        let text = format!("{refusals:?} {start:?}");
+        assert!(!text.contains("acquisition-plan-q3"), "alice learns the local skill name of a version she was never allowed: {text}");
+        assert!(!text.contains("no longer offered"), "alice learns the adoption standing of an unallowed version: {text}");
+    }
 }
