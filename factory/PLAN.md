@@ -70,6 +70,7 @@ Sketched 2026-12-18 with S575 (design slices get their build sketched at once). 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-18 (Deputy Scissors) S575 sketched without its own spec-check: it is the design slice for 9.2/9.10, whose first job is reading those sections against FUNCTIONAL; S576 waits on it. Undo: run spec-check on design/ before S575 round 1.
 - 2026-12-16 (Deputy Paper) S560 merged on r1 approve 0/7 with user-sim REJECTED (1): the rejection was the PR body's claim that #280 is done; the deputy corrected the body (behaviour outcome ACCEPTED). Accepted R1.1, R1.2 (#371 records them in TECHNICAL 9.8, 9.7). Undo: #371.
 - 2026-12-15 (Deputy Rock) S539 merged on r3 approve (r1 2/6, r2 1/8, r3 0/1; adversary HELD r2, user-sim ACCEPTED r3). r2 F2.1 ruled blocking (outcome 3 literal); accepted R2.1 (pending store base checks digest, not rev) and R2.2 narrowed ("writes nothing" = no profile, offer or access entry change). P2.3 -> #348, P2.7 + r3 P3.1 -> #349.
 - 2026-12-15 (Deputy Scissors) S539 handed out ahead of the spec rollout draft #334 (waiting on the human, no meaning change): #334 rebases on it. `offers.profiles` is an `async func` (ledger C-offers-async). Skill offers left out into #343.
