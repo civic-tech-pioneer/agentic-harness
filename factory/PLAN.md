@@ -28,21 +28,13 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
-### S575: design the skill record and skill offers (AGT-F-2, skill half; design slice)
-Sketched 2026-12-18 (Deputy Scissors) from the survey of 2026-12-17: AGT-F-2's skill half is the highest-ranked unbuilt requirement here (Priority 1, the backend), held by #343; TECHNICAL 9.10 says it "awaits the skill record of 9.2". It is a design slice because it fixes a format other mods build on (the offered skill's record, and the `mods:agent/offers` interface that carries it): settled before code depends on it. Builder Codex, reviewer Claude. S576 builds on it once it merges.
-1. TECHNICAL 9.2 defines the skill record: what an offered skill holds (name, files, the limits of the `skills` launch field and its frontmatter rule), how its content hash is taken, and how it differs from a profile's `skills` entry; the state rows `adopted/<offer id>` and `skill-revisions/<id>` cite it.
-2. TECHNICAL 9.10 says how a skill offer travels: whether `mods:agent/offers@0.2.0` carries it as it stands or needs a new version (with the migration for today's profile offerers), how the console shows its content, how adoption, a changed offer ("stale until adopted again") and "no source named" apply to it, and how a profile or session names an adopted skill.
-3. The contract tests S576 must pass are named (which test files, which cases), and the trace ids are placed: AGT-F-2 (skill half) and any FUNCTIONAL line the design shows missing, proposed through spec-change, never added silently.
-4. Section 14's boundary rows for an offered skill: what a hostile offering mod can and cannot do with a skill's content (steer the agent through its text is "Not protected" or guarded, said either way).
-- Touches: `design/TECHNICAL.md` (9.2, 9.10, 14, the state table), `design/FUNCTIONAL.md` only through spec-change, a design note under `design/` if needed. No code.
-- Constraints: an offer still names no source mod; adoption alone gives no client access (AGT-F-56); nothing here changes the profile half S539 built. A departure from a human answer (N1 to N11, R1) goes to the human, not into the design.
-
 ### S576: skill offers, built (AGT-F-2 skill half; waits on S575)
-Sketched 2026-12-18 with S575 (design slices get their build sketched at once). Hand out once S575 merges; S575 may re-scope this sketch. Builder Codex, reviewer Claude; the adversary runs (section 14 changes).
+Sketched 2026-12-18 with S575 (design slices get their build sketched at once). S575 merged (2ceef21b): build against design/TECHNICAL.md 9.2, 9.7, 9.10 and 14 as merged. Waits also on the watane need W-SKILL-CONSENT (the app's words for the skill store and remove questions, named in section 15), placed through /decompose; hand out when that part is ready or its ledger allows a fake. Builder Codex, reviewer Claude; the adversary runs (section 14 changes).
 1. A mod that offers a skill: the participant sees its full content in the console and adopts it; before adoption no session uses it (AGT-F-2).
 2. An adopted skill reaches a session that names it, on Claude and on OpenAI, and the session can call it.
 3. The offering mod changes the skill's content: sessions stop using it until the participant adopts the new content; the console says it changed (AGT-F-2).
 4. Nowhere does the console or the kernel name which mod offered it (AGT-F-2).
+5. A Claude session made before this slice whose profile holds an inline skill keeps taking new work after the upgrade: its skill snapshot is backfilled (S575 review r3, R3.1, ruled into this slice rather than accepted).
 - Touches: `kernel/` (offers, `skill.rs`, state), `console/`, the offers WIT as S575 decides, test fixture mods.
 - Fixes #343 when every outcome holds.
 
@@ -70,6 +62,7 @@ Sketched 2026-12-18 with S575 (design slices get their build sketched at once). 
 Upkeep is GitHub issues labelled `upkeep` (with `guard`, `core` or `polish`, and `spec` for spec-side items), filed from this list on 2026-11-28 as #97 to #121 (deputy skill, section 2).
 
 ## Deputy decisions
+- 2026-12-18 (Deputy Scissors) S575 merged on r3 approve (r1 5/8, r2 1/7, r3 0/6; adversary HELD). Accepted: R2.1, one offerer's skill answer over 4 MiB makes every skill collect a backend error (only approved bytes run; in 9.10 and 14). Ruled, not accepted: R3.1 (pre-S576 Claude sessions with an inline skill stop after upgrade) goes into S576 as outcome 5; the user-sim's one rejection was this point.
 - 2026-12-18 (Deputy Scissors) S575 sketched without its own spec-check: it is the design slice for 9.2/9.10, whose first job is reading those sections against FUNCTIONAL; S576 waits on it. Undo: run spec-check on design/ before S575 round 1.
 - 2026-12-16 (Deputy Paper) S560 merged on r1 approve 0/7 with user-sim REJECTED (1): the rejection was the PR body's claim that #280 is done; the deputy corrected the body (behaviour outcome ACCEPTED). Accepted R1.1, R1.2 (#371 records them in TECHNICAL 9.8, 9.7). Undo: #371.
 - 2026-12-15 (Deputy Rock) S539 merged on r3 approve (r1 2/6, r2 1/8, r3 0/1; adversary HELD r2, user-sim ACCEPTED r3). r2 F2.1 ruled blocking (outcome 3 literal); accepted R2.1 (pending store base checks digest, not rev) and R2.2 narrowed ("writes nothing" = no profile, offer or access entry change). P2.3 -> #348, P2.7 + r3 P3.1 -> #349.
