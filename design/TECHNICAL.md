@@ -394,7 +394,7 @@ separate (9.10), and the kernel exports the additional
 The `agent` world imports `watane:host/state@0.2.0`,
 `caller@0.2.0`, `timers@0.2.0`, `host-info@0.2.0`,
 `agent-tools@0.2.0`, `reader-stream@0.2.0`, `agent-access@0.2.0`, `accounts@0.2.0`,
-`mods:claude-code/sessions@0.2.0`. It exports
+`mods:claude-code/sessions@0.2.0`, `mods:agent/offers@0.2.0` and `mods:agent/skill-offers@0.2.0`. It exports
 `sessions`, `manage`, `mods:agent/skill-manage@0.2.0` and `watane:host/timer-sink@0.2.0`. It does not import
 `claude-session`: providers own those host resources. The provider world
 imports `state`, `caller`, `claude-code` (or `claude-code-shell`),
@@ -963,7 +963,7 @@ The kernel's state (host 7: key-value, 4 MiB per value, no prefix scan):
 | `entries/<id>/<n>` | chunk n of the transcript: at most 256 entries and at most 64 KiB, or exactly one entry when that entry is over 64 KiB (an entry is at most 256 KiB, 9.4); an append that would take the last chunk past 64 KiB starts a new chunk, so an append rewrites at most 64 KiB plus the entry and earlier chunks are never rewritten; the session record's `chunks` lists the first index of each, so a read starts at the right chunk without reading the ones before |
 | `wire/<id>/<n>` | chunk n of the OpenAI wire history; the loop state's `wire-chunks` (in `loop/<id>`) lists the first wire index of each, so a request finds the chunk holding `active` (9.5) and reads none before it |
 | `loop/<id>` | the OpenAI loop state (9.5), with `active`, `wire-chunks` and the rendered skill listing |
-| `skills/<id>/<name>` | exact `SKILL.md` bytes pinned at root start or child admission for both backends, charged to the session; OpenAI reads them to execute an allowed skill call (11), Claude uses the same snapshot at each launch |
+| `skills/<id>/<name>` | for Claude, the complete pinned `{path, content}` map of every compiled skill, inline or adopted, including multi-file skills; for OpenAI, the exact `SKILL.md` bytes read for an allowed skill call (11). Written at root start or child admission, charged to the session; `skill-revisions/<id>` pins each file digest |
 | `skill-revisions/<id>` | for both backends, a session's skill names and SHA-256 file digests plus `{adopted, rev, digest}` for each adopted reference, pinned alongside the files for admission, new-work checks and deletion (9.2, 9.7, 11) |
 | `quota/<owner>` | `{bytes, sessions, pages}`: the owner's bytes and stored session count (including finished role sessions until owner deletion), the bytes counting every key the owner causes (9.3, Quota), and `pages` the entry count of each `owner/<owner>/<n>` page; later its live session timers (9.3) and its slot counts per kind (9.5), the slot counts tagged with the generation of `slots` (9.3): counts of an older boot read as zero, so the restart pass need not find every owner. Absent reads as all zero |
 | `quota` | `{bytes, sessions}`: the kernel-wide account, bytes and sessions of all owners (9.3); absent reads as zero |
@@ -1943,9 +1943,12 @@ profile; a separate client grant to start that profile is unnecessary.
   Claude and OpenAI sessions alike. At start or child admission, the kernel
   writes `skills/<id>/<name>` and `skill-revisions/<id>` alongside the
   session record; a later Claude launch reads those files, never a newly
-  offered or re-adopted skill. Re-allowing a changed skill cannot make an
-  older session's pins match: that session refuses new work, as an older
-  profile version does. A missing root is
+  offered or re-adopted skill. If any effective skill lacks its
+  `skills/<id>/<name>` snapshot, Claude refuses the launch on `skills`.
+  Re-allowing a changed skill alone cannot make an older session's pins
+  match: it refuses new work, as an older profile version does. Deletion
+  and recreation with the same approved bytes and restarted revision can
+  match an older pin, as profile restoration can (14). A missing root is
   `refused` on `profile` for new work. A `resume` deadline (9.3) that fires after a
   revocation does not resume the turn: it stays `paused` with no time, as at
   the timer cap (the deadline is gone, so a session with no other deadline
@@ -2266,7 +2269,9 @@ skill collect error changes no offer or adoption standing; a failing
 individual offerer is omitted. After the host returns the complete list,
 the kernel checks the aggregate UTF-8 bytes of every returned name,
 description, path and content before validating or discarding an element.
-Over 4 MiB returns a backend error and changes no standing. Within that
+Over 4 MiB returns a backend error and changes no standing. One oversized
+offerer answer can block every skill collect and freeze other adoptions,
+while only previously approved bytes can run. Within that
 bound the kernel keeps the first 64 valid `(name,digest)` pairs in host order,
 discarding invalid, oversized and duplicate pairs. The cap is separate from
 profile offers. Neither collect returns a source identity.
@@ -2280,7 +2285,7 @@ and stale rows. `after` is an exclusive local name cursor, and `max == 0` is
 refused. `skill-offers(after,max)` collects, updates only the index's
 standing, and returns pages of at most 16 with name, description, digest,
 `bytes` (the UTF-8 byte length of `SKILL.md` content), and local adoption
-names. `skill-offer-text(name,digest)` collects again and returns the exact
+names. `skill-offer-text(offer,digest)` collects again and returns the exact
 matching record, at most 1 MiB of file content plus bounded name, path and
 description. `adopt-skill` collects at proposal time and again after a host
 answer; it never relies on an earlier manager call's offer cache. There is
@@ -2291,10 +2296,13 @@ methods first checks the lease, so an unleased call invokes no collect.
 The manager shows the full offered record, every path and content byte,
 before enabling Adopt, with no source mod or inferred attribution. The
 participant picks a valid local name. The kernel builds a `skill-store`
-question text of at most 4 KiB: local name, offered name, 64-hex digest,
+question text of at most 4 KiB: local name, “new” or “replaces <old
+digest>”, offered name, 64-hex digest,
 content byte count and “watane does not say which mod offered it”. It
-includes no offered description or file bytes. A longer text is refused
-before asking; the full content stays in the manager. `adopt-skill` is an
+includes no offered description or file bytes. The kernel refuses an
+invalid local name on `as` and a summary over 4 KiB as `too-large` before
+asking; the host also returns its existing `too-large` refusal for an
+oversized summary. The full content stays in the manager. `adopt-skill` is an
 async proposal worker like `manage.adopt`: it commits an
 `access-ask/<question>` intent with `kind: skill-adopt`, local and offer
 names, exact offer digest, exact skill bytes, and the current local base
@@ -2324,7 +2332,7 @@ pending-intent and base-digest checks apply. At grant the worker rereads
 delete removes `adopted/<name>` and its index row together. A local name
 may later be reused; `rev` starts at 1 again. A pending adoption that
 compares only the base digest may apply after a delete and recreation of
-the same local name and digest (R2.1's accepted limit); it stores only the
+the same local name and digest (the digest-only limit of 14); it stores only the
 approved text and grants no profile or client access. `skill-adopt` and
 `skill-delete` use the existing `access-asks` count, cancellation, lease-loss
 and restart cleanup rules of 9.10. A collect or agent cannot write either
@@ -2757,7 +2765,9 @@ running Claude turn or dispatched OpenAI job may finish as in 9.10. A hostile
 description can imitate manager words in its own text; host consent words
 remain host-owned. Each manager call that collects may make the host receive
 and concatenate an unbounded invalid answer before the kernel can apply its
-4 MiB aggregate bound; at that point the call spends host memory and time
+4 MiB aggregate bound; one offerer can also exceed that bound and block all
+skill collects without making unapproved bytes run; at that point the call
+spends host memory and time
 and fails without changing standing. Repeated leased manager calls can
 repeat that cost. Watane's per-mod and inbound limits (host 6) bound each
 participant device's work, not the kernel's post-collect check.
@@ -2780,9 +2790,10 @@ and keeps the transcript through the last finished message.
 
 Realises: – (what watane's host gives the layer, and what it needs from it)
 
-Watane 0.2.0 provides the host imports of 2.1: per-task state and explicit
+Watane 0.2.0 provides the existing host imports of 2.1: per-task state and explicit
 commit, cancellation, typed refusal, durable timers, Claude session
 resources, account-bound HTTP, toolset resources and app access questions.
+W-SKILL-CONSENT remains an unprovided Watane interface need before skill adoption or deletion.
 The canonical WIT files are `host/wit/v0.2.0/host.wit` and `accounts.wit` in
 Watane. No host 0.1 stream, HTTPS-stream, request table, sink callback or
 hand-off is required. Pkg links the 0.2.0 imports by the installed mod's
@@ -3360,7 +3371,7 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     `s576_ac5_skill_question_rechecks` cover every skill-manage caller,
     connection and lease; 16-row adopted pages; four-question cap, exact
     proposal text, pending metadata, a late changed offer, stale base and
-    a profile stored during delete. `kernel/src/profile.rs`
+    a profile stored during delete, and a missing adopted reference at the profile-store grant. `kernel/src/profile.rs`
     and `kernel/src/access.rs` cases `s576_ac3_skill_reference_access_pin`:
     inline versus adopted syntax, missing/stale/gone refusal, revision and
     digest invalidation of an existing client grant, re-allow, a late
@@ -3369,7 +3380,7 @@ of `spec/VISION.md`. Their results are records, in `NOTES.md`.
     on adoption (AGT-F-56). `kernel/src/sessions.rs` and
     `kernel/src/delegation.rs` case `s576_ac6_both_backends_pin_adopted_skills`
     checks Claude and OpenAI root and child session pins before every new
-    input and launch, including after re-adoption and re-allow.
+    input and launch, including after re-adoption, re-allow, and delete/recreate with the same approved bytes and restarted revision.
 83b. (2.3, 11, AGT-F-2 skill half)
     `kernel/wasm/tests/offers-conformance.py` case
     `s576_ac7_skill_offers_wit_and_host_collect` checks both collect
