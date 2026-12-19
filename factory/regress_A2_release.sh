@@ -194,7 +194,10 @@ unset TEST_ORIGIN
 if grep -q 'git .*init -q -b main' "$TEST_LOG"; then exit 1; fi
 export TEST_TOPLEVEL="$case_dir/home/another-worktree"
 : > "$TEST_LOG"
-if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+rc=0
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+test "$rc" -eq 2
+grep -Fq 'remove dist/site/.git' "$case_dir/err"
 grep -Fq 'does not match site checkout' "$case_dir/err"
 if grep -q 'dev publish\|git .*push' "$TEST_LOG"; then exit 1; fi
 unset TEST_TOPLEVEL
@@ -205,6 +208,17 @@ ln -s "$case_dir/home" "$case_dir/home-link"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
 rm "$case_dir/home-link"
 rm -f "$case_dir/home/dist/site/.git"
+# A fresh site with a misplaced work tree signs locally, but never creates or pushes the repository.
+export TEST_TOPLEVEL="$case_dir/home/another-worktree"
+: > "$TEST_LOG"
+rc=0
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+test "$rc" -eq 2
+grep -Fq 'remove dist/site/.git' "$case_dir/err"
+grep -q 'dev publish' "$TEST_LOG"
+if grep -q 'git .*push\|gh repo create' "$TEST_LOG"; then exit 1; fi
+unset TEST_TOPLEVEL
+rm -rf "$case_dir/home/dist/site/.git"
 # ac2: a mismatch is named and refused before any signing or build.
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://other.example/ > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi

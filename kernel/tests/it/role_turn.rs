@@ -7,12 +7,17 @@ use serde_json::json;
 type K = Kernel<MemState, FakeHost>;
 
 #[test]
-fn s591_p1_8_role_turn_refuses_text_over_the_escaped_input_bound() {
+fn s591_p1_8_role_turn_bounds_the_serialized_acp_text_block() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
-    let controls = "\u{0000}".repeat(50_000); // 50 KiB raw, 300 KiB when stored as JSON
+    let quotes = "\"".repeat(131_072); // 256 KiB after ACP escaping, plus the block wrapper
+    assert!(matches!(
+        k.role_turn_begin("alice", "quotes", "p", &quotes),
+        Err(RoleFailure::Refused(cause)) if cause.contains("256 KiB")
+    ));
+    let controls = "\u{0000}".repeat(50_000);
     assert!(matches!(
         k.role_turn_begin("alice", "controls", "p", &controls),
-        Err(RoleFailure::Refused(cause)) if cause.contains("256 KiB")
+        Err(RoleFailure::Refused(cause)) if cause.contains("serialized ACP text block")
     ));
 }
 
@@ -432,14 +437,15 @@ fn ac1_json_looking_prompt_is_literal_plain_text() {
 }
 
 #[test]
-fn ac1_plain_text_bound_is_256_kib() {
+fn ac1_serialized_acp_text_block_bound_is_256_kib() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let overhead = json!([{"type":"text","text":""}]).to_string().len();
     assert!(matches!(
         k.role_turn_begin("alice", "too-big", "p", &"x".repeat(262_145)),
         Err(RoleFailure::Refused(_))
     ));
     assert!(matches!(
-        k.role_turn_begin("alice", "fits", "p", &"x".repeat(262_144)),
+        k.role_turn_begin("alice", "fits", "p", &"x".repeat(262_144 - overhead)),
         Ok(RoleBegin::Pending { turn: 1, .. })
     ));
 }

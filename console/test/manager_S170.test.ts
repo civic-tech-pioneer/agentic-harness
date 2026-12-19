@@ -383,6 +383,8 @@ describe("S576 skill offers", () => {
     expect([...root.querySelector('[data-skill-offer="research"]')!.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(true);
     expect([...root.querySelector('[data-skill-offer="other"]')!.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(false);
     click("View skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
+    const adoptAs = root.querySelector<HTMLInputElement>('[data-skill-offer="research"] input')!;
+    adoptAs.value = "old"; adoptAs.dispatchEvent(new Event("input", { bubbles: true }));
     click("Adopt skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     expect(f.calls.some((c) => c.fn === "skill-manage.adopt-skill" && c.args.offer === "research" && c.args.digest === digest)).toBe(true);
     expect(root.textContent).toContain("First confirm adoption in the app. Then allow each profile that uses this skill again; the app asks for a second confirmation.");
@@ -390,5 +392,21 @@ describe("S576 skill offers", () => {
     click("Refresh"); await tick();
     const changed = root.querySelector('[data-skill-offer="research"]')!;
     expect([...changed.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!.hasAttribute("disabled")).toBe(true); // AGT-F-2: viewed digest cannot authorize changed bytes
+  });
+  it("validator_r2_adopting_an_offer_under_a_new_name_does_not_promise_reallow", async () => {
+    const f = new Fake();
+    const digest = "a".repeat(64);
+    f.replies["skill-manage.adopted-skills"] = { ok: [{ name: "old", offer: "research", digest, rev: 1, bytes: 42, stale: true, gone: false }] };
+    f.replies["skill-manage.skill-offers"] = { ok: [{ name: "research", description: "Find sources", digest, bytes: 42, "adopted-as": ["old"] }] };
+    f.replies["skill-manage.skill-offer-text"] = { ok: { name: "research", description: "Find sources", files: [{ path: "SKILL.md", content: "Text" }] } };
+    f.replies["skill-manage.adopt-skill"] = { ok: "question-1" };
+    await open(f);
+    const row = root.querySelector('[data-skill-offer="research"]')!;
+    click("View skill", row); await tick();
+    const adoptAs = row.querySelector<HTMLInputElement>("input")!;
+    adoptAs.value = "research-two"; adoptAs.dispatchEvent(new Event("input", { bubbles: true }));
+    click("Adopt skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
+    expect(root.textContent).toContain("First confirm adoption in the app.");
+    expect(root.textContent).not.toContain("Then allow each profile that uses this skill again");
   });
 });

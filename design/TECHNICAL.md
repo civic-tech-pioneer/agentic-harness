@@ -465,7 +465,7 @@ pending input from `busy` because a drive owns the turn.
 
 `role-turn` is one awaited C5-async call. It checks pinned access and rejects
 any profile with tools, shell, web, delegates or other interactive asks. The
-caller sends plain text, at most 256 KiB, and supplies its idempotency key.
+caller sends plain text whose serialized ACP text block is at most 256 KiB, and supplies its idempotency key.
 The kernel creates a session, commits its first input, drives one turn by the
 same path as `drive`, and returns its final plain text. The `turn` in the
 answer is the session's monotonically increasing accepted turn number,
@@ -2681,6 +2681,7 @@ stage E).
 | A profile or overlay cannot widen what the participant set | compilation and the refuse table (9.2, 11; AGT-F-3, AGT-F-4) | `kernel/src/profile.rs` (also the OpenAI rule names, 9.6), `kernel/src/overlay.rs`, `kernel/src/refuse.rs`, `kernel/src/check.rs`, `kernel/src/access.rs` (pinned versions), `kernel/src/named.rs` (`check` and `profiles` read `access/` first, 9.1), `kernel/src/error.rs` |
 
 Not protected: the page-only `owner-reader` gate is defence in depth whose `owner == "page"` check has no direct host proof yet; the existing native test covers channel naming only (#320 P2.5).
+Not protected: the publisher's `dist/site` checkout, including its index, hooks and config, is trusted. Its origin fetch URL may differ from the effective push URL through `pushurl` or `pushInsteadOf`; clients verify the channel signature (17, Release procedure).
 Not protected: an unacknowledged detached interrupt may name a reused provider session id after a provider restart; provider ids start again at `p1`.
 Not protected: a broken or hostile trusted provider can leave one pending interrupt subtask per failed turn; the kernel does not cap them.
 Not protected: after Stop's bounded write times out, a provider that never acknowledges can leave the detached interrupt pending and keep working outside the released slot.

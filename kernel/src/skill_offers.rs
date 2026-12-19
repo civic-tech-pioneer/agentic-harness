@@ -934,6 +934,10 @@ mod boundary_tests {
         let refusals = k.check_named("page", "p", "{}");
         let reason = &refusals[0].reason;
         assert!(reason.contains("no longer offered"), "{refusals:?}");
+        assert!(
+            reason.contains("remove this skill from the profile and allow the profile again"),
+            "#386 P2.5: {reason}"
+        );
         rows[0].gone = false;
         put_index(&mut k.state, &rows);
         assert!(

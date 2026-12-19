@@ -10,7 +10,7 @@ if [[ $# -lt 2 ]]; then
 fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-publisher_home=$(cd "$1" && pwd)
+publisher_home=$(cd "$1" && pwd -P)
 channel=$2
 shift 2
 repo= site= default_site= release_mode=--public
@@ -51,8 +51,8 @@ site_checkout() {
   local site=$1 top
   top=$(git -C "$site" rev-parse --show-toplevel 2>/dev/null || true)
   [[ $top == "$site" ]] || {
-    echo "Site Git work tree ${top:-<missing>} does not match site checkout $site." >&2
-    return 1
+    echo "Site Git work tree ${top:-<missing>} does not match site checkout $site; remove dist/site/.git before publishing." >&2
+    return 2
   }
 }
 if [[ $release_mode != loopback ]]; then
