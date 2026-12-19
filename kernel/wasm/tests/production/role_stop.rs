@@ -309,6 +309,7 @@ fn main() {
         .is_none(),
         "Stop was refused"
     );
+    let delivery_deadline = Instant::now() + Duration::from_millis(500);
     until("resumed turn interrupted", || {
         entries()
             .iter()
@@ -326,7 +327,6 @@ fn main() {
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .collect::<Vec<_>>()
     };
-    let delivery_deadline = Instant::now() + Duration::from_millis(500);
     while !fake_lines().iter().any(|row| {
         row["stdin"]
             .as_str()
