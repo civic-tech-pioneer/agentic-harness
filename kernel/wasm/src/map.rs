@@ -1,9 +1,9 @@
 //! The host-independent mappings between the crate's types and the WIT's (AC4, AC5, AC6).
 
-use crate::exports::mods::agent::manage as m;
-use crate::exports::mods::agent::sessions as wit;
-use crate::exports::mods::agent::skill_manage as sm;
-use crate::mods::agent::skill_offers as so;
+use crate::exports::mods::agent0_2_1::manage as m;
+use crate::exports::mods::agent0_2_1::sessions as wit;
+use crate::exports::mods::agent0_2_1::skill_manage as sm;
+use crate::mods::agent0_2_0::skill_offers as so;
 use crate::watane::host::{agent_access, agent_tools, claude_types};
 use agent_kernel::manage::{ClientInfo, Standing, StoredProfile};
 use agent_kernel::offers::OfferInfo;

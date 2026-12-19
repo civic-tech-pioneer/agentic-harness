@@ -141,16 +141,29 @@ interface claude-session {
   }
 }
 interface claude-code {
+  use agent-tools.{toolset};
   record starting { progress: stream<progress>, session: future<result<session, start-error>> }
   start: func(launch: string) -> result<starting, start-error>;
+  record identified-session { session: session, identity: string }
+  record identified-starting { progress: stream<progress>, session: future<result<identified-session, start-error>> }
+  start-with-tools: func(launch: string, tools: borrow<toolset>) -> result<identified-starting, start-error>;
 }
 interface claude-code-shell {
+  use agent-tools.{toolset};
   record starting { progress: stream<progress>, session: future<result<session, start-error>> }
   start: func(launch: string) -> result<starting, start-error>;
+  record identified-session { session: session, identity: string }
+  record identified-starting { progress: stream<progress>, session: future<result<identified-session, start-error>> }
+  start-with-tools: func(launch: string, tools: borrow<toolset>) -> result<identified-starting, start-error>;
 }
 interface agent-tools {
   resource toolset {
     describe: func() -> result<list<tool>, tools-error>;
+    call: async func(key: string, tool: string, args: string) -> result<string, tools-error>;
+    open-session: func() -> result<session-tools, tools-error>;
+  }
+  resource session-tools {
+    identity: func() -> result<string, tools-error>;
     call: async func(key: string, tool: string, args: string) -> result<string, tools-error>;
   }
   record opening { progress: stream<progress>, toolset: future<result<toolset, tools-error>> }
@@ -194,15 +207,15 @@ response, with the credential never exposed to the mod. `agent-access.ask`
 awaits the app answer in the kernel's page chain, and the manager binds its
 lease to `caller.connection` as in 9.10.
 
-### 2.2 Providers (`mods:claude-code@0.2.0`)
+### 2.2 Providers (`mods:claude-code@0.2.1`)
 
 ```wit
-package mods:claude-code@0.2.0;
+package mods:claude-code@0.2.1;
 
 interface sessions {
   use watane:host/claude-types@0.2.0.{start-error, session-error, decision};
-  record started { session: string, direct: bool }
-  start: async func(request: string, launch: string, input: string) -> result<started, start-error>;
+  record started { session: string, direct: bool, identity: option<string> }
+  start: async func(request: string, launch: string, input: string, toolsets: list<string>) -> result<started, start-error>;
   consent: async func(request: string) -> option<string>;
   events: async func(session: string) -> stream<list<u8>>;
   say: async func(session: string, content: string) -> result<_, session-error>;
@@ -211,6 +224,15 @@ interface sessions {
   compact: async func(session: string) -> result<_, session-error>;
 }
 ```
+
+For a Claude profile with toolsets, the provider opens the compiled toolset
+names under the origin client's host consent, holds that resource throughout
+the session, and calls the host's `start-with-tools` (or its shell twin).
+`started.identity` is exactly the host's `identified-session.identity`; the
+provider does not derive or mint it. A profile without toolsets keeps the
+ordinary `start` and returns `none` for identity. The kernel stores the value
+before it reports the drive's tool calls. The provider interface is paired
+with the kernel's 0.2.1 import; an older provider cannot supply this result.
 
 `start-error`, `session-error` and `decision` have the exact cases of
 `watane:host/claude-types@0.2.0`. The provider keeps the host-owned
@@ -254,10 +276,10 @@ error. `consent` returns `none` to a non-kernel caller.
 It does not expose a WIT
 resource across a mod link: Watane 0.2.0 does not pipe mod-defined resources.
 
-### 2.3 Kernel (`mods:agent@0.2.0`)
+### 2.3 Kernel (`mods:agent@0.2.1`)
 
 ```wit
-package mods:agent@0.2.0;
+package mods:agent@0.2.1;
 
 // The agent kernel (TECHNICAL 2.3). World `agent` links against host 19 with watane F-P2's
 // `agent-access` and `caller.connection` (TECHNICAL 15).
@@ -271,6 +293,7 @@ interface sessions {
   variant error { not-owner, unknown-session, refused(list<refusal>), queue-full, quota, paused(u64), backend(string), unknown-input, unknown-allow, behind(u64), too-large(u64), busy }
 
   start: async func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
+  tool-identity: async func(session: string) -> result<string, error>;
   start-in-folder: async func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
@@ -298,12 +321,6 @@ interface sessions {
 interface owner-reader {
   use sessions.{attachment};
   attach: async func(session: string, after: u64, caps: string) -> attachment;
-}
-
-interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
-  use watane:host/refusal@0.2.0.{code};
-  record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
-  profiles: async func() -> result<list<offered-profile>, code>;
 }
 
 interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
@@ -337,9 +354,9 @@ world agent {
   import watane:host/agent-tools@0.2.0;
   import watane:host/reader-stream@0.2.0;
   import watane:host/agent-access@0.2.0;
-  import mods:claude-code/sessions@0.2.0;
-  import offers; // mods:agent/offers@0.2.0
-  import skill-offers;
+  import mods:claude-code/sessions@0.2.1;
+  import mods:agent/offers@0.2.0;
+  import mods:agent/skill-offers@0.2.0;
   export sessions;
   export skill-manage;
   export manage;
@@ -352,14 +369,18 @@ state-only reads and writes, so one world uses wit-bindgen 0.63's async
 export bindings and no sync export attempts to retain a spawned task.
 `drive` can remain awaited while an owner ask is open or an OpenAI tool job
 awaits a slot; its cancellable checks run every 50 ms (7, 9.5).
-The following additional interfaces belong to the same
-`mods:agent@0.2.0` package. `skill-offers` is a new own-package collect,
-imported alongside the unchanged `offers`; `skill-manage` is a new export.
-Adding an interface leaves the existing `offers`, `manage` and `sessions`
-interface types and their subscribers unchanged.
+The existing `offers` and `skill-offers` collects remain imports at
+`mods:agent@0.2.0`, so installed offering mods keep linking. The new
+`skill-manage` and `sessions` exports use `mods:agent@0.2.1`.
 
 ```wit
 package mods:agent@0.2.0;
+
+interface offers { // collect exported by offering mods, imported by the kernel
+  use watane:host/refusal@0.2.0.{code};
+  record offered-profile { name: string, description: string, profile: string }
+  profiles: async func() -> result<list<offered-profile>, code>;
+}
 
 interface skill-offers {
   use watane:host/refusal@0.2.0.{code};
@@ -367,10 +388,17 @@ interface skill-offers {
   record offered-skill { name: string, description: string, files: list<skill-file> }
   skills: async func() -> result<list<offered-skill>, code>;
 }
+```
+
+The new manager export has the kernel's 0.2.1 version while taking the old
+`offered-skill` type from its collect import:
+
+```wit
+package mods:agent@0.2.1;
 
 interface skill-manage { // the kernel's page, on the participant's lease only (9.10): else `not-owner`
   use sessions.{error};
-  use skill-offers.{offered-skill};
+  use mods:agent/skill-offers@0.2.0.{offered-skill};
   record skill-offer-info { name: string, description: string, digest: string, bytes: u32, adopted-as: list<string> }
   record stored-skill { name: string, offer: string, digest: string, rev: u32, bytes: u32, stale: bool, gone: bool }
   adopted-skills: async func(after: option<string>, max: u32) -> result<list<stored-skill>, error>;
@@ -387,20 +415,28 @@ mod's own package, so no host version migration is needed. A profile offerer
 keeps exporting only `offers@0.2.0`; a skill offerer exports
 `skill-offers@0.2.0`. A mod may export both. Each subscription link is
 separate (9.10), and the kernel exports the additional
-`skill-manage@0.2.0` without changing the existing manager ABI.
+`skill-manage@0.2.1` without changing the existing manager ABI.
 
 The `agent` world imports `watane:host/state@0.2.0`,
 `caller@0.2.0`, `timers@0.2.0`, `host-info@0.2.0`,
 `agent-tools@0.2.0`, `reader-stream@0.2.0`, `agent-access@0.2.0`, `accounts@0.2.0`,
-`mods:claude-code/sessions@0.2.0`, `mods:agent/offers@0.2.0` and `mods:agent/skill-offers@0.2.0`. It exports
-`sessions`, `manage`, `mods:agent/skill-manage@0.2.0` and `watane:host/timer-sink@0.2.0`. It does not import
+`mods:claude-code/sessions@0.2.1`, `mods:agent/offers@0.2.0` and `mods:agent/skill-offers@0.2.0`. It exports
+`sessions`, `manage`, `mods:agent/skill-manage@0.2.1` and `watane:host/timer-sink@0.2.0`. It does not import
 `claude-session`: providers own those host resources. The provider world
 imports `state`, `caller`, `claude-code` (or `claude-code-shell`),
 `claude-session` and, for the checked provider, `accounts`, all at 0.2.0;
-it exports `mods:claude-code/sessions@0.2.0`. The mock exports the exact
-`mods:agent/sessions@0.2.0` interface and implements the same direct attach
-stream and awaited role turn against scripted answers. The WIT files of the
-kernel, providers and mock copy these declarations verbatim.
+it exports `mods:claude-code/sessions@0.2.1`. The mock exports
+`mods:agent/sessions@0.2.1` and implements its direct attach stream and
+awaited role turn against scripted answers.
+
+`tool-identity` reads only the named session's stored host-issued tool identity, after
+the same owner check as `read`. It returns `not-owner` for another client,
+`unknown-session` for an absent record, and `backend` if no host identity has
+yet been acquired. The read never grants access to the session, a tool or a
+toolset. The kernel records the host's value when a `drive` first opens that
+session's tools and never mints one. `start` keeps returning the kernel's
+`s<n>` id and remains a state-only call; the first drive acquires tools.
+The additive 0.2.1 sessions export accepts callers built for 0.2.0.
 
 `start`, `start-in-folder`, `check` and `profiles` read the pinned entries of 9.10,
 and `profiles` and `check` add the caller to `clients`. `digest` is the
@@ -834,8 +870,15 @@ the tool's mod with that mod's own invoke budget. In Watane host 19.5 and
 runtime 6.2, each call has a separate state-write and outbox allowance and
 transaction. Calls of the same tool mod share its instance memory, handles
 and stored-state quota; the host sets no guest fuel or wall-time limit per
-call (runtime 6.3). A dropped drive drops its toolset
-and pending calls. The host checks origin-client consent and the toolset
+call (runtime 6.3). On the OpenAI path the kernel calls
+`toolset.open-session()` once for each kernel session, records the returned
+`session-tools.identity()`, and makes that session's tool calls through
+`session-tools.call`. It keeps both resources in instance memory for later
+drives of that session. It never uses the identity for a grant, consent, or
+call. A new host generation invalidates the resource; a changed identity on
+reopen fails the drive rather than relabeling the recorded session. A dropped
+drive drops its pending calls; the resources stay in the instance until the
+session is deleted or the host restarts. The host checks origin-client consent and the toolset
 scope on open and call; no handle string or MCP token enters kernel state.
 The call key deduplicates a tool effect as host 19.5 defines. `parallel` and
 `idempotent` come from the tool's annotation, default false; only the
@@ -1085,7 +1128,7 @@ as a detached task. Stop still commits
 `idle {interrupted}` and closes the turn (AGT-F-60).
 
 
-Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `skill-pins` (sorted `{name,digest,rev}` pins for every referenced adoption, empty if none), `backend`, `title`,
+Session record: `id` (made by the kernel, at most 64 bytes), `owner`, `key`, `profile`, `profile-digest` (the digest of the profile version `start` checked, 9.10; absent for the built-in `scratch`), `skill-pins` (sorted `{name,digest,rev}` pins for every referenced adoption, empty if none), `backend`, `tool-identity?` (exact host-issued identity for this session's tool calls, kept through restart; never used for authority), `title`,
 `workspace`, `requested-folder` (the launch path of a picked folder, for display and retry before initialization), `folder` (the workspace's own folder: the `cwd` of the first provider `system/init`, kept once when it is a plain absolute folder, 4.6; absent before it), `init-seen` (true once the first `system/init` was read: only that one sets `folder`), `claude-uuid`, `parent?`, `task-call?` (on a child: the root's `task` call id while its delegated first turn is outstanding, 9.7), `children`, `turn`,
 `boot` (the generation of the session's last restart step, or of its creation; "Restart" below), `owner-page` (the `owner/<owner>/<n>` page that lists it, 9.1), `bytes` (the bytes of the session's keys other than its record, 9.3 Quota, so `delete` frees them without reading them), `active-page` (the `active/` page that lists the session, absent when it is not listed; 9.1),
 `allows`
@@ -2464,7 +2507,7 @@ changed proposal. A dropped page call cancels its question worker through
 
 Realises: AGT-F-32, AGT-F-33, AGT-F-34, AGT-F-35, AGT-F-53
 
-Both providers implement the exact `mods:claude-code/sessions@0.2.0`
+Both providers implement the exact `mods:claude-code/sessions@0.2.1`
 interface of 2.2. Every method compares `caller.identity()` with the kernel's
 single pinned identity before an effect, and otherwise refuses `not-owner`.
 For `events`, that refusal is the in-band error of 2.2. The provider reads
@@ -2666,7 +2709,7 @@ stage E).
 | A plan token goes only to OpenAI's agent endpoints | account binding, forbidden headers, no redirects (5) | watane `host/src/agent/accounts.rs` |
 | A judge key goes only to its judge | the account binding of `judge` (identity, value, origin parse and lifetime as 5): the provider it was entered for, `POST`, the account's origin in the provider's `[http]`, no redirects (5); the same binding means the session's excerpt (the tool call, its input and the 4 KiB transcript excerpt of 10) leaves the machine only to the participant's own judge | watane `host/src/agent/accounts.rs`, `app/` judge account; `provider-checked/mod.toml`, `provider-checked/logic/src/judge.rs`, `provider-checked/logic/src/lib.rs` |
 | A mod in the middle gains no authority | host consent (8); the providers' `sessions` compare one pinned kernel identity (2.2, 10) | watane `host/` consent, `app/` consent storage; `mod.toml`; the providers' `mod.toml` and `src/lib.rs` (the unchecked one: `provider/mod.toml`, `provider/wit/world.wit`, `provider/logic/src/lib.rs`, `provider/BOUNDARIES.md`); the checked one: `provider-checked/mod.toml`, `provider-checked/wit/world.wit`, `provider-checked/logic/src/lib.rs`, `provider-checked/BOUNDARIES.md`; `factory/release.sh` pins the release identity |
-| A session is private | owner checks on every `sessions` and `manage` call, including `drive` and `role-turn`; provider checks pinned kernel identity; the direct attach pipe belongs only to its caller (2.2, 2.3, 3, 9.3) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/transcript.rs`, `kernel/wasm/wit/world.wit`; `provider/logic/src/lib.rs`, `provider-checked/logic/src/lib.rs`; Watane host 0.2.0 runtime |
+| A session is private | owner checks on every `sessions` and `manage` call, including `drive`, `role-turn` and `tool-identity`; provider checks pinned kernel identity; the direct attach pipe belongs only to its caller (2.2, 2.3, 3, 9.3) | `kernel/src/sessions.rs`, `kernel/src/record.rs`, `kernel/wasm/src/lib.rs`, `kernel/wasm/src/component.rs`, `kernel/src/transcript.rs`, `kernel/wasm/wit/world.wit`; `provider/logic/src/lib.rs`, `provider-checked/logic/src/lib.rs`; Watane host 0.2.0 runtime |
 | An ask reaches the owner only while she is attached | Watane rc.6 host `reader-stream` marks only an accepted page attachment present; the kernel checks its current generation and session with a nonblocking host write at each Claude ask, and denies on failure or replacement (9.4, 9.6); the console ignores the empty probe and disables ask actions on replacement | `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `kernel/wasm/wit/deps/watane-host/host.wit`, `kernel/src/sessions.rs`, `console/kit/watane.ts`; watane `host/src/runtime/reader_stream.rs`, `host/src/runtime/call.rs` |
 | A dropped role turn ends its work | `caller.on-cancel` in the same live task, kernel-owned deadline and Stop, durable interrupted state, resource and pipe closure; no answer after cancellation (2.3, 9.3, 9.5) | `kernel/src/sessions.rs`, `kernel/wasm/src/lib.rs`, `kernel/src/openai/run.rs`, `kernel/wasm/wit/world.wit` |
 | Unadopted or changed skill text cannot enter a new turn | a reference resolves only from a granted `adopted/` record, successful collect marks changed or absent offers unusable, and `check`, start, new work and child admission compare adoption pins in profile access and the root session record; OpenAI also saves exact tool bytes (9.2, 9.10). The collector and page cannot write approval or access; a host skill-change answer (W-SKILL-CONSENT, Watane v0.2.0-rc.2) approves adoption and a separate `allow` answer grants client access (9.10) | `kernel/src/skill_offers.rs`, `kernel/src/offers.rs`, `kernel/src/manage.rs`, `kernel/src/call.rs`, `kernel/src/profile.rs`, `kernel/src/access.rs`, `kernel/src/named.rs`, `kernel/src/sessions.rs`, `kernel/src/record.rs`, `kernel/src/delegation.rs`, `kernel/src/openai/skill.rs`, `kernel/src/openai/run.rs`, `kernel/src/openai/task.rs`, `kernel/wasm/src/component.rs`, `kernel/wasm/wit/world.wit`, `manager/` |
@@ -3568,7 +3611,7 @@ it, and its failure blocks no merge.
 Realises: – (a test mod for clients of the kernel interface)
 
 `mock/` is a test-only Watane mod for capability tests and cloud previews. It
-exports the `mods:agent@0.2.0/sessions` interface of 2.3, so a client
+exports the `mods:agent@0.2.1/sessions` interface of 2.3, so a client
 can link to it in place of the kernel in a disposable test home. It has no
 agent backend, HTTP grant, profile manager, or participant subscription. It is
 never a participant backend or a release artifact.

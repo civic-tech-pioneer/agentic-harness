@@ -1,0 +1,15 @@
+package mods:agent@0.2.0;
+
+// Existing collect interfaces keep their ABI for installed offering mods.
+interface offers {
+  use watane:host/refusal@0.2.0.{code};
+  record offered-profile { name: string, description: string, profile: string }
+  profiles: async func() -> result<list<offered-profile>, code>;
+}
+
+interface skill-offers {
+  use watane:host/refusal@0.2.0.{code};
+  record skill-file { path: string, content: string }
+  record offered-skill { name: string, description: string, files: list<skill-file> }
+  skills: async func() -> result<list<offered-skill>, code>;
+}

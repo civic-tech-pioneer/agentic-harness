@@ -8,6 +8,9 @@ struct Client;
 export!(Client);
 
 impl Guest for Client {
+    async fn tool_identity(session: String) -> Result<String, String> {
+        sessions::tool_identity(session).await.map_err(|e| format!("{e:?}"))
+    }
     async fn start(key: String, input: String) -> Result<String, String> {
         sessions::start(key, "Tools".into(), "{}".into(), input)
             .await
@@ -26,6 +29,7 @@ impl Guest for Client {
     }
 
     async fn note(id: String) -> String {
-        format!("preview tool result {id}")
+        let identity = watane::host::caller::identity().unwrap_or_default();
+        format!("preview tool result {id} ({identity})")
     }
 }

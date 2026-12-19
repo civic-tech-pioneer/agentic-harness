@@ -208,6 +208,11 @@ fn get_for<'a>(d: &'a Data, id: &str, who: &str) -> Result<&'a Session, Error> {
 fn get<'a>(d: &'a Data, id: &str) -> Result<&'a Session, Error> {
     get_for(d, id, &owner())
 }
+
+fn tool_identity_for(d: &Data, id: &str, who: &str) -> Result<String, Error> {
+    let _ = get_for(d, id, who)?;
+    Err(Error::Backend("scripted session has no host tools".into()))
+}
 fn get_mut<'a>(d: &'a mut Data, id: &str) -> Result<&'a mut Session, Error> {
     let s = d
         .sessions
@@ -720,6 +725,9 @@ impl exports::mods::agent::owner_reader::Guest for Mock {
 }
 
 impl Guest for Mock {
+    async fn tool_identity(session: String) -> Result<String, Error> {
+        tool_identity_for(&load(), &session, &owner())
+    }
     async fn role_turn(
         key: String,
         profile: String,
@@ -1319,6 +1327,14 @@ mod tests {
         assert!(matches!(
             get_for(&d, "missing", "local/rating"),
             Err(Error::UnknownSession)
+        ));
+        assert!(matches!(
+            tool_identity_for(&d, "mock-1", "local/ranking"),
+            Err(Error::NotOwner)
+        ));
+        assert!(matches!(
+            tool_identity_for(&d, "mock-1", "local/rating"),
+            Err(Error::Backend(_))
         ));
     }
 }

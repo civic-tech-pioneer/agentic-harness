@@ -120,6 +120,7 @@ const fields = (rs) => rs.map((r) => r.field);
 const keyOf = () => `host-d-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 const TOOL = { backend: "openai", model: "gpt-5", toolsets: ["stage-d"], allow: [tool] };
+const CLAUDE_TOOL = { backend: "claude", toolsets: ["stage-d"] };
 const TIDY = { backend: "openai", model: "gpt-5", tools: ["Read", "Edit"], allow: ["Read(/tmp/**)"] };
 const SORT = { backend: "openai", model: "gpt-5" };
 const SCRATCH = '{"backend":"claude","partial":true,"ask":true}';
@@ -472,7 +473,7 @@ async function main() {
       client.consents = [...(client.consents ?? []), { kind: "toolset", toolset: "stage-d", functions: [tool] }];
     }
     writeFileSync(catalogPath, JSON.stringify(catalog));
-    const profiles = { scratch: SCRATCH, Sort: JSON.stringify(SORT), Tidy: JSON.stringify(TIDY), Tools: JSON.stringify(TOOL) };
+    const profiles = { scratch: SCRATCH, Sort: JSON.stringify(SORT), Tidy: JSON.stringify(TIDY), Tools: JSON.stringify(TOOL), ClaudeTools: JSON.stringify(CLAUDE_TOOL) };
     const index = Object.entries(profiles).map(([name, bytes]) => ({
       name, digest: createHash("sha256").update(bytes).digest("hex"), rev: 1, bytes: Buffer.byteLength(bytes),
     }));
@@ -480,7 +481,7 @@ async function main() {
     seed("profiles", JSON.stringify(index));
     const grant = (names) => JSON.stringify(index.filter(({ name }) => names.includes(name))
       .map(({ name, digest, rev }) => ({ profile: name, digest, rev })));
-    seed("access/page", grant(["scratch", "Sort", "Tidy", "Tools"]));
+    seed("access/page", grant(["scratch", "Sort", "Tidy", "Tools", "ClaudeTools"]));
     seed(`access/local/${toolMod}`, grant(load ? ["scratch", "Tools"] : ["Tools"]));
     serve();
     say(`served page: ${preview.url}`);
@@ -492,10 +493,10 @@ async function main() {
     }
 
     // AC2: the profile list and each refusal named
-    await check("profiles: the kernel lists scratch and the three OpenAI profiles in order with their backends", async () => {
+    await check("profiles: the kernel lists scratch and four named profiles in order with their backends", async () => {
       const ps = await post("sessions.profiles", {});
-      ensure(same(ps.map((p) => p.name), ["scratch", "Sort", "Tidy", "Tools"]), `names ${JSON.stringify(ps)}`);
-      ensure(same(ps.map((p) => p.backend), ["claude", "openai", "openai", "openai"]), `backends ${JSON.stringify(ps)}`);
+      ensure(same(ps.map((p) => p.name), ["scratch", "ClaudeTools", "Sort", "Tidy", "Tools"]), `names ${JSON.stringify(ps)}`);
+      ensure(same(ps.map((p) => p.backend), ["claude", "claude", "openai", "openai", "openai"]), `backends ${JSON.stringify(ps)}`);
     });
     await check("check: Tidy is refused naming tools and allow, each once; Sort and scratch name none", async () => {
       const t = await post("sessions.check", { profile: "Tidy", overlay: "{}" });
@@ -518,7 +519,7 @@ async function main() {
         await page.goto(preview.url);
         await page.locator("label.wa-pcard", { hasText: "Sort" }).waitFor({ timeout: 15_000 });
         const rows = await page.locator("label.wa-pcard b").allTextContents();
-        ensure(same(rows, ["scratch", "Sort", "Tidy", "Tools"]), `rows ${JSON.stringify(rows)}`);
+        ensure(same(rows, ["scratch", "ClaudeTools", "Sort", "Tidy", "Tools"]), `rows ${JSON.stringify(rows)}`);
         await page.getByRole("textbox", { name: "Message" }).fill("tidy up");
         await page.locator("label.wa-pcard", { hasText: "Tidy" }).click();
         await page.getByText("Can't run on ChatGPT").waitFor({ timeout: 10_000 });
@@ -577,6 +578,31 @@ async function main() {
           ensure(completed.length === 2, `AGT-F-26 expected two tool outcomes: ${JSON.stringify(completed)}`);
           ensure(completed.some((entry) => JSON.stringify(entry.body).includes("preview tool result one")), "first call outcome missing");
           ensure(completed.some((entry) => JSON.stringify(entry.body).includes("preview tool result two")), "second call outcome missing");
+        });
+        await check("S598 D-CE4: the stored OpenAI identity is what the host shows the tool mod", async () => {
+          const [session] = await ok("sessions.list", { after: null, max: 256 });
+          const identity = await ok("sessions.tool-identity", { session: session.id });
+          ensure(/^agent:h[0-9a-f]{30}$/.test(identity), `host identity has the wrong shape: ${identity}`);
+          const entries = await transcript(session.id);
+          const results = entries.filter((entry) => entry.kind === "tool" && entry.body.status === "completed");
+          ensure(results.length === 2 && results.every((entry) => JSON.stringify(entry.body).includes(identity)),
+            `tool mod saw another identity: ${JSON.stringify(results)}`);
+          const other = await post("api.tool-identity", { session: session.id }, preview.clientUrl);
+          ensure(JSON.stringify(other).includes("NotOwner"), `a second owner read the identity: ${JSON.stringify(other)}`);
+        });
+        await check("S598 D-CE4: Claude drive stores its host identity for its owner", async () => {
+          const id = await ok("sessions.start", { key: keyOf(), profile: "ClaudeTools", overlay: "{}", input: "show tools" });
+          const driving = post("sessions.drive", { session: id });
+          driving.catch(() => {});
+          const identity = await until(async () => {
+            const result = await post("sessions.tool-identity", { session: id });
+            return result?.ok;
+          }, 15_000, "Claude's host tool identity");
+          ensure(/^agent:h[0-9a-f]{30}$/.test(identity), `Claude identity has the wrong shape: ${identity}`);
+          await driving;
+          ensure(await ok("sessions.tool-identity", { session: id }) === identity, "Claude identity changed after drive");
+          const other = await post("api.tool-identity", { session: id }, preview.clientUrl);
+          ensure(JSON.stringify(other).includes("NotOwner"), `a second owner read Claude identity: ${JSON.stringify(other)}`);
         });
         await check("meter: context used reflects the scripted usage", async () => {
           const meter = page.getByRole("meter", { name: "Context used" });

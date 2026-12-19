@@ -1,4 +1,4 @@
-package mods:agent@0.2.0;
+package mods:agent@0.2.1;
 
 // The agent kernel (TECHNICAL 2.3). World `agent` links against host 19 with watane F-P2's
 // `agent-access` and `caller.connection` (TECHNICAL 15, S151-H; watane S172).
@@ -12,6 +12,7 @@ interface sessions {
   variant error { not-owner, unknown-session, refused(list<refusal>), queue-full, quota, paused(u64), backend(string), unknown-input, unknown-allow, behind(u64), too-large(u64), busy }
 
   start: async func(key: string, profile: string, overlay: string, input: string) -> result<string, error>;
+  tool-identity: async func(session: string) -> result<string, error>;
   start-in-folder: async func(key: string, profile: string, overlay: string, input: string, folder: string) -> result<string, error>;
   record role-answer { session: string, turn: u64, answer: string }
   variant role-error { not-allowed(string), refused(string), unavailable(string), failed(string), unreadable(string) }
@@ -41,12 +42,6 @@ interface owner-reader {
   attach: async func(session: string, after: u64, caps: string) -> attachment;
 }
 
-interface offers {                                   // a collect (W34): exported by an offering mod, imported by the kernel
-  use watane:host/refusal@0.2.0.{code};
-  record offered-profile { name: string, description: string, profile: string }   // `profile`: a profile document (9.2), at most 64 KiB
-  profiles: async func() -> result<list<offered-profile>, code>;
-}
-
 interface manage {                                   // the kernel's page, on the participant's lease only (9.10): else `not-owner`
   use sessions.{error};
   record stored-profile { name: string, digest: string, rev: u32, bytes: u32, offer: option<string>, stale: bool, gone: bool }
@@ -69,16 +64,9 @@ interface manage {                                   // the kernel's page, on th
   adopt: async func(offer: string, digest: string, %as: string) -> result<string, error>;
 }
 
-interface skill-offers {
-  use watane:host/refusal@0.2.0.{code};
-  record skill-file { path: string, content: string }
-  record offered-skill { name: string, description: string, files: list<skill-file> }
-  skills: async func() -> result<list<offered-skill>, code>;
-}
-
 interface skill-manage {
   use sessions.{error};
-  use skill-offers.{offered-skill};
+  use mods:agent/skill-offers@0.2.0.{offered-skill};
   record skill-offer-info { name: string, description: string, digest: string, bytes: u32, adopted-as: list<string> }
   record stored-skill { name: string, offer: string, digest: string, rev: u32, bytes: u32, stale: bool, gone: bool }
   adopted-skills: async func(after: option<string>, max: u32) -> result<list<stored-skill>, error>;
@@ -99,9 +87,9 @@ world agent {
   import wasi:http/types@0.3.0;
   import wasi:clocks/monotonic-clock@0.3.0;
   import watane:host/agent-access@0.2.0;
-  import mods:claude-code/sessions@0.2.0;
-  import offers;
-  import skill-offers;
+  import mods:claude-code/sessions@0.2.1;
+  import mods:agent/offers@0.2.0;
+  import mods:agent/skill-offers@0.2.0;
   export sessions;
   export owner-reader;
   export manage;

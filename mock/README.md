@@ -28,7 +28,7 @@ watane-dev test --json
 ```
 
 A capability test installs this mod in a disposable home, links its
-`mods:agent/sessions@0.2.0` import to the mock, opens the mock page to install
+`mods:agent/sessions@0.2.1` import to the mock, opens the mock page to install
 its role/subject answers, then runs its ordinary client calls. The production
 kernel is installed in a separate home and uses the same client WIT. The
 mock's `script` export is fixture control, not a capability client grant.

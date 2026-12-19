@@ -6,8 +6,10 @@ use futures::channel::oneshot;
 use futures::future::{Either, select};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use watane::host::agent_tools::{self, Toolset};
 use watane::host::claude_session::Session;
 use watane::host::claude_types::{BadLaunch, Decision, End, Progress, SessionError, StartError};
 use wit_bindgen::rt::async_support::{StreamReader, spawn_local};
@@ -17,7 +19,17 @@ const KERNEL: &str = match option_env!("AGENT_KERNEL_IDENTITY") {
     None => "local/agent",
 };
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static SESSIONS: LazyLock<Mutex<BTreeMap<String, Arc<Session>>>> =
+struct HeldSession {
+    session: Session,
+    _tools: Option<Toolset>,
+}
+impl Deref for HeldSession {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+static SESSIONS: LazyLock<Mutex<BTreeMap<String, Arc<HeldSession>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 // A nested caller may drop start after the host session exists but before its id is delivered.
 // The watcher stays in that start task until events or an explicit interrupt takes over.
@@ -90,7 +102,7 @@ fn owner() -> bool {
     watane::host::caller::identity().is_ok_and(|identity| is_kernel(&identity))
 }
 
-fn session(id: &str) -> Result<Arc<Session>, SessionError> {
+fn session(id: &str) -> Result<Arc<HeldSession>, SessionError> {
     if !owner() {
         return Err(SessionError::NotOwner);
     }
@@ -206,33 +218,80 @@ fn one_item(item: Vec<u8>) -> StreamReader<Vec<u8>> {
 
 struct Mod;
 
+fn watch_progress(request: &str, mut progress: StreamReader<Progress>) {
+    let request = request.to_owned();
+    drop(spawn_local(async move {
+        while let Some(Progress::ConsentPending(what)) = progress.next().await {
+            note_consent(&request, what);
+        }
+    }));
+}
+
+async fn start_host(
+    request: &str,
+    launch: &str,
+    toolsets: Vec<String>,
+) -> Result<(Session, Option<String>, Option<Toolset>), StartError> {
+    if toolsets.is_empty() {
+        let (progress, session) = if wants_shell(launch) {
+            let starting = watane::host::claude_code_shell::start(launch)?;
+            (starting.progress, starting.session)
+        } else {
+            let starting = watane::host::claude_code::start(launch)?;
+            (starting.progress, starting.session)
+        };
+        watch_progress(request, progress);
+        let session = until_cancel(async { session.await }, watane::host::caller::on_cancel())
+            .await
+            .ok_or(StartError::Gone)??;
+        return Ok((session, None, None));
+    }
+    let opening = agent_tools::open(&toolsets)
+        .map_err(|error| StartError::Failed(format!("toolsets: {error:?}")))?;
+    watch_progress(request, opening.progress);
+    let tools = until_cancel(
+        async { opening.toolset.await },
+        watane::host::caller::on_cancel(),
+    )
+    .await
+    .ok_or(StartError::Gone)?
+    .map_err(|error| StartError::Failed(format!("toolsets: {error:?}")))?;
+    let identified = if wants_shell(launch) {
+        let starting = watane::host::claude_code_shell::start_with_tools(launch, &tools)?;
+        watch_progress(request, starting.progress);
+        until_cancel(
+            async { starting.session.await },
+            watane::host::caller::on_cancel(),
+        )
+        .await
+        .ok_or(StartError::Gone)??
+    } else {
+        let starting = watane::host::claude_code::start_with_tools(launch, &tools)?;
+        watch_progress(request, starting.progress);
+        until_cancel(
+            async { starting.session.await },
+            watane::host::caller::on_cancel(),
+        )
+        .await
+        .ok_or(StartError::Gone)??
+    };
+    Ok((identified.session, Some(identified.identity), Some(tools)))
+}
+
 impl Guest for Mod {
-    async fn start(request: String, launch: String, input: String) -> Result<Started, StartError> {
+    async fn start(
+        request: String,
+        launch: String,
+        input: String,
+        toolsets: Vec<String>,
+    ) -> Result<Started, StartError> {
         if !owner() {
             return Err(StartError::NotOwner);
         }
-        let (mut host_progress, host_session) = if wants_shell(&launch) {
-            let starting = watane::host::claude_code_shell::start(&launch)?;
-            (starting.progress, starting.session)
-        } else {
-            let starting = watane::host::claude_code::start(&launch)?;
-            (starting.progress, starting.session)
-        };
         CONSENTS.lock().unwrap().insert(request.clone(), None);
         let _consent_guard = ConsentGuard(request.clone());
-        let progress_request = request.clone();
-        drop(spawn_local(async move {
-            while let Some(Progress::ConsentPending(what)) = host_progress.next().await {
-                note_consent(&progress_request, what);
-            }
-        }));
         async {
-            let session = until_cancel(
-                async { host_session.await },
-                watane::host::caller::on_cancel(),
-            )
-            .await
-            .ok_or(StartError::Gone)??;
+            let (session, identity, tools) = start_host(&request, &launch, toolsets).await?;
             if let Some(text) = input_text(&input) {
                 match until_cancel(session.say(text), watane::host::caller::on_cancel()).await {
                     Some(Ok(())) => {}
@@ -251,10 +310,13 @@ impl Guest for Mod {
                 return Err(StartError::Gone);
             }
             let id = format!("p{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
-            SESSIONS
-                .lock()
-                .unwrap()
-                .insert(id.clone(), Arc::new(session));
+            SESSIONS.lock().unwrap().insert(
+                id.clone(),
+                Arc::new(HeldSession {
+                    session,
+                    _tools: tools,
+                }),
+            );
             watch_start(&id);
             if watane::host::caller::cancelled() {
                 let session = SESSIONS.lock().unwrap().remove(&id);
@@ -267,6 +329,7 @@ impl Guest for Mod {
             Ok(Started {
                 session: id,
                 direct: true,
+                identity,
             })
         }
         .await
