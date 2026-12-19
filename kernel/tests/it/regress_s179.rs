@@ -197,6 +197,20 @@ fn ac1_start_on_an_edited_root_says_changed() {
 }
 
 #[test]
+fn s591_ac1_only_page_receives_manager_reallow_hint() {
+    let mut k = kernel("");
+    crate::fixture_access::put(&mut k.state, "access/page", br#"["root"]"#.to_vec()).unwrap();
+    edit_root(&mut k);
+    let page = k.check_named("page", "root", "{}");
+    let client = k.check_named("alice", "root", "{}");
+    assert_eq!(
+        page[0].reason,
+        format!("{CHANGED}; allow it again in the manager")
+    );
+    assert_eq!(client[0].reason, CHANGED);
+}
+
+#[test]
 fn ac3_say_on_a_child_of_an_edited_root_says_changed() {
     let (mut k, kid) = child_of_edited_root();
     assert_eq!(

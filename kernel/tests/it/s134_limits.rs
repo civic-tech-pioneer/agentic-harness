@@ -775,6 +775,24 @@ fn ac9_idle_before_result_never_reuses_previous_turn_total() {
         "AGT-F-36 the second turn must not carry the first turn's total: {:?}",
         page.entries
     );
+    let completed: Vec<serde_json::Value> = page
+        .entries
+        .iter()
+        .map(|e| serde_json::from_str(e).unwrap())
+        .filter(|e: &serde_json::Value| {
+            e["kind"] == "turn" && e["body"]["stop"]["kind"] == "completed"
+        })
+        .collect();
+    assert_eq!(
+        completed.len(),
+        2,
+        "AGT-F-36 both turns complete: {:?}",
+        page.entries
+    );
+    assert!(
+        completed[1]["body"].get("tokens").is_none(),
+        "AGT-F-36 the second turn has no borrowed tokens"
+    );
 }
 
 #[test]
