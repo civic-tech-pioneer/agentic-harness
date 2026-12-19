@@ -210,7 +210,7 @@ try {
   assert.ok(skillSession, "Claude starts with the approved skill");
   await api("change-skill"); await refresh();
   await manager.locator('li[data-skill="mine"]').getByText("offer changed").waitFor();
-  refused(await start("skill-stale", "skill-claude"), "skill");
+  refused(await start("skill-stale", "skill-claude"), "changed since the participant allowed it");
   assert.ok((await api("say", { session: skillSession, key: "skill-next", input: "more" })).err, "stale skill refuses old session new work");
   const changedOffer = manager.locator('li[data-skill-offer="research"]');
   await changedOffer.getByRole("button", { name: "View skill" }).click();
