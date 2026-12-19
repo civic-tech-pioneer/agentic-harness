@@ -925,6 +925,23 @@ mod boundary_tests {
     use super::*;
     use crate::state::State;
     use crate::{FakeHost, HostCall, Kernel, MemState};
+    #[test]
+    fn regress_s591_gone_text_asks_to_allow_again_only_after_removal() {
+        let mut k = allowed_skill();
+        let mut rows = index(&mut k.state).unwrap();
+        rows[0].gone = true;
+        put_index(&mut k.state, &rows);
+        let refusals = k.check_named("page", "p", "{}");
+        let reason = &refusals[0].reason;
+        assert!(reason.contains("no longer offered"), "{refusals:?}");
+        rows[0].gone = false;
+        put_index(&mut k.state, &rows);
+        assert!(k.check_named("page", "p", "{}").is_empty(), "offered again needs no allow");
+        assert!(
+            !reason.contains("wait until it is offered again, then allow the profile again"),
+            "#386 P2.5: {reason}"
+        );
+    }
     fn offered(body: &str) -> OfferedSkill {
         OfferedSkill {
             name: "research".into(),
