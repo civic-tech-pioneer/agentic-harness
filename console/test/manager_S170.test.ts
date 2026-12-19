@@ -318,6 +318,23 @@ describe("the manager", () => {
 });
 
 describe("S576 skill offers", () => {
+  it("s591_ac3_changed_listed_digest_disables_adopt_after_an_in_flight_view", async () => {
+    const f = new Fake();
+    const listed = (digest: string) => ({ name: "research", description: "Find sources", digest, bytes: 42, "adopted-as": [] });
+    f.replies["skill-manage.skill-offers"] = { ok: [listed("a".repeat(64))] };
+    let finishView!: (reply: unknown) => void;
+    f.replies["skill-manage.skill-offer-text"] = () => new Promise((resolve) => { finishView = resolve; });
+    await open(f);
+    click("View skill", root.querySelector('[data-skill-offer="research"]')!);
+    await tick();
+    f.replies["skill-manage.skill-offers"] = { ok: [listed("b".repeat(64))] };
+    click("Refresh"); await tick();
+    finishView({ ok: { name: "research", description: "Find sources", files: [{ path: "SKILL.md", content: "Old" }] } });
+    await tick();
+    const row = root.querySelector('[data-skill-offer="research"]')!;
+    const adopt = [...row.querySelectorAll("button")].find((b) => b.textContent === "Adopt skill")!;
+    expect(adopt.hasAttribute("disabled")).toBe(true); // AGT-F-2: a viewed old digest cannot authorize a changed listed digest
+  });
   it("s576_ac8_skill_offer_review_and_standing", async () => {
     const f = new Fake();
     const digest = "a".repeat(64);
@@ -355,7 +372,7 @@ describe("S576 skill offers", () => {
     click("View skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     click("Adopt skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
     expect(f.calls.some((c) => c.fn === "skill-manage.adopt-skill" && c.args.offer === "research" && c.args.digest === digest)).toBe(true);
-    expect(root.textContent).toContain("Confirm adoption in the app. Then allow profiles that use this skill again.");
+    expect(root.textContent).toContain("First confirm adoption in the app. Then allow each profile that uses this skill again; the app asks for a second confirmation.");
     f.replies["skill-manage.skill-offers"] = { ok: [{ name: "research", description: "Find sources", digest: "c".repeat(64), bytes: 42, "adopted-as": [] }] };
     click("Refresh"); await tick();
     const changed = root.querySelector('[data-skill-offer="research"]')!;

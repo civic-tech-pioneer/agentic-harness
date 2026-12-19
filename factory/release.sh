@@ -124,7 +124,7 @@ push_site() {
   [[ $release_mode == loopback ]] && return 0
   local site="$publisher_home/dist/site"
   if ! gh repo view "$repo" >/dev/null 2>&1; then gh repo create "$repo" --public >&2; fi
-  if [[ ! -d $site/.git ]]; then
+  if [[ ! -e $site/.git ]]; then
     git -C "$site" init -q -b main >&2
     git -C "$site" remote add origin "https://github.com/$repo.git" >&2
     if git -C "$site" ls-remote --exit-code origin refs/heads/main >/dev/null 2>&1; then
