@@ -2700,7 +2700,15 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             };
         }
-        if text.len() > crate::queue::INPUT_BYTES {
+        // A control character expands to six bytes in the stored JSON string.
+        // Bound both the caller's text and the queued representation.
+        if check_input(text).is_err()
+            || serde_json::to_string(text)
+                .expect("a string serializes")
+                .len()
+                - 2
+                > crate::queue::INPUT_BYTES
+        {
             return Ok(Err(RoleFailure::Refused("text exceeds 256 KiB".into())));
         }
         if !self.may_use(owner, profile) {

@@ -7,6 +7,16 @@ use serde_json::json;
 type K = Kernel<MemState, FakeHost>;
 
 #[test]
+fn s591_p1_8_role_turn_refuses_text_over_the_escaped_input_bound() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let controls = "\u{0000}".repeat(50_000); // 50 KiB raw, 300 KiB when stored as JSON
+    assert!(matches!(
+        k.role_turn_begin("alice", "controls", "p", &controls),
+        Err(RoleFailure::Refused(cause)) if cause.contains("256 KiB")
+    ));
+}
+
+#[test]
 fn s556_ac3_drive_end_with_role_result_does_not_read_transcript() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let RoleBegin::Pending { session, turn, .. } =
