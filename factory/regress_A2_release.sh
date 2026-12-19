@@ -198,6 +198,12 @@ if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_R
 grep -Fq 'does not match site checkout' "$case_dir/err"
 if grep -q 'dev publish\|git .*push' "$TEST_LOG"; then exit 1; fi
 unset TEST_TOPLEVEL
+# A publisher home reached through a symlink: Git reports the physical work tree.
+ln -s "$case_dir/home" "$case_dir/home-link"
+: > "$TEST_LOG"
+"$case_dir/repo/factory/release.sh" "$case_dir/home-link" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out"
+grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
+rm "$case_dir/home-link"
 rm -f "$case_dir/home/dist/site/.git"
 # ac2: a mismatch is named and refused before any signing or build.
 : > "$TEST_LOG"
