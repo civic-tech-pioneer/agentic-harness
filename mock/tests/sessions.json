@@ -40,6 +40,11 @@
       }
     },
     {
+      "call": "sessions.tool-identity",
+      "args": { "session": "mock-1" },
+      "returns": { "err": { "backend": "scripted session has no host tools" } }
+    },
+    {
       "call": "sessions.start",
       "args": {
         "key": "k1",

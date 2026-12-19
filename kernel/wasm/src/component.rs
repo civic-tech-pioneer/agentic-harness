@@ -1,10 +1,10 @@
 //! The glue: the crate's `Host` and `State` over host 19's imports, and the exports (AC4-AC6).
 //! Each call builds a `Kernel` over the imports, runs the one crate call, and maps the result.
 
-use crate::exports::mods::agent::{manage, owner_reader, sessions, skill_manage};
+use crate::exports::mods::agent0_2_1::{manage, owner_reader, sessions, skill_manage};
 use crate::exports::watane::host::timer_sink;
 use crate::map;
-use crate::mods::agent::{offers, skill_offers};
+use crate::mods::agent0_2_0::{offers, skill_offers};
 use crate::mods::claude_code::sessions as provider;
 use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{Fields, Method, Request as HttpRequest, Response, Scheme};
@@ -40,6 +40,15 @@ thread_local! {
     // The async drive owns the provider id. A concurrent Stop must address this launch's id,
     // not the Claude UUID (or a provider id from an earlier turn).
     static LIVE_CLAUDE: RefCell<HashMap<String, LiveClaude>> = RefCell::new(HashMap::new());
+    static LIVE_OPENAI_TOOLS: RefCell<HashMap<String, Rc<SessionToolsEntry>>> = RefCell::new(HashMap::new());
+}
+
+/// A session's host tool resource is shared by its successive drives in this instance.
+struct SessionToolsEntry {
+    owner: String,
+    boot: u64,
+    parent: agent_tools::Toolset,
+    tools: agent_tools::SessionTools,
 }
 
 #[derive(Clone)]
@@ -1134,6 +1143,7 @@ async fn drive_claude(
             session.to_string(),
             launch.to_string(),
             input,
+            intent.toolsets.clone(),
         ));
         let mut shown = None;
         loop {
@@ -1155,7 +1165,7 @@ async fn drive_claude(
             {
                 Some(result) => {
                     return Ok(result
-                        .map(|started| (started.session, started.direct))
+                        .map(|started| (started.session, started.direct, started.identity))
                         .map_err(map::start_error));
                 }
                 None => {}
@@ -1180,13 +1190,25 @@ async fn drive_claude(
         }
     };
     let started = started.await?;
-    let (provider_session, direct) = match started {
+    let (provider_session, direct, identity) = match started {
         Ok(provider_session) => provider_session,
         Err(cause) => {
             finish_drive(owner, session, turn, DriveOutcome::Failed(cause.clone()));
             return Err(sessions::Error::Backend(cause));
         }
     };
+    if let Some(identity) = identity {
+        if let Err(error) = run_client(|k| k.set_tool_identity(owner, session, &identity)) {
+            let _ = provider::interrupt(provider_session.clone()).await;
+            finish_drive(
+                owner,
+                session,
+                turn,
+                DriveOutcome::Failed(error.to_string()),
+            );
+            return Err(map::error(error));
+        }
+    }
     live_claude_start(session, owner, turn, &provider_session);
     let result: Result<(), sessions::Error> = async {
         if let DrivePermit::Stopped(stop) = claude_checkpoint(owner, session, turn).await? {
@@ -1516,7 +1538,7 @@ async fn drive_openai(
         .clone()
         .map(OpenAiNext::Request)
         .unwrap_or(OpenAiNext::AwaitTools);
-    let mut toolset: Option<agent_tools::Toolset> = None;
+    let mut toolset: Option<Rc<SessionToolsEntry>> = None;
     loop {
         if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
             return match stop {
@@ -1549,38 +1571,50 @@ async fn drive_openai(
                     let names = run_client(|k| k.toolset_begin(owner, session, turn))
                         .map_err(map::error)?;
                     if let Some(names) = names {
-                        let opening = match agent_tools::open(&names) {
-                            Ok(opening) => opening,
-                            Err(error) => {
-                                let cause = map::tools_error(error);
-                                let called =
-                                    run_client(|k| k.toolset_failed(owner, session, turn, &cause))
-                                        .map_err(map::error)?;
-                                next = called.value.unwrap_or(OpenAiNext::Done);
-                                continue;
-                            }
-                        };
-                        let owner_progress = owner.to_string();
-                        let session_progress = session.to_string();
-                        drop(spawn_local(async move {
-                            let mut progress = opening.progress;
-                            while let Some(item) = progress.next().await {
-                                let crate::watane::host::claude_types::Progress::ConsentPending(
-                                    what,
-                                ) = item;
-                                let _ = run_client(|k| {
-                                    k.toolset_progress(
-                                        &owner_progress,
-                                        &session_progress,
-                                        turn,
-                                        &what,
-                                    )
-                                });
-                            }
-                        }));
-                        let opened =
-                            match await_step(async { opening.toolset.await }, owner, session, turn)
-                                .await?
+                        let boot = host_info::generation().unwrap_or(0);
+                        let existing = LIVE_OPENAI_TOOLS
+                            .with(|live| live.borrow().get(session).cloned())
+                            .filter(|entry| entry.owner == owner && entry.boot == boot);
+                        let opened = if let Some(existing) = existing {
+                            existing
+                        } else {
+                            let opening = match agent_tools::open(&names) {
+                                Ok(opening) => opening,
+                                Err(error) => {
+                                    let cause = map::tools_error(error);
+                                    let called = run_client(|k| {
+                                        k.toolset_failed(owner, session, turn, &cause)
+                                    })
+                                    .map_err(map::error)?;
+                                    next = called.value.unwrap_or(OpenAiNext::Done);
+                                    continue;
+                                }
+                            };
+                            let owner_progress = owner.to_string();
+                            let session_progress = session.to_string();
+                            drop(spawn_local(async move {
+                                let mut progress = opening.progress;
+                                while let Some(item) = progress.next().await {
+                                    let crate::watane::host::claude_types::Progress::ConsentPending(
+                                        what,
+                                    ) = item;
+                                    let _ = run_client(|k| {
+                                        k.toolset_progress(
+                                            &owner_progress,
+                                            &session_progress,
+                                            turn,
+                                            &what,
+                                        )
+                                    });
+                                }
+                            }));
+                            let parent = match await_step(
+                                async { opening.toolset.await },
+                                owner,
+                                session,
+                                turn,
+                            )
+                            .await?
                             {
                                 Ok(opened) => opened,
                                 Err(error) => {
@@ -1593,15 +1627,43 @@ async fn drive_openai(
                                     continue;
                                 }
                             };
-                        if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
-                            return match stop {
-                                Stop::Completed => Ok(()),
-                                other => Err(sessions::Error::Backend(format!(
-                                    "turn stopped: {other:?}"
-                                ))),
+                            if let DrivePermit::Stopped(stop) = checkpoint(owner, session, turn)? {
+                                return match stop {
+                                    Stop::Completed => Ok(()),
+                                    other => Err(sessions::Error::Backend(format!(
+                                        "turn stopped: {other:?}"
+                                    ))),
+                                };
+                            }
+                            let session_tools = match parent.open_session() {
+                                Ok(tools) => tools,
+                                Err(error) => {
+                                    let cause = map::tools_error(error);
+                                    let called = run_client(|k| {
+                                        k.toolset_failed(owner, session, turn, &cause)
+                                    })
+                                    .map_err(map::error)?;
+                                    next = called.value.unwrap_or(OpenAiNext::Done);
+                                    continue;
+                                }
                             };
-                        }
-                        let tools = match opened.describe() {
+                            let identity = session_tools.identity().map_err(|error| {
+                                sessions::Error::Backend(map::tools_error(error))
+                            })?;
+                            run_client(|k| k.set_tool_identity(owner, session, &identity))
+                                .map_err(map::error)?;
+                            let entry = Rc::new(SessionToolsEntry {
+                                owner: owner.into(),
+                                boot,
+                                parent,
+                                tools: session_tools,
+                            });
+                            LIVE_OPENAI_TOOLS.with(|live| {
+                                live.borrow_mut().insert(session.into(), entry.clone());
+                            });
+                            entry
+                        };
+                        let tools = match opened.parent.describe() {
                             Ok(tools) => tools
                                 .into_iter()
                                 .map(|tool| Tool {
@@ -1649,7 +1711,7 @@ async fn drive_openai(
                     }
                     let result = if let Some(opened) = &toolset {
                         await_step(
-                            opened.call(call.key, call.tool, call.args),
+                            opened.tools.call(call.key, call.tool, call.args),
                             owner,
                             session,
                             turn,
@@ -2033,6 +2095,9 @@ impl owner_reader::Guest for Export {
 }
 
 impl sessions::Guest for Export {
+    async fn tool_identity(session: String) -> Result<String, sessions::Error> {
+        run_client(|k| k.tool_identity(&me(), &session)).map_err(map::error)
+    }
     async fn start(
         key: String,
         profile: String,
@@ -2280,7 +2345,11 @@ impl sessions::Guest for Export {
         run_client(|k| k.rename(&me(), &session, &title)).map_err(map::error)
     }
     async fn delete(session: String) -> Result<(), sessions::Error> {
-        run_client(|k| k.delete(&me(), &session)).map_err(map::error)
+        run_client(|k| k.delete(&me(), &session)).map_err(map::error)?;
+        LIVE_OPENAI_TOOLS.with(|live| {
+            live.borrow_mut().remove(&session);
+        });
+        Ok(())
     }
     async fn queued(session: String) -> Result<Vec<sessions::QueuedInput>, sessions::Error> {
         run_client(|k| k.queued(&me(), &session))

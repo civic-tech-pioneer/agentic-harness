@@ -84,14 +84,14 @@ jobs:
           rustup target add wasm32-wasip2 --toolchain stable  # doctor checks stable (ranking S249)
           # check.sh runs `cargo +nightly fmt`; a fresh nightly may come without rustfmt (ranking S249).
           rustup component add rustfmt --toolchain nightly
-      - name: Build watane-dev with the rc.2 host 0.2 WIT
+      - name: Build Watane host and dev with S596 session tools
         if: needs.scope.outputs.code != 'false' && hashFiles('kernel/wasm/wit/world.wit') != ''
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin bc2ccb1e8f85a65983dc60efa5cf3a1faef11b09
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 8a8a4c5871dcbd1ad9bea9dcc23da70b8c086ae8
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
-          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev
+          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-host --bin watane -p watane-dev --bin watane-dev
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
           echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"

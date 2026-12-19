@@ -668,6 +668,8 @@ pub struct DriveIntent {
     pub backend: Backend,
     pub input: String,
     pub launch: Option<String>,
+    /// Host toolsets passed to a Claude provider's identified start.
+    pub toolsets: Vec<String>,
     pub request: Option<String>,
 }
 
@@ -1310,7 +1312,11 @@ impl<S: State, H: Host> Kernel<S, H> {
 
     /// The launch of a session that needs a new provider stream (9.5): its profile with the
     /// overlay its `start` took, in its workspace, resuming the Claude session it kept.
-    fn launch_of(&mut self, rec: &Record, resume: bool) -> Result<String, KernelError> {
+    fn launch_of(
+        &mut self,
+        rec: &Record,
+        resume: bool,
+    ) -> Result<(String, Vec<String>), KernelError> {
         if !self.may_work(&rec.owner, rec) {
             return Err(self.work_access_error(&rec.owner, rec));
         }
@@ -1347,12 +1353,10 @@ impl<S: State, H: Host> Kernel<S, H> {
             .or(rec.requested_folder.as_deref())
             .unwrap_or(SCRATCH);
         let uuid = rec.claude_uuid.as_deref().filter(|_| resume);
-        Ok(Self::compile_launch(
-            &rec.profile,
-            &json,
-            &overlay,
-            workspace,
-            uuid,
+        let toolsets = apply_overlay(&parse_profile(&json).0, &overlay).0.toolsets;
+        Ok((
+            Self::compile_launch(&rec.profile, &json, &overlay, workspace, uuid),
+            toolsets,
         ))
     }
 
@@ -3333,11 +3337,12 @@ impl<S: State, H: Host> Kernel<S, H> {
         if rec.deadlines.len() >= crate::record::DEADLINES {
             return Err(KernelError::Capacity("no session deadline is free".into()));
         }
-        let launch = if backend == Backend::Claude {
+        let (launch, toolsets) = if backend == Backend::Claude {
             let resume = rec.claude_uuid.is_some() && self.may_resume_provider(&rec);
-            Some(self.launch_of(&rec, resume)?)
+            let (launch, toolsets) = self.launch_of(&rec, resume)?;
+            (Some(launch), toolsets)
         } else {
-            None
+            (None, Vec::new())
         };
         let request =
             if backend == Backend::Openai && self.loop_for(&rec).policy.toolsets.is_empty() {
@@ -3395,6 +3400,7 @@ impl<S: State, H: Host> Kernel<S, H> {
                             backend,
                             input: next.input,
                             launch: None,
+                            toolsets: Vec::new(),
                             request: None,
                         });
                     }
@@ -3453,6 +3459,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             backend,
             input: next.input,
             launch,
+            toolsets,
             request,
         })
     }
@@ -4005,7 +4012,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         }
         let started = match (plan.0, replacement) {
             (true, Some(input)) => {
-                let launch = self.launch_of(&rec, plan.1)?;
+                let (launch, _) = self.launch_of(&rec, plan.1)?;
                 Some(self.start_provider(&launch, input)?)
             }
             _ => None,
@@ -4304,6 +4311,44 @@ impl<S: State, H: Host> Kernel<S, H> {
         let mut slots = self.begin()?;
         let rec = self.read_session(caller, session, &mut slots)?;
         Ok(Queue::load(&mut self.state, &rec.id).inputs)
+    }
+
+    /// S598: the identity is a host observation, not an authority or a kernel-generated id.
+    pub fn tool_identity(&mut self, caller: &str, session: &str) -> Result<String, KernelError> {
+        self.open_meter();
+        self.load_owned(caller, session)?
+            .tool_identity
+            .ok_or_else(|| KernelError::Backend("session tools have not started".into()))
+    }
+
+    /// Called only with the host's identified start or session-tools.identity result.
+    pub fn set_tool_identity(
+        &mut self,
+        caller: &str,
+        session: &str,
+        identity: &str,
+    ) -> Result<(), KernelError> {
+        if identity.len() != 37
+            || !identity.starts_with("agent:h")
+            || !identity[7..]
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return Err(KernelError::Backend(
+                "host tool identity is malformed".into(),
+            ));
+        }
+        let mut slots = self.begin()?;
+        let mut rec = self.read_session(caller, session, &mut slots)?;
+        if let Some(old) = &rec.tool_identity {
+            if old != identity {
+                return Err(KernelError::Backend("session tool identity changed".into()));
+            }
+            return Ok(());
+        }
+        rec.tool_identity = Some(identity.to_owned());
+        let mut account = self.accounts(caller);
+        self.finish(Some(&mut rec), &mut account)
     }
 
     pub fn unqueue(

@@ -39,8 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The release archive supplies watane for C5. Build watane-dev from the
-      # pinned source below for the same host WIT used by the mock.
+      # The release archive supplies a fallback binary; the C5 kernel leg uses
+      # Watane S596 built below for session-tools imports.
       - name: Install Watane binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,13 +52,13 @@ jobs:
           rustup target add wasm32-wasip2
           # rc.2's async contract runner compiles its guest on stable WASIp3.
           rustup target add wasm32-wasip3 --toolchain stable
-      - name: Build Watane dev and scripted fixtures from pinned source
+      - name: Build Watane host, dev and scripted fixtures from pinned source
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin bc2ccb1e8f85a65983dc60efa5cf3a1faef11b09
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 8a8a4c5871dcbd1ad9bea9dcc23da70b8c086ae8
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
-          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
+          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-host --bin watane -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
           echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"
@@ -115,13 +115,13 @@ jobs:
           rustup target add wasm32-wasip2
           # A fresh checkout builds mock/logic.wasm in C5 setup before the kernel leg.
           rustup target add wasm32-wasip3 --toolchain stable
-      - name: Build Watane dev and fake Claude from pinned source
+      - name: Build Watane host, dev and fake Claude from pinned source
         run: |
           git init "$RUNNER_TEMP/watane-source"
           git -C "$RUNNER_TEMP/watane-source" remote add origin https://github.com/civic-tech-pioneer/watane.git
-          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin bc2ccb1e8f85a65983dc60efa5cf3a1faef11b09
+          git -C "$RUNNER_TEMP/watane-source" fetch --depth 1 origin 8a8a4c5871dcbd1ad9bea9dcc23da70b8c086ae8
           git -C "$RUNNER_TEMP/watane-source" checkout --detach FETCH_HEAD
-          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
+          cargo build --locked --manifest-path "$RUNNER_TEMP/watane-source/Cargo.toml" -p watane-host --bin watane -p watane-dev --bin watane-dev --bin fake-claude --bin scripted-responses
           sh "$RUNNER_TEMP/watane-source/dev/scripts/vendor.sh" "$RUNNER_TEMP/watane-vendor"
           echo "WATANE_DEV_VENDOR=$RUNNER_TEMP/watane-vendor" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/watane-source/target/debug" >> "$GITHUB_PATH"

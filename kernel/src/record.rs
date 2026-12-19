@@ -196,6 +196,9 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_pins: Vec<crate::access::SkillPin>,
     pub backend: String,
+    /// Opaque identity supplied by Watane for this session's tool calls (2.3, S598).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_identity: Option<String>,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
@@ -273,6 +276,7 @@ impl Default for Record {
             profile_digest: None,
             skill_pins: Vec::new(),
             backend: String::new(),
+            tool_identity: None,
             title: String::new(),
             handle: None,
             workspace: None,

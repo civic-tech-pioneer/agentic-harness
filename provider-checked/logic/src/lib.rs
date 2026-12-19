@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Poll, Waker};
+use watane::host::agent_tools::{self, Toolset};
 use watane::host::claude_session::Session as ClaudeSession;
 use watane::host::claude_types::{BadLaunch, Decision, End, Progress, SessionError, StartError};
 use wit_bindgen::rt::async_support::spawn_local;
@@ -142,6 +143,7 @@ struct Output {
 #[derive(Clone)]
 struct RealHost {
     claude: Rc<ClaudeSession>,
+    _tools: Option<Rc<Toolset>>,
     output: Rc<RefCell<Output>>,
     id: String,
 }
@@ -710,29 +712,73 @@ async fn process_event(run: &Rc<RefCell<Running>>, bytes: Vec<u8>) {
 
 struct Mod;
 impl exports::mods::claude_code::sessions::Guest for Mod {
-    async fn start(request: String, launch: String, input: String) -> Result<Started, StartError> {
+    async fn start(
+        request: String,
+        launch: String,
+        input: String,
+        toolsets: Vec<String>,
+    ) -> Result<Started, StartError> {
         let who = watane::host::caller::identity().unwrap_or_default();
         dispatch_command::<StartError, _>(&who, || ())?;
-        let starting = watane::host::claude_code::start(&checked_launch(&launch)?)?;
-        let mut host_progress = starting.progress;
-        let host_session = starting.session;
+        let launch = checked_launch(&launch)?;
         CONSENTS.with(|s| s.borrow_mut().insert(request.clone(), None));
         let _consent_guard = ConsentGuard(request.clone());
-        let progress_request = request.clone();
-        drop(spawn_local(async move {
-            while let Some(Progress::ConsentPending(what)) = host_progress.next().await {
-                note_consent(&progress_request, what);
-            }
-        }));
+        let watch = |mut progress: wit_bindgen::rt::async_support::StreamReader<Progress>| {
+            let progress_request = request.clone();
+            drop(spawn_local(async move {
+                while let Some(Progress::ConsentPending(what)) = progress.next().await {
+                    note_consent(&progress_request, what);
+                }
+            }));
+        };
         async {
-            let claude = match await_started(
-                host_session.into_future(),
-                watane::host::caller::on_cancel(),
-            )
-            .await?
-            {
-                StartWait::Ready(claude) => Rc::new(claude),
-                StartWait::Cancelled => return Err(StartError::Gone),
+            let tools = if toolsets.is_empty() {
+                None
+            } else {
+                let opening = agent_tools::open(&toolsets)
+                    .map_err(|error| StartError::Failed(format!("toolsets: {error:?}")))?;
+                watch(opening.progress);
+                let tools = await_started(
+                    async {
+                        opening
+                            .toolset
+                            .await
+                            .map_err(|error| StartError::Failed(format!("toolsets: {error:?}")))
+                    },
+                    watane::host::caller::on_cancel(),
+                )
+                .await?;
+                Some(match tools {
+                    StartWait::Ready(tools) => Rc::new(tools),
+                    StartWait::Cancelled => return Err(StartError::Gone),
+                })
+            };
+            let (claude, identity) = if let Some(tools) = &tools {
+                let starting = watane::host::claude_code::start_with_tools(&launch, tools)?;
+                watch(starting.progress);
+                match await_started(
+                    starting.session.into_future(),
+                    watane::host::caller::on_cancel(),
+                )
+                .await?
+                {
+                    StartWait::Ready(identified) => {
+                        (Rc::new(identified.session), Some(identified.identity))
+                    }
+                    StartWait::Cancelled => return Err(StartError::Gone),
+                }
+            } else {
+                let starting = watane::host::claude_code::start(&launch)?;
+                watch(starting.progress);
+                match await_started(
+                    starting.session.into_future(),
+                    watane::host::caller::on_cancel(),
+                )
+                .await?
+                {
+                    StartWait::Ready(claude) => (Rc::new(claude), None),
+                    StartWait::Cancelled => return Err(StartError::Gone),
+                }
             };
             if watane::host::caller::cancelled() {
                 let _ = claude.interrupt().await;
@@ -742,6 +788,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
             let (writer, reader) = wit_stream::new::<Vec<u8>>();
             let host = Rc::new(RealHost {
                 claude: claude.clone(),
+                _tools: tools,
                 output: Rc::new(RefCell::new(Output {
                     writer: Some(writer),
                     queue: VecDeque::new(),
@@ -783,6 +830,7 @@ impl exports::mods::claude_code::sessions::Guest for Mod {
             Ok(Started {
                 session: id,
                 direct: false,
+                identity,
             })
         }
         .await
