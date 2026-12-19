@@ -318,6 +318,19 @@ describe("the manager", () => {
 });
 
 describe("S576 skill offers", () => {
+  it("s591_p1_5_first_skill_adoption_does_not_promise_reallow", async () => {
+    const f = new Fake();
+    const digest = "a".repeat(64);
+    f.replies["skill-manage.skill-offers"] = { ok: [{ name: "research", description: "Find sources", digest, bytes: 42, "adopted-as": [] }] };
+    f.replies["skill-manage.skill-offer-text"] = { ok: { name: "research", files: [{ path: "SKILL.md", content: "Skill" }] } };
+    f.replies["skill-manage.adopt-skill"] = { ok: "question-1" };
+    await open(f);
+    const row = root.querySelector('[data-skill-offer="research"]')!;
+    click("View skill", row); await tick();
+    click("Adopt skill", root.querySelector('[data-skill-offer="research"]')!); await tick();
+    expect(root.textContent).toContain("First confirm adoption in the app.");
+    expect(root.textContent).not.toContain("allow each profile that uses this skill again");
+  });
   it("s591_ac3_changed_listed_digest_disables_adopt_after_an_in_flight_view", async () => {
     const f = new Fake();
     const listed = (digest: string) => ({ name: "research", description: "Find sources", digest, bytes: 42, "adopted-as": [] });

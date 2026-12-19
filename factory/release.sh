@@ -47,6 +47,14 @@ if [[ ! $channel =~ $pattern ]]; then
   exit 2
 fi
 publisher=${BASH_REMATCH[1]}
+site_checkout() {
+  local site=$1 top
+  top=$(git -C "$site" rev-parse --show-toplevel 2>/dev/null || true)
+  [[ $top == "$site" ]] || {
+    echo "Site Git work tree ${top:-<missing>} does not match site checkout $site." >&2
+    return 1
+  }
+}
 if [[ $release_mode != loopback ]]; then
   if [[ -z $repo ]]; then
     default_site=yes
@@ -62,6 +70,7 @@ if [[ $release_mode != loopback ]]; then
     exit 2
   }
   if [[ -e $publisher_home/dist/site/.git ]]; then
+    site_checkout "$publisher_home/dist/site"
     site_origin=$(git -C "$publisher_home/dist/site" remote get-url origin 2>/dev/null || true)
     [[ $site_origin == "https://github.com/$repo.git" ]] || {
       echo "Site Git origin ${site_origin:-<missing>} does not match $repo; re-point origin or remove dist/site/.git before publishing." >&2
@@ -123,7 +132,6 @@ build_component provider/logic claude_code claude-code
 push_site() {
   [[ $release_mode == loopback ]] && return 0
   local site="$publisher_home/dist/site"
-  if ! gh repo view "$repo" >/dev/null 2>&1; then gh repo create "$repo" --public >&2; fi
   if [[ ! -e $site/.git ]]; then
     git -C "$site" init -q -b main >&2
     git -C "$site" remote add origin "https://github.com/$repo.git" >&2
@@ -132,12 +140,14 @@ push_site() {
       git -C "$site" reset -q origin/main >&2
     fi
   fi
+  site_checkout "$site"
   local origin
   origin=$(git -C "$site" remote get-url origin)
   [[ $origin == "https://github.com/$repo.git" ]] || {
     echo "Site Git origin $origin does not match $repo." >&2
     return 1
   }
+  if ! gh repo view "$repo" >/dev/null 2>&1; then gh repo create "$repo" --public >&2; fi
   git -C "$site" add -A -- head entries packages >&2
   if ! git -C "$site" diff --cached --quiet; then
     git -C "$site" commit -q -m "agent channel release" >&2

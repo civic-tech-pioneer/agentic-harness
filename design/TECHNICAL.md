@@ -2693,6 +2693,7 @@ be deleted by the older finish if the older drive's future stays alive. The
 same-session claim check does not make that read and delete atomic; undo
 requires a host compare-and-delete or an equivalent atomic claim operation.
 Not protected: a host state failure during Stop's heartbeat wait can end the turn `Failed` instead of `idle {interrupted}`. Drive cleanup still closes the turn and releases its slot.
+Not protected (agent tools, 6): calls of one tool mod share its instance memory, handles and stored-state quota; Watane host 19.5 and runtime 6.3 set no per-call guest fuel or wall-time limit.
 
 Not protected: if a host `state.put` refuses after an earlier
 put in the same async state step, that earlier write may remain staged; a
@@ -2766,10 +2767,12 @@ offer from another mod can make an adoption stale; it stays stale until the
 participant re-adopts, and each referencing client then needs a new `allow`.
 An oversized pending skill adoption intent can be dropped after its question
 is shown when JSON escaping takes it past the host value limit; a grant then
-has no effect (R1.2). The page can learn from a now invalid profile entry's
+has no effect (9.10, pending adoption question). The page can learn from a now invalid profile entry's
 refusal that its referenced adoption changed; the page already knew that
 profile was allowed. Other clients receive the generic changed-profile
-refusal (R1.3).
+refusal when their entry was written by the current `allow` path, which always
+records adoption pins (9.10); a legacy entry without pins can still expose the
+skill's detailed cause on `start`, `check` or launch (9.2, 9.10).
 The collect names no source, so a mod can also offer the old text and keep a
 changed answer looking unchanged. A page script or loopback client acting
 as the page can show one text in the manager and propose another; the host
@@ -2781,7 +2784,7 @@ skill remains effective until the next successful collect; an already
 running Claude turn or dispatched OpenAI job may finish as in 9.10. A preview
 snapshot taken before a host adoption question can temporarily clear a concurrent
 `gone` standing; the answer pass recollects, and only approved bytes can run
-(S576 R2.1). A hostile
+(9.10, adoption answer pass). A hostile
 description can imitate manager words in its own text; host consent words
 remain host-owned. Each manager call that collects may make the host receive
 and concatenate an unbounded invalid answer before the kernel can apply its

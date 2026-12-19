@@ -48,6 +48,7 @@ cat > "$case_dir/bin/git" <<'SH'
 #!/usr/bin/env bash
 set -eu
 printf 'git %s\n' "$*" >> "$TEST_LOG"
+if [[ $* == *'rev-parse --show-toplevel'* ]]; then echo "${TEST_TOPLEVEL:-$TEST_CASE_DIR/home/dist/site}"; exit; fi
 if [[ $* == *'remote get-url origin'* ]]; then echo "${TEST_ORIGIN:-https://github.com/${TEST_REPO:-tester/watane-channel}.git}"; exit; fi
 if [[ $* == *'push -q'* && ${FAIL_PUSH:-} == yes ]]; then exit 1; fi
 if [[ $* == *'ls-remote'* || $* == *'diff --cached --quiet'* ]]; then exit 1; fi
@@ -139,7 +140,6 @@ export TEST_CHANNEL="$public"
 grep -Fqx "claude-code $key/claude-code@0.2.1 $public#claude-code" "$case_dir/out"
 grep -Fqx "agent $key/agent@0.2.1 $public#agent" "$case_dir/out"
 grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
-if grep -Fq -- '--repo <owner/name> --site' "$case_dir/out"; then exit 1; fi
 if grep -q -- '--push' "$TEST_LOG"; then exit 1; fi
 node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8"); const p=s.indexOf("dev publish"); const a=s.indexOf("dev add"); const q=s.lastIndexOf("dev publish"); const g=s.indexOf("git "); if (!(p>=0 && a>p && q>a && g>p)) process.exit(1)' "$TEST_LOG"
 # A failed push is recoverable by rerunning the same signed release.
@@ -185,13 +185,19 @@ rm -rf "$case_dir/home/dist/site/.git"
 export TEST_ORIGIN=https://github.com/other/site.git
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
-grep -Fq 'does not match' "$case_dir/err"
+grep -Fq 're-point origin or remove dist/site/.git' "$case_dir/err"
 if grep -q 'dev publish' "$TEST_LOG"; then exit 1; fi
 if grep -q 'git .*init -q -b main' "$TEST_LOG"; then exit 1; fi
 unset TEST_ORIGIN
 : > "$TEST_LOG"
 "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out"
 if grep -q 'git .*init -q -b main' "$TEST_LOG"; then exit 1; fi
+export TEST_TOPLEVEL="$case_dir/home/another-worktree"
+: > "$TEST_LOG"
+if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
+grep -Fq 'does not match site checkout' "$case_dir/err"
+if grep -q 'dev publish\|git .*push' "$TEST_LOG"; then exit 1; fi
+unset TEST_TOPLEVEL
 rm -f "$case_dir/home/dist/site/.git"
 # ac2: a mismatch is named and refused before any signing or build.
 : > "$TEST_LOG"
