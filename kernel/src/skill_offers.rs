@@ -696,7 +696,7 @@ pub fn resolve_json(state: &mut impl State, raw: &str) -> Result<String, KernelE
             let record = current(state, name).map_err(|error| match error {
                 KernelError::Refused(reasons) => {
                     let cause = reasons.first().map(|r| r.reason.as_str()).unwrap_or("unreadable adoption");
-                    let recovery = if cause == "no longer offered" { "remove this skill from the profile or wait until it is offered again, then allow the profile again" } else { "adopt it again in the manager, then allow the profile again" };
+                    let recovery = if cause == "no longer offered" { "remove this skill from the profile and allow the profile again, or wait until it is offered again" } else { "adopt it again in the manager, then allow the profile again" };
                     manage::refusal(&format!("skills[{i}].adopted"), &format!("skill `{name}`: {cause}; {recovery}"))
                 }
                 other => other,
@@ -936,7 +936,10 @@ mod boundary_tests {
         assert!(reason.contains("no longer offered"), "{refusals:?}");
         rows[0].gone = false;
         put_index(&mut k.state, &rows);
-        assert!(k.check_named("page", "p", "{}").is_empty(), "offered again needs no allow");
+        assert!(
+            k.check_named("page", "p", "{}").is_empty(),
+            "offered again needs no allow"
+        );
         assert!(
             !reason.contains("wait until it is offered again, then allow the profile again"),
             "#386 P2.5: {reason}"
