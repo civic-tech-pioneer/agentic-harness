@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "vitest";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error The slow host test's plain Node helper has no TypeScript declaration.
@@ -14,7 +14,7 @@ print("locked", flush=True)
 ctypes.CDLL(None).pthread_exit(None)
 `;
 test("regress_S292_lock_holder: the diagnostic names the exited host whose own thread still holds the lock", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "s292-holder-")); dirs.push(dir);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "s292-holder-"))); dirs.push(dir);
   mkdirSync(join(dir, "state"));
   const db = join(dir, "state", "state.redb");
   writeFileSync(join(dir, "holder.py"), holder);

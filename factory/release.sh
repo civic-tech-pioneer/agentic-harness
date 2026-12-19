@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A2: build, sign, and publish the provider and kernel on one Watane channel.
 set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 usage() {
   echo "Usage: $0 <publisher-home> <publisher-channel-link> [--repo <owner/name> --site <https-site-url/>] [--loopback]" >&2
 }
@@ -69,6 +70,14 @@ if [[ $release_mode != loopback ]]; then
     [[ $default_site != yes ]] || echo "For another site, pass --repo <owner/name> --site $channel_site." >&2
     exit 2
   }
+  if [[ -L $publisher_home/dist ]]; then
+    echo "Publisher dist symlink $publisher_home/dist must be removed before publishing." >&2
+    exit 2
+  fi
+  if [[ -L $publisher_home/dist/site ]]; then
+    echo "Publisher dist/site symlink $publisher_home/dist/site must be removed before publishing." >&2
+    exit 2
+  fi
   if [[ -e $publisher_home/dist/site/.git ]]; then
     site_checkout "$publisher_home/dist/site"
     site_origin=$(git -C "$publisher_home/dist/site" remote get-url origin 2>/dev/null || true)

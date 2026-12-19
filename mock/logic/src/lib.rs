@@ -727,9 +727,15 @@ impl Guest for Mock {
     ) -> Result<RoleAnswer, RoleError> {
         let mut d = load();
         let who = owner();
-        if key.len() > 256 || text.len() > 262144 {
+        if key.len() > 256 {
             return Err(RoleError::Refused(
                 "too-large: key or input exceeds limit".into(),
+            ));
+        }
+        let input = serde_json::json!([{"type":"text","text":text}]).to_string();
+        if input.len() > 262_144 {
+            return Err(RoleError::Refused(
+                "serialized ACP text block exceeds 256 KiB".into(),
             ));
         }
         if let Some(k) = kept(&d, &who, &key) {
@@ -1370,6 +1376,15 @@ mod fake {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    #[test]
+    fn s591_p3_1_role_turn_bounds_the_serialized_acp_text_block() {
+        fake::reset();
+        let quotes = "\"".repeat(131_072);
+        assert!(matches!(
+            ready(<Mock as Guest>::role_turn("quotes".into(), "rater".into(), quotes)),
+            Err(RoleError::Refused(cause)) if cause == "serialized ACP text block exceeds 256 KiB"
+        ));
+    }
     fn ready<F: std::future::Future>(future: F) -> F::Output {
         use std::{
             pin::pin,
