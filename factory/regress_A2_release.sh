@@ -2,7 +2,7 @@
 # A2-AC1, A2-AC2, A2-AC3: exercise the release command with stand-in tools.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-case_dir=$(mktemp -d "${TMPDIR:-/tmp}/a2-regress.XXXXXXXX")
+case_dir=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/a2-regress.XXXXXXXX")" && pwd -P)
 trap 'rm -rf "$case_dir"' EXIT
 mkdir -p "$case_dir/repo/factory" "$case_dir/repo/provider" "$case_dir/repo/kernel/wasm" "$case_dir/repo/console/scripts" "$case_dir/bin" "$case_dir/home/dist/site"
 cp "$root/factory/release.sh" "$case_dir/repo/factory/"
@@ -47,6 +47,10 @@ SH
 cat > "$case_dir/bin/git" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [[ -n ${GIT_DIR:-} || -n ${GIT_WORK_TREE:-} || -n ${GIT_INDEX_FILE:-} || -n ${GIT_COMMON_DIR:-} ]]; then
+  echo "inherited Git environment reached site git" >&2
+  exit 99
+fi
 printf 'git %s\n' "$*" >> "$TEST_LOG"
 if [[ $* == *'rev-parse --show-toplevel'* ]]; then echo "${TEST_TOPLEVEL:-$TEST_CASE_DIR/home/dist/site}"; exit; fi
 if [[ $* == *'remote get-url origin'* ]]; then echo "${TEST_ORIGIN:-https://github.com/${TEST_REPO:-tester/watane-channel}.git}"; exit; fi
@@ -219,6 +223,33 @@ grep -q 'dev publish' "$TEST_LOG"
 if grep -q 'git .*push\|gh repo create' "$TEST_LOG"; then exit 1; fi
 unset TEST_TOPLEVEL
 rm -rf "$case_dir/home/dist/site/.git"
+# Git environment from the publisher shell cannot redirect site commands.
+: > "$TEST_LOG"
+GIT_DIR="$case_dir/foreign-git" GIT_WORK_TREE="$case_dir/foreign-tree" GIT_INDEX_FILE="$case_dir/foreign-index" GIT_COMMON_DIR="$case_dir/foreign-common" \
+  "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out"
+grep -q 'git .*push -q origin HEAD:main' "$TEST_LOG"
+# A symlinked site or dist is refused before signing or initializing its target.
+rm -rf "$case_dir/home/dist/site"
+mkdir -p "$case_dir/outside-site"
+ln -s "$case_dir/outside-site" "$case_dir/home/dist/site"
+: > "$TEST_LOG"
+rc=0
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+test "$rc" -eq 2
+grep -Fq 'dist/site symlink' "$case_dir/err"
+if grep -q 'dev publish\|git .*init' "$TEST_LOG"; then exit 1; fi
+rm "$case_dir/home/dist/site"
+rm -rf "$case_dir/home/dist"
+mkdir -p "$case_dir/outside-dist/site"
+ln -s "$case_dir/outside-dist" "$case_dir/home/dist"
+: > "$TEST_LOG"
+rc=0
+"$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site "$pages_site" > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+test "$rc" -eq 2
+grep -Fq 'dist symlink' "$case_dir/err"
+if grep -q 'dev publish\|git .*init' "$TEST_LOG"; then exit 1; fi
+rm "$case_dir/home/dist"
+mkdir -p "$case_dir/home/dist/site"
 # ac2: a mismatch is named and refused before any signing or build.
 : > "$TEST_LOG"
 if "$case_dir/repo/factory/release.sh" "$case_dir/home" "$pages" --repo "$TEST_REPO" --site https://other.example/ > "$case_dir/out" 2> "$case_dir/err"; then exit 1; fi
