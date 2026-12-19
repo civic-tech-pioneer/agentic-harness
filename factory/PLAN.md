@@ -28,6 +28,22 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S598: the kernel hands the mod that started a session the identity the host shows that session's tools (Initiative part: context-editor / A3)
+Main line. Sketched 2026-12-19 by Deputy Scissors; W2 (watane S596) merged at 8a8a4c58 the same hour. Builder Codex, reviewer Claude. The adversary runs: it carries a session's identity across the session-privacy fence (V5 "A session is private to the client that started it"; design/TECHNICAL 14). No spec-check of its own: the decompose rounds (agentic-harness r1, watane r2) read the owning sections, and outcome 4 is the spec edit.
+Ledger: https://github.com/civic-tech-pioneer/watane-mods/blob/main/initiatives/context-editor.md. Part A3, verbatim:
+"A3: the kernel returns to the mod that called `sessions.start` the session identity of D-CE3 that the host gives it, and mints none (on the OpenAI path, where the kernel calls `toolset.call` itself, it opens one toolset per session or passes the host-issued per-session handle, as W2's design chooses): an additive owner-checked `sessions.tool-identity(session) -> result<string, error>` in a minor version of C5 (from `mods:agent@0.2.0`), `start` still returning `s<n>`; tests: the value at start equals what the host shows the tool's mod, a second owner gets `not-owner`, stable across `drive` restarts"
+Demand D-CE4 (verbatim): "context-editor starts its session through the kernel (C5 `sessions.start`), so the kernel must return to its caller the D-CE3 identity of the session it started. Settled round 1: A3 (carry, never mint)". Contracts: C-agent (minor version; agentic-harness provides, context-editor consumes), C-session (watane provides: its four contract tests run on the real host).
+W2 as built (watane 8a8a4c58, host/agent TECHNICAL 19.5 "Session tools", host/claude TECHNICAL "The run, MCP"): on the Claude path the host gives the identity in the `session` answer of `claude-code.start` / `claude-code-shell.start`; on the OpenAI path `toolset.open-session()` returns a `session-tools` resource whose `identity()` is what the tool's mod sees.
+
+Outcomes:
+1. A mod starts a session through `sessions.start` and calls `sessions.tool-identity(session)`: on the Claude path and on the OpenAI path, the value equals what the host shows the tool's mod when that session calls it (C-session, D-CE4).
+2. Another mod (a second owner) asking for that session's identity gets `not-owner`; two sessions of one mod and profile give different values (V5).
+3. The value is the same before and after a `drive` restart of the session; the kernel stores the host's value and mints none; `start` still returns `s<n>`.
+4. C5 moves to a minor version from `mods:agent@0.2.0` (additive; mods built on 0.2.0 keep working), and design/TECHNICAL names the new function, where the identity comes from on each path, and why it grants nothing.
+
+- Touches: `kernel/` (sessions, the OpenAI loop's toolset use, the Claude start path), the C5 WIT, provider glue if the Claude start answer passes through it, tests (dev's fake `claude` and scripted Responses server), `design/TECHNICAL.md`. Interfaces: C5 minor version (`mods:agent@0.2.x`); watane pin moves to a host carrying 8a8a4c58.
+- Constraints: fakes only (no real Claude or OpenAI in any cloud test). The identity is never an authority in the kernel: it decides no grant, consent or call. Leaves out context-editor's record-and-compare (E7, context-editor#49).
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
