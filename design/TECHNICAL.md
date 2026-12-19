@@ -830,7 +830,11 @@ a future for one host-owned `toolset` resource. The drive task awaits the
 future; a participant's answer can therefore be pending while the kernel
 serves other calls. `toolset.describe()` is synchronous and checked by the
 host. `toolset.call(key, tool, args)` is asynchronous: it awaits one call of
-the tool's mod with that mod's own budget. A dropped drive drops its toolset
+the tool's mod with that mod's own invoke budget. In Watane host 19.5 and
+runtime 6.2, each call has a separate state-write and outbox allowance and
+transaction. Calls of the same tool mod share its instance memory, handles
+and stored-state quota; the host sets no guest fuel or wall-time limit per
+call (runtime 6.3). A dropped drive drops its toolset
 and pending calls. The host checks origin-client consent and the toolset
 scope on open and call; no handle string or MCP token enters kernel state.
 The call key deduplicates a tool effect as host 19.5 defines. `parallel` and
@@ -2762,9 +2766,10 @@ offer from another mod can make an adoption stale; it stays stale until the
 participant re-adopts, and each referencing client then needs a new `allow`.
 An oversized pending skill adoption intent can be dropped after its question
 is shown when JSON escaping takes it past the host value limit; a grant then
-has no effect (R1.2). A client with a now invalid profile entry can learn
-from its refusal that the profile's referenced adoption changed; it already
-knew that profile was allowed (R1.3).
+has no effect (R1.2). The page can learn from a now invalid profile entry's
+refusal that its referenced adoption changed; the page already knew that
+profile was allowed. Other clients receive the generic changed-profile
+refusal (R1.3).
 The collect names no source, so a mod can also offer the old text and keep a
 changed answer looking unchanged. A page script or loopback client acting
 as the page can show one text in the manager and propose another; the host
