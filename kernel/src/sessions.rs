@@ -2700,16 +2700,13 @@ impl<S: State, H: Host> Kernel<S, H> {
                 }
             };
         }
-        // A control character expands to six bytes in the stored JSON string.
-        // Bound both the caller's text and the queued representation.
-        if check_input(text).is_err()
-            || serde_json::to_string(text)
-                .expect("a string serializes")
-                .len()
-                - 2
-                > crate::queue::INPUT_BYTES
-        {
-            return Ok(Err(RoleFailure::Refused("text exceeds 256 KiB".into())));
+        // Encode literal caller text as one ACP block; bound that serialized input,
+        // as for start and say.
+        let input = json!([{"type":"text","text":text}]).to_string();
+        if check_input(&input).is_err() {
+            return Ok(Err(RoleFailure::Refused(
+                "serialized ACP text block exceeds 256 KiB".into(),
+            )));
         }
         if !self.may_use(owner, profile) {
             let listed = access::entries(&mut self.state, owner)
@@ -2758,9 +2755,6 @@ impl<S: State, H: Host> Kernel<S, H> {
             Ok(backend) => backend,
             Err(error) => return Ok(Err(RoleFailure::Refused(error))),
         };
-        // Encode the caller's text as one ACP text block. A JSON-looking prompt is still
-        // literal text, never an input block supplied by the caller.
-        let input = json!([{"type":"text","text":text}]).to_string();
         let started = self.start_call(owner, key, profile, "{}", &input, StartKind::Role)?;
         Ok(Ok(RoleBegin::Pending {
             session: started.value,

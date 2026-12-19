@@ -254,7 +254,7 @@ export function mountManager(root: HTMLElement, w: Watane, opts: { pollMs?: numb
     }));
     const as=h("input","wm-adopt-as"); as.type="text"; as.value=s.skillAs[v.name]??v.name;
     as.setAttribute("aria-label",`Adopt skill ${v.name} as`); as.addEventListener("input",()=>{s.skillAs[v.name]=as.value;});
-    const adopt=btn("Adopt skill",()=>act("skill-manage.adopt-skill",{offer:v.name,digest:v.digest,as:as.value},()=>s.skills.some((skill)=>skill.offer===v.name)
+    const adopt=btn("Adopt skill",()=>act("skill-manage.adopt-skill",{offer:v.name,digest:v.digest,as:as.value},()=>s.skills.some((skill)=>skill.name===as.value)
       ? "First confirm adoption in the app. Then allow each profile that uses this skill again; the app asks for a second confirmation."
       : "First confirm adoption in the app."));
     adopt.disabled=s.skillView?.name!==v.name || s.skillView?.digest!==v.digest;
