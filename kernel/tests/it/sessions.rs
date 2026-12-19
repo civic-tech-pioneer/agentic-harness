@@ -166,6 +166,26 @@ fn ac2_drive_rechecks_pinned_profile_before_consuming_input() {
 }
 
 #[test]
+fn s591_p1_5_openai_drive_after_revocation_is_refused_and_keeps_the_input() {
+    let mut k = kernel();
+    k.state
+        .put(
+            "profile/p",
+            br#"{"backend":"openai","model":"gpt-5"}"#.to_vec(),
+        )
+        .unwrap();
+    crate::fixture_access::put(&mut k.state, "access/alice", br#"["p"]"#.to_vec()).unwrap();
+    let id = k
+        .start("alice", "openai-revoked", "p", "{}", IN)
+        .unwrap()
+        .value;
+    k.state.delete("access/alice");
+    assert_eq!(k.drive_begin("alice", &id).unwrap_err().code(), "refused");
+    assert_eq!(Queue::load(&mut k.state, &id).inputs.len(), 1);
+    assert_eq!(rec(&mut k, &id).drive_turn, 0);
+}
+
+#[test]
 fn ac2_say_queues_and_drive_claims_once() {
     let mut k = kernel();
     let id = k.start("alice", "prepare", "p", "{}", IN).unwrap().value;
