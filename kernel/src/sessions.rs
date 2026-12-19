@@ -2427,7 +2427,7 @@ impl<S: State, H: Host> Kernel<S, H> {
         {
             if let Some(raw) = self.profile_json(profile) {
                 if let Err(e) = crate::skill_offers::resolve_json(&mut self.state, &raw) {
-                    return if owner == "page" {
+                    return if owner == PAGE {
                         e
                     } else {
                         refused("profile", "changed since the participant allowed it")
@@ -2445,7 +2445,7 @@ impl<S: State, H: Host> Kernel<S, H> {
             }
             refused(
                 "profile",
-                if owner == "page" {
+                if owner == PAGE {
                     "changed since the participant allowed it; allow it again in the manager"
                 } else {
                     "changed since the participant allowed it"
