@@ -28,6 +28,17 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S591: upkeep: the leftovers of S587 and S575 (#386, #381, #377, #320, #300, #291)
+Sketched 2026-12-19 (Deputy Paper). Upkeep lane (fourth lane; no slice in flight here; the main line's open ids, #311, #301 and #267, still wait on joined watane app/host journeys). Core first, then polish. Builder Codex, reviewer Claude; no adversary (no boundary changes).
+1. Each part of AGT-F-26 that #300 still lists as unpinned has a test naming it, or is reported on #300 with no behaviour behind it and goes back to the main line as a `requirement` issue (#300, core).
+2. Each test #386 asks for exists and passes: the page-only manager hint pin, the test gaps it names (#386).
+3. Each item of #381, #377, #320 and #291 that S587 left open is done, or ruled out on its issue with why; no test is ignored or retried to pass, but for a limit TECHNICAL names.
+4. The doc and wording items (#386 gone text, R1.3 clause, P1.9; #381 two-step recovery wording; #377 P2.3, P2.6) are right in design/ and in the messages they name.
+- Touches: `kernel/` tests, `console/` tests and messages, `factory/` scripts (`push_site`), `design/TECHNICAL.md`.
+- Leaves out: the main-line ids of #311, #301 and #267.
+- Fixes each issue it finishes; Refs (and a comment listing what stays open) for one it finishes in part.
+- Not spec-checked: an upkeep slice of tests and polish already ruled at merge; it changes no requirement.
+
 ### Stage B carry list (folded into stage B's end-to-end slices, never a slice of its own)
 
 - S34 RISK 1: write keys for build and config files beyond the list (`Cargo.toml`, `conftest.py`,
