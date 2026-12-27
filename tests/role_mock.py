@@ -1,4 +1,7 @@
-"""S638: two awaited role turns survive a simultaneous release on the served mock."""
+"""S638: two awaited role turns survive a simultaneous release on the served mock.
+
+Run after the mock component build so mock/logic.wasm matches mock/logic/src.
+"""
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
