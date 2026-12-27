@@ -90,9 +90,15 @@ def test(preview, rounds):
 def main():
     import sys
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-    with tempfile.TemporaryDirectory(prefix='s638-role-mock-', dir=ROOT) as folder:
+    # Each round keeps two sessions; the served mock caps one owner at 64.
+    if not 1 <= rounds <= 31:
+        raise ValueError('rounds must be between 1 and 31 (64 stored-session cap)')
+    with tempfile.TemporaryDirectory(prefix='s638-role-mock-', dir=ROOT.parent) as folder:
         root = Path(folder)
         shutil.copytree(ROOT / 'mock', root / 'agent', ignore=shutil.ignore_patterns('target', 'logic.wasm'))
+        built = ROOT / 'mock/logic.wasm'
+        if built.is_file():
+            shutil.copy2(built, root / 'agent/logic.wasm')
         shutil.copytree(ROOT / 'console/test/host/c5client', root / 'c5client', ignore=shutil.ignore_patterns('target', 'logic.wasm'))
         shutil.copytree(root / 'agent/wit/deps', root / 'c5client/wit/deps', dirs_exist_ok=True)
         (root / 'c5client/.watane-dev.json').write_text(json.dumps({'local_providers': {'agent': str(root / 'agent')}}))

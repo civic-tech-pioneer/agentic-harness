@@ -131,8 +131,8 @@ fn load() -> Data {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
-fn save(d: &Data) {
-    state::put("mock", &serde_json::to_vec(d).unwrap()).expect("mock state put");
+fn save(d: &Data) -> Result<(), state::StateError> {
+    state::put("mock", &serde_json::to_vec(d).unwrap())
 }
 #[derive(Debug)]
 enum UpdateError<E> {
@@ -143,11 +143,20 @@ enum UpdateError<E> {
 
 // Every attempt reads a new transaction snapshot and reapplies the mutation.
 // In particular, a completed awaited turn cannot write its old copy of `mock`.
-fn update<R, E>(mut change: impl FnMut(&mut Data) -> Result<R, E>) -> Result<R, UpdateError<E>> {
+fn update_maybe<R, E>(
+    mut change: impl FnMut(&mut Data) -> Result<(R, bool), E>,
+) -> Result<R, UpdateError<E>> {
     for _ in 0..8 {
         let mut d = load();
-        let result = change(&mut d).map_err(UpdateError::Change)?;
-        save(&d);
+        let (result, changed) = change(&mut d).map_err(UpdateError::Change)?;
+        if !changed {
+            return Ok(result);
+        }
+        match save(&d) {
+            Ok(()) => {}
+            Err(state::StateError::Conflict) => continue,
+            Err(_) => return Err(UpdateError::Refused),
+        }
         match state::commit() {
             Ok(()) => return Ok(result),
             Err(state::StateError::Conflict) => continue,
@@ -155,6 +164,9 @@ fn update<R, E>(mut change: impl FnMut(&mut Data) -> Result<R, E>) -> Result<R, 
         }
     }
     Err(UpdateError::Conflict)
+}
+fn update<R, E>(mut change: impl FnMut(&mut Data) -> Result<R, E>) -> Result<R, UpdateError<E>> {
+    update_maybe(|d| change(d).map(|result| (result, true)))
 }
 fn script_update_error(error: UpdateError<String>) -> String {
     match error {
@@ -508,6 +520,9 @@ impl Drop for RoleCancel {
         return;
         #[cfg(any(test, not(target_arch = "wasm32")))]
         {
+            if caller::cancelled() {
+                return;
+            }
             let _ = update(|d| {
                 if let Some(s) = d
                     .sessions
@@ -540,11 +555,12 @@ export!(Mock);
 #[cfg(all(target_arch = "wasm32", not(test)))]
 impl exports::watane::host::timer_sink::Guest for Mock {
     async fn fired(id: String) {
-        let settled = update(|d| {
+        let settled = update_maybe(|d| {
             if !d.pending.iter().any(|p| p.id == id) {
-                return Ok::<Option<bool>, ()>(None);
+                return Ok::<(Option<bool>, bool), ()>((None, false));
             }
-            Ok(Some(settle_stale_role(d, &id, clock_ms())))
+            let did_settle = settle_stale_role(d, &id, clock_ms());
+            Ok((Some(did_settle), did_settle))
         });
         if matches!(settled, Ok(Some(false)) | Err(_)) {
             let _ = timers::after(&id, 1_000);
@@ -598,21 +614,21 @@ impl ScriptGuest for Mock {
         if client.is_empty() || client.len() > 256 {
             return Err("invalid client identity".into());
         }
-        update(|d| {
+        update_maybe(|d| {
             if !d.scripts.iter().any(|s| s.profile == profile) {
                 return Err("no installed role".into());
             }
-            if !d
+            let already_allowed = d
                 .allowed
                 .iter()
-                .any(|a| a.client == client && a.profile == profile)
-            {
+                .any(|a| a.client == client && a.profile == profile);
+            if !already_allowed {
                 d.allowed.push(Allowed {
                     client: client.clone(),
                     profile: profile.clone(),
                 });
             }
-            Ok(())
+            Ok(((), !already_allowed))
         })
         .map_err(script_update_error)
     }
@@ -620,12 +636,12 @@ impl ScriptGuest for Mock {
         if owner() != "page" {
             return Err("only the mock page scripts outages".into());
         }
-        if subject.len() > 65536 {
-            return Err("invalid subject size".into());
-        }
         update(|d| {
             if !d.scripts.iter().any(|s| s.profile == profile) {
                 return Err("no installed role".into());
+            }
+            if subject.len() > 65536 {
+                return Err("invalid subject size".into());
             }
             d.scripts
                 .retain(|s| s.profile != profile || s.subject != subject);
@@ -644,12 +660,12 @@ impl ScriptGuest for Mock {
         if owner() != "page" {
             return Err("only the mock page holds scripts".into());
         }
-        if subject.len() > 65536 {
-            return Err("invalid subject size".into());
-        }
         update(|d| {
             if !d.scripts.iter().any(|s| s.profile == profile) {
                 return Err("no installed role".into());
+            }
+            if subject.len() > 65536 {
+                return Err("invalid subject size".into());
             }
             if !d
                 .scripts
@@ -819,9 +835,9 @@ impl Guest for Mock {
                 "caller: host cannot request a role turn".into(),
             ));
         }
-        let started = update(|d| {
+        let started = update_maybe(|d| {
             if kept(d, &who, &key).is_some() {
-                return Ok(None);
+                return Ok((None, false));
             }
             if !permitted(d, &who, &profile) {
                 return Err(RoleError::NotAllowed(
@@ -872,11 +888,8 @@ impl Guest for Mock {
                         }
                     },
                 });
-                #[cfg(all(target_arch = "wasm32", not(test)))]
-                timers::after(&id, 1_000)
-                    .map_err(|error| RoleError::Unavailable(format!("timer: {error:?}")))?;
             }
-            Ok(Some((id, script, is_held)))
+            Ok((Some((id, script, is_held)), true))
         })
         .map_err(|error| match error {
             UpdateError::Change(error) => error,
@@ -892,6 +905,25 @@ impl Guest for Mock {
                 ))
             });
         };
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            // The host timer is an effect: arm it once, after the retried
+            // state mutation, and commit its registration before awaiting.
+            let armed = timers::after(&id, 1_000)
+                .map_err(|error| RoleError::Unavailable(format!("timer: {error:?}")))
+                .and_then(|_| {
+                    state::commit()
+                        .map_err(|error| RoleError::Unavailable(format!("timer commit: {error:?}")))
+                });
+            if let Err(error) = armed {
+                let _ = update(|d| {
+                    d.pending.retain(|pending| pending.id != id);
+                    d.sessions.retain(|session| session.id != id);
+                    Ok::<_, ()>(())
+                });
+                return Err(error);
+            }
+        }
         let mut guard = RoleCancel {
             id: id.clone(),
             #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -943,9 +975,14 @@ impl Guest for Mock {
         if is_held {
             loop {
                 monotonic_clock::wait_for(100_000_000).await;
-                let waiting = update(|d| {
+                if caller::cancelled() {
+                    return Err(RoleError::Failed(
+                        "cancelled: caller dropped role turn".into(),
+                    ));
+                }
+                let waiting = update_maybe(|d| {
                     if !held(d, &profile, &text) {
-                        return Ok(false);
+                        return Ok((false, false));
                     }
                     let Some(p) = d.pending.iter_mut().find(|p| p.id == id) else {
                         return Err(deleted_role_failure(d, &who, &key, &id).unwrap_or_else(
@@ -953,7 +990,7 @@ impl Guest for Mock {
                         ));
                     };
                     p.beat_ms = clock_ms();
-                    Ok(true)
+                    Ok((true, true))
                 })
                 .map_err(|error| match error {
                     UpdateError::Change(error) => error,
@@ -1007,11 +1044,11 @@ impl Guest for Mock {
             Err(error) => RoleKeptWire::Err(RoleFailureWire::from_error(error)),
         };
         let value = serde_json::to_string(&stored).unwrap();
-        let entries = update(|d| {
+        let entries = update_maybe(|d| {
             if kept(d, &who, &key)
                 .is_some_and(|k| k.call == "role-turn" && k.session.as_deref() == Some(&id))
             {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             let s = match get_mut(d, &id) {
                 Ok(s) => s,
@@ -1034,7 +1071,7 @@ impl Guest for Mock {
             if is_held {
                 d.pending.retain(|p| p.id != id);
             }
-            Ok(entries)
+            Ok((entries, true))
         })
         .map_err(|error| match error {
             UpdateError::Change(error) => error,
@@ -1048,18 +1085,11 @@ impl Guest for Mock {
         emit_live(&id, &entries);
         guard.active = false;
         if entries.is_empty() {
-            if let Some(k) = kept(&load(), &who, &key) {
-                if let Ok(saved) = serde_json::from_str::<RoleKeptWire>(&k.value) {
-                    return match saved {
-                        RoleKeptWire::Ok(v) => Ok(RoleAnswer {
-                            session: v.session,
-                            turn: v.turn,
-                            answer: v.answer,
-                        }),
-                        RoleKeptWire::Err(error) => Err(error.into_error()),
-                    };
-                }
-            }
+            return role_replay(&load(), &who, &key).unwrap_or_else(|| {
+                Err(RoleError::Failed(
+                    "stored-result: missing key record".into(),
+                ))
+            });
         }
         result
     }
@@ -1454,6 +1484,7 @@ mod fake {
         static FAIL_COMMIT: RefCell<bool> = const { RefCell::new(false) };
         static CANCELLED: RefCell<bool> = const { RefCell::new(false) };
         static PUT_ATTEMPTS: RefCell<usize> = const { RefCell::new(0) };
+        static COMMIT_ATTEMPTS: RefCell<usize> = const { RefCell::new(0) };
     }
     pub fn reset() {
         WHO.with(|x| *x.borrow_mut() = "page".into());
@@ -1463,6 +1494,7 @@ mod fake {
         FAIL_COMMIT.with(|x| *x.borrow_mut() = false);
         CANCELLED.with(|x| *x.borrow_mut() = false);
         PUT_ATTEMPTS.with(|x| *x.borrow_mut() = 0);
+        COMMIT_ATTEMPTS.with(|x| *x.borrow_mut() = 0);
     }
     pub fn who(value: &str) {
         WHO.with(|x| *x.borrow_mut() = value.into());
@@ -1478,6 +1510,9 @@ mod fake {
     }
     pub fn put_attempts() -> usize {
         PUT_ATTEMPTS.with(|x| *x.borrow())
+    }
+    pub fn commit_attempts() -> usize {
+        COMMIT_ATTEMPTS.with(|x| *x.borrow())
     }
     pub mod caller {
         pub fn identity() -> Result<String, ()> {
@@ -1515,6 +1550,7 @@ mod fake {
             Ok(())
         }
         pub fn commit() -> Result<(), StateError> {
+            super::COMMIT_ATTEMPTS.with(|x| *x.borrow_mut() += 1);
             let conflict = super::CONFLICTS.with(|x| {
                 let mut count = x.borrow_mut();
                 if *count == 0 {
@@ -1577,6 +1613,141 @@ mod review_tests {
             before,
             "cancelled caller writes nothing"
         );
+    }
+    #[test]
+    fn s638_f1_1_refused_put_is_returned_without_a_panic() {
+        fake::reset();
+        fake::cancel();
+        assert!(matches!(
+            update(|d| {
+                d.next += 1;
+                Ok::<_, ()>(())
+            }),
+            Err(UpdateError::Refused)
+        ));
+        assert_eq!(fake::put_attempts(), 1);
+        assert_eq!(fake::commit_attempts(), 0);
+    }
+    #[test]
+    fn s638_p1_1_outage_and_hold_refuse_uninstalled_before_size() {
+        fake::reset();
+        let big = "x".repeat(65_537);
+        assert_eq!(
+            <Mock as ScriptGuest>::outage("none".into(), big.clone()),
+            Err("no installed role".into())
+        );
+        assert_eq!(
+            <Mock as ScriptGuest>::hold("none".into(), big),
+            Err("no installed role".into())
+        );
+    }
+    #[test]
+    fn s638_p1_2_commit_refusal_stops_after_one_attempt_and_seven_conflicts_pass() {
+        fake::reset();
+        fake::fail_commit();
+        assert!(matches!(
+            update(|d| {
+                d.next += 1;
+                Ok::<_, ()>(())
+            }),
+            Err(UpdateError::Refused)
+        ));
+        assert_eq!(fake::commit_attempts(), 1);
+
+        fake::reset();
+        fake::conflicts(7);
+        assert_eq!(
+            update(|d| {
+                d.next += 1;
+                Ok::<_, ()>(d.next)
+            })
+            .unwrap(),
+            1
+        );
+        assert_eq!(fake::commit_attempts(), 8);
+        assert_eq!(load().next, 1);
+    }
+    #[test]
+    fn s638_p1_3_existing_allow_and_unchanged_mutation_do_not_write() {
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "item".into(), "[]".into(), false).unwrap();
+        <Mock as ScriptGuest>::allow("local/client".into(), "rater".into()).unwrap();
+        let before = fake::put_attempts();
+        <Mock as ScriptGuest>::allow("local/client".into(), "rater".into()).unwrap();
+        assert_eq!(fake::put_attempts(), before);
+        assert_eq!(update_maybe(|_d| Ok::<_, ()>((42, false))).unwrap(), 42);
+        assert_eq!(fake::put_attempts(), before);
+    }
+    #[test]
+    fn s638_p1_2_stale_timer_keeps_one_role_key_after_release() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "held".into(), "[]".into(), false).unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        let mut turn = Box::pin(<Mock as Guest>::role_turn(
+            "stale".into(),
+            "rater".into(),
+            "held".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(turn.as_mut().poll(&mut cx).is_pending());
+        assert!(turn.as_mut().poll(&mut cx).is_pending());
+        let mut d = load();
+        let id = d.sessions[0].id.clone();
+        assert!(settle_stale_role(&mut d, &id, 3_000));
+        save(&d).unwrap();
+        fake::who("page");
+        <Mock as ScriptGuest>::release("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(matches!(turn.as_mut().poll(&mut cx),
+            Poll::Ready(Err(RoleError::Failed(cause))) if cause == "cancelled: caller dropped role turn"));
+        assert_eq!(load().keys.len(), 1);
+        assert_eq!(load().sessions[0].entries.len(), 3);
+    }
+    #[test]
+    fn s638_p1_6_corrupt_kept_record_replays_its_failure() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install(
+            "rater".into(),
+            "held".into(),
+            r#"[{"type":"text","text":"answer"}]"#.into(),
+            false,
+        )
+        .unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        let mut turn = Box::pin(<Mock as Guest>::role_turn(
+            "corrupt".into(),
+            "rater".into(),
+            "held".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(turn.as_mut().poll(&mut cx).is_pending());
+        assert!(turn.as_mut().poll(&mut cx).is_pending());
+        let mut d = load();
+        d.keys.push(Kept {
+            owner: "local/c5client".into(),
+            key: "corrupt".into(),
+            call: "role-turn".into(),
+            session: Some(d.sessions[0].id.clone()),
+            value: "bad json".into(),
+        });
+        save(&d).unwrap();
+        fake::who("page");
+        <Mock as ScriptGuest>::release("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        assert!(
+            matches!(turn.as_mut().poll(&mut cx), Poll::Ready(Err(RoleError::Failed(cause))) if cause == "stored-result: unreadable key record")
+        );
+        assert_eq!(load().keys.len(), 1);
     }
     #[test]
     fn s638_ac1_conflict_reloads_and_reapplies_once() {
@@ -1686,7 +1857,7 @@ mod review_tests {
         while s.entries.len() < 129 {
             entry(s, "part", serde_json::json!({"text":"small"}));
         }
-        save(&d);
+        save(&d).unwrap();
         let behind = attachment_items(&id, 0);
         assert_eq!(behind.len(), 1);
         let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
@@ -1703,7 +1874,7 @@ mod review_tests {
         s.entries.truncate(4);
         entry(s, "part", serde_json::json!({"text":"x".repeat(1_100_000)}));
         entry(s, "part", serde_json::json!({"text":"y".repeat(1_100_000)}));
-        save(&d);
+        save(&d).unwrap();
         let behind = attachment_items(&id, 0);
         assert_eq!(behind.len(), 1);
         let item: serde_json::Value = serde_json::from_slice(&behind[0]).unwrap();
@@ -2146,7 +2317,7 @@ mod review_tests {
                 )))
                 .unwrap(),
             });
-            save(&d);
+            save(&d).unwrap();
             fake::who("page");
             <Mock as ScriptGuest>::release("rater".into(), "held".into()).unwrap();
             fake::who("local/c5client");
