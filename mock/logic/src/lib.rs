@@ -1452,6 +1452,8 @@ mod fake {
         static BEFORE_PUT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
         static CONFLICTS: RefCell<usize> = const { RefCell::new(0) };
         static FAIL_COMMIT: RefCell<bool> = const { RefCell::new(false) };
+        static CANCELLED: RefCell<bool> = const { RefCell::new(false) };
+        static PUT_ATTEMPTS: RefCell<usize> = const { RefCell::new(0) };
     }
     pub fn reset() {
         WHO.with(|x| *x.borrow_mut() = "page".into());
@@ -1459,6 +1461,8 @@ mod fake {
         BEFORE_PUT.with(|x| *x.borrow_mut() = None);
         CONFLICTS.with(|x| *x.borrow_mut() = 0);
         FAIL_COMMIT.with(|x| *x.borrow_mut() = false);
+        CANCELLED.with(|x| *x.borrow_mut() = false);
+        PUT_ATTEMPTS.with(|x| *x.borrow_mut() = 0);
     }
     pub fn who(value: &str) {
         WHO.with(|x| *x.borrow_mut() = value.into());
@@ -1469,12 +1473,18 @@ mod fake {
     pub fn conflicts(count: usize) {
         CONFLICTS.with(|x| *x.borrow_mut() = count);
     }
+    pub fn cancel() {
+        CANCELLED.with(|x| *x.borrow_mut() = true);
+    }
+    pub fn put_attempts() -> usize {
+        PUT_ATTEMPTS.with(|x| *x.borrow())
+    }
     pub mod caller {
         pub fn identity() -> Result<String, ()> {
             Ok(super::WHO.with(|x| x.borrow().clone()))
         }
         pub fn cancelled() -> bool {
-            false
+            super::CANCELLED.with(|x| *x.borrow())
         }
         pub async fn on_cancel() {
             std::future::pending::<()>().await
@@ -1489,7 +1499,11 @@ mod fake {
         pub fn get(key: &str) -> Result<Option<Vec<u8>>, ()> {
             Ok(super::KV.with(|x| x.borrow().get(key).cloned()))
         }
-        pub fn put(key: &str, value: &[u8]) -> Result<(), ()> {
+        pub fn put(key: &str, value: &[u8]) -> Result<(), StateError> {
+            super::PUT_ATTEMPTS.with(|x| *x.borrow_mut() += 1);
+            if super::CANCELLED.with(|x| *x.borrow()) {
+                return Err(StateError::Refused);
+            }
             super::KV.with(|x| {
                 super::BEFORE_PUT.with(|before| {
                     if before.borrow().is_none() {
@@ -1536,6 +1550,34 @@ mod fake {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    #[test]
+    fn s638_f1_1_cancelled_held_role_refuses_put_without_a_trap() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fake::reset();
+        <Mock as ScriptGuest>::install("rater".into(), "held".into(), "[]".into(), false).unwrap();
+        <Mock as ScriptGuest>::hold("rater".into(), "held".into()).unwrap();
+        fake::who("local/c5client");
+        let mut turn = Box::pin(<Mock as Guest>::role_turn(
+            "dropped".into(),
+            "rater".into(),
+            "held".into(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(turn.as_mut().poll(&mut cx).is_pending());
+        assert!(turn.as_mut().poll(&mut cx).is_pending());
+        let before = fake::put_attempts();
+        fake::cancel();
+        assert!(matches!(turn.as_mut().poll(&mut cx),
+            Poll::Ready(Err(RoleError::Failed(cause))) if cause == "cancelled: caller dropped role turn"));
+        assert_eq!(
+            fake::put_attempts(),
+            before,
+            "cancelled caller writes nothing"
+        );
+    }
     #[test]
     fn s638_ac1_conflict_reloads_and_reapplies_once() {
         fake::reset();
