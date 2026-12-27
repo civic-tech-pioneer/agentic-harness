@@ -872,6 +872,9 @@ impl Guest for Mock {
                         }
                     },
                 });
+                #[cfg(all(target_arch = "wasm32", not(test)))]
+                timers::after(&id, 1_000)
+                    .map_err(|error| RoleError::Unavailable(format!("timer: {error:?}")))?;
             }
             Ok(Some((id, script, is_held)))
         })
@@ -889,19 +892,6 @@ impl Guest for Mock {
                 ))
             });
         };
-        #[cfg(all(target_arch = "wasm32", not(test)))]
-        if is_held {
-            if let Err(error) = timers::after(&id, 1_000) {
-                // The timer is armed only after the state commit. If arming is
-                // refused, remove that pending session so it consumes no slot.
-                let _ = update(|d| {
-                    d.pending.retain(|pending| pending.id != id);
-                    d.sessions.retain(|session| session.id != id);
-                    Ok::<_, ()>(())
-                });
-                return Err(RoleError::Unavailable(format!("timer: {error:?}")));
-            }
-        }
         let mut guard = RoleCancel {
             id: id.clone(),
             #[cfg(any(test, not(target_arch = "wasm32")))]
