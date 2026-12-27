@@ -147,6 +147,26 @@ try {
       };
     }
     await conformance(clientPage, label, agentPage, sparePage, prepareCase);
+    if (label === "kernel") {
+      // S638 / AGT-F-58: two scripted kernel turns of one owner finish together.
+      // This observes the host commit as well as the kernel's separate keys.
+      const fake = join(dirname(preview.home), "claude", "fake-claude.json");
+      const binary = join(dirname(fake), "fake-claude");
+      if (existsSync(`${binary}.parked`)) renameSync(`${binary}.parked`, binary);
+      writeFileSync(fake, JSON.stringify({ steps: [
+        { do: "expect-user", contains: "item-1" }, { do: "sleep", ms: 250 },
+        { do: "message", text: "rated" }, { do: "result" }, { do: "idle" },
+      ] }));
+      const parallel = await bounded("S638 parallel kernel role turns", () => clientPage.evaluate(() =>
+        Promise.all(["s638-kernel-a", "s638-kernel-b"].map((key) =>
+          window.watane.call("api.role-turn", { key, profile: "rater", text: "item-1" })))), 30_000);
+      const answers = parallel.map((result) => ok(result, "S638 parallel kernel role turn"));
+      assert.notEqual(answers[0].session, answers[1].session, "S638: distinct kernel role sessions");
+      for (const [index, key] of ["s638-kernel-a", "s638-kernel-b"].entries()) {
+        assert.deepEqual(await api(clientPage, "role-turn", { key, profile: "rater", text: "item-1" }), parallel[index], "S638: kernel replay keeps each answer");
+      }
+      console.log("PASS S638 kernel simultaneous scripted role turns");
+    }
     console.log(`C5 ${label}: stopping preview`);
     await prepareCase("item-cancel"); // restores a parked fake binary after an outage
     await clientPage.close(); await agentPage.close();

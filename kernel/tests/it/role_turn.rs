@@ -7,6 +7,67 @@ use serde_json::json;
 type K = Kernel<MemState, FakeHost>;
 
 #[test]
+fn s638_ac4_two_scripted_role_finishes_keep_both_owner_keys() {
+    let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
+    let RoleBegin::Pending {
+        session: first,
+        turn: first_turn,
+        ..
+    } = k.role_turn_begin("alice", "first", "p", "one").unwrap()
+    else {
+        panic!("first role did not start")
+    };
+    let RoleBegin::Pending {
+        session: second,
+        turn: second_turn,
+        ..
+    } = k.role_turn_begin("alice", "second", "p", "two").unwrap()
+    else {
+        panic!("second role did not start")
+    };
+    assert_ne!(first, second);
+    k.drive_begin("alice", &first).unwrap();
+    k.drive_begin("alice", &second).unwrap();
+    let one = k
+        .role_turn_finish(
+            "alice",
+            "first",
+            &first,
+            first_turn,
+            Ok("one answer".into()),
+        )
+        .unwrap();
+    let two = k
+        .role_turn_finish(
+            "alice",
+            "second",
+            &second,
+            second_turn,
+            Ok("two answer".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        k.role_turn_begin("alice", "first", "p", "one").unwrap(),
+        RoleBegin::Replay(Ok(one))
+    );
+    assert_eq!(
+        k.role_turn_begin("alice", "second", "p", "two").unwrap(),
+        RoleBegin::Replay(Ok(two))
+    );
+    assert!(k
+        .state
+        .get_keys()
+        .iter()
+        .any(|key| key == "key/alice/first"));
+    assert!(k
+        .state
+        .get_keys()
+        .iter()
+        .any(|key| key == "key/alice/second"));
+    // AGT-F-58 and AGT-F-6: the scripted kernel stores the two results separately.
+}
+
+#[test]
 fn s591_p1_8_role_turn_bounds_the_serialized_acp_text_block() {
     let mut k = kernel(r#"{"backend":"claude","tools":[]}"#);
     let quotes = "\"".repeat(131_072); // 256 KiB after ACP escaping, plus the block wrapper

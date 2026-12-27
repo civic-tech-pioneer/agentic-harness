@@ -134,6 +134,42 @@ fn load() -> Data {
 fn save(d: &Data) {
     state::put("mock", &serde_json::to_vec(d).unwrap()).expect("mock state put");
 }
+#[derive(Debug)]
+enum UpdateError<E> {
+    Change(E),
+    Conflict,
+    Refused,
+}
+
+// Every attempt reads a new transaction snapshot and reapplies the mutation.
+// In particular, a completed awaited turn cannot write its old copy of `mock`.
+fn update<R, E>(mut change: impl FnMut(&mut Data) -> Result<R, E>) -> Result<R, UpdateError<E>> {
+    for _ in 0..8 {
+        let mut d = load();
+        let result = change(&mut d).map_err(UpdateError::Change)?;
+        save(&d);
+        match state::commit() {
+            Ok(()) => return Ok(result),
+            Err(state::StateError::Conflict) => continue,
+            Err(_) => return Err(UpdateError::Refused),
+        }
+    }
+    Err(UpdateError::Conflict)
+}
+fn script_update_error(error: UpdateError<String>) -> String {
+    match error {
+        UpdateError::Change(message) => message,
+        UpdateError::Conflict => "state: retry limit".into(),
+        UpdateError::Refused => "state: commit refused".into(),
+    }
+}
+fn session_update_error(error: UpdateError<Error>) -> Error {
+    match error {
+        UpdateError::Change(error) => error,
+        UpdateError::Conflict => Error::Backend("state: retry limit".into()),
+        UpdateError::Refused => Error::Backend("state: commit refused".into()),
+    }
+}
 fn refusal(field: &str, reason: &str) -> Error {
     Error::Refused(vec![Refusal {
         field: field.into(),
@@ -261,6 +297,26 @@ fn deleted_role_failure(d: &Data, who: &str, key: &str, id: &str) -> Option<Role
         return None;
     };
     Some(failure.into_error())
+}
+fn role_replay(d: &Data, who: &str, key: &str) -> Option<Result<RoleAnswer, RoleError>> {
+    let k = kept(d, who, key)?;
+    Some(if k.call == "role-turn" {
+        match serde_json::from_str::<RoleKeptWire>(&k.value) {
+            Ok(RoleKeptWire::Ok(v)) => Ok(RoleAnswer {
+                session: v.session,
+                turn: v.turn,
+                answer: v.answer,
+            }),
+            Ok(RoleKeptWire::Err(error)) => Err(error.into_error()),
+            Err(_) => Err(RoleError::Failed(
+                "stored-result: unreadable key record".into(),
+            )),
+        }
+    } else {
+        Err(RoleError::Refused(
+            "key-used: key belongs to another call".into(),
+        ))
+    })
 }
 
 fn run(s: &mut Session, script: &Script) {
@@ -452,30 +508,30 @@ impl Drop for RoleCancel {
         return;
         #[cfg(any(test, not(target_arch = "wasm32")))]
         {
-            let mut d = load();
-            if let Some(s) = d
-                .sessions
-                .iter_mut()
-                .find(|s| s.id == self.id && s.owner == self.who)
-            {
-                let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
-                s.turn = turn.to_string();
-                entry(s, "turn", turn);
-            }
-            if kept(&d, &self.who, &self.key).is_none() {
-                d.keys.push(Kept {
-                    owner: self.who.clone(),
-                    key: self.key.clone(),
-                    call: "role-turn".into(),
-                    session: Some(self.id.clone()),
-                    value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
-                        "cancelled: caller dropped role turn".into(),
-                    )))
-                    .unwrap(),
-                });
-            }
-            save(&d);
-            let _ = state::commit();
+            let _ = update(|d| {
+                if let Some(s) = d
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == self.id && s.owner == self.who)
+                {
+                    let turn = serde_json::json!({"state":"idle","stop":{"kind":"interrupted","error":"caller dropped role turn"}});
+                    s.turn = turn.to_string();
+                    entry(s, "turn", turn);
+                }
+                if kept(d, &self.who, &self.key).is_none() {
+                    d.keys.push(Kept {
+                        owner: self.who.clone(),
+                        key: self.key.clone(),
+                        call: "role-turn".into(),
+                        session: Some(self.id.clone()),
+                        value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                            "cancelled: caller dropped role turn".into(),
+                        )))
+                        .unwrap(),
+                    });
+                }
+                Ok::<_, ()>(())
+            });
         }
     }
 }
@@ -484,13 +540,13 @@ export!(Mock);
 #[cfg(all(target_arch = "wasm32", not(test)))]
 impl exports::watane::host::timer_sink::Guest for Mock {
     async fn fired(id: String) {
-        let mut d = load();
-        if !d.pending.iter().any(|p| p.id == id) {
-            return;
-        }
-        if settle_stale_role(&mut d, &id, clock_ms()) {
-            save(&d);
-        } else {
+        let settled = update(|d| {
+            if !d.pending.iter().any(|p| p.id == id) {
+                return Ok::<Option<bool>, ()>(None);
+            }
+            Ok(Some(settle_stale_role(d, &id, clock_ms())))
+        });
+        if matches!(settled, Ok(Some(false)) | Err(_)) {
             let _ = timers::after(&id, 1_000);
         }
     }
@@ -521,18 +577,19 @@ impl ScriptGuest for Mock {
         ) {
             return Err("answer must be ACP content blocks".into());
         }
-        let mut d = load();
-        d.scripts
-            .retain(|s| s.profile != profile || s.subject != subject);
-        d.scripts.push(Script {
-            profile,
-            subject,
-            answer,
-            failed,
-            outage: false,
-        });
-        save(&d);
-        Ok(())
+        update(|d| {
+            d.scripts
+                .retain(|s| s.profile != profile || s.subject != subject);
+            d.scripts.push(Script {
+                profile: profile.clone(),
+                subject: subject.clone(),
+                answer: answer.clone(),
+                failed,
+                outage: false,
+            });
+            Ok(())
+        })
+        .map_err(script_update_error)
     }
     fn allow(client: String, profile: String) -> Result<(), String> {
         if owner() != "page" {
@@ -541,81 +598,92 @@ impl ScriptGuest for Mock {
         if client.is_empty() || client.len() > 256 {
             return Err("invalid client identity".into());
         }
-        let mut d = load();
-        if !d.scripts.iter().any(|s| s.profile == profile) {
-            return Err("no installed role".into());
-        }
-        if !d
-            .allowed
-            .iter()
-            .any(|a| a.client == client && a.profile == profile)
-        {
-            d.allowed.push(Allowed { client, profile });
-            save(&d);
-        }
-        Ok(())
+        update(|d| {
+            if !d.scripts.iter().any(|s| s.profile == profile) {
+                return Err("no installed role".into());
+            }
+            if !d
+                .allowed
+                .iter()
+                .any(|a| a.client == client && a.profile == profile)
+            {
+                d.allowed.push(Allowed {
+                    client: client.clone(),
+                    profile: profile.clone(),
+                });
+            }
+            Ok(())
+        })
+        .map_err(script_update_error)
     }
     fn outage(profile: String, subject: String) -> Result<(), String> {
         if owner() != "page" {
             return Err("only the mock page scripts outages".into());
         }
-        let mut d = load();
-        if !d.scripts.iter().any(|s| s.profile == profile) {
-            return Err("no installed role".into());
-        }
         if subject.len() > 65536 {
             return Err("invalid subject size".into());
         }
-        d.scripts
-            .retain(|s| s.profile != profile || s.subject != subject);
-        d.scripts.push(Script {
-            profile,
-            subject,
-            answer: "[]".into(),
-            failed: false,
-            outage: true,
-        });
-        save(&d);
-        Ok(())
-    }
-    fn hold(profile: String, subject: String) -> Result<(), String> {
-        if owner() != "page" {
-            return Err("only the mock page holds scripts".into());
-        }
-        let mut d = load();
-        if !d.scripts.iter().any(|s| s.profile == profile) {
-            return Err("no installed role".into());
-        }
-        if subject.len() > 65536 {
-            return Err("invalid subject size".into());
-        }
-        if !d
-            .scripts
-            .iter()
-            .any(|s| s.profile == profile && s.subject == subject)
-        {
+        update(|d| {
+            if !d.scripts.iter().any(|s| s.profile == profile) {
+                return Err("no installed role".into());
+            }
+            d.scripts
+                .retain(|s| s.profile != profile || s.subject != subject);
             d.scripts.push(Script {
                 profile: profile.clone(),
                 subject: subject.clone(),
                 answer: "[]".into(),
                 failed: false,
-                outage: false,
+                outage: true,
             });
+            Ok(())
+        })
+        .map_err(script_update_error)
+    }
+    fn hold(profile: String, subject: String) -> Result<(), String> {
+        if owner() != "page" {
+            return Err("only the mock page holds scripts".into());
         }
-        if !held(&d, &profile, &subject) {
-            d.holds.push(Hold { profile, subject });
+        if subject.len() > 65536 {
+            return Err("invalid subject size".into());
         }
-        save(&d);
-        Ok(())
+        update(|d| {
+            if !d.scripts.iter().any(|s| s.profile == profile) {
+                return Err("no installed role".into());
+            }
+            if !d
+                .scripts
+                .iter()
+                .any(|s| s.profile == profile && s.subject == subject)
+            {
+                d.scripts.push(Script {
+                    profile: profile.clone(),
+                    subject: subject.clone(),
+                    answer: "[]".into(),
+                    failed: false,
+                    outage: false,
+                });
+            }
+            if !held(d, &profile, &subject) {
+                d.holds.push(Hold {
+                    profile: profile.clone(),
+                    subject: subject.clone(),
+                });
+            }
+            Ok(())
+        })
+        .map_err(script_update_error)
     }
     fn release(profile: String, subject: String) -> Result<(), String> {
         if owner() != "page" {
             return Err("only the mock page releases scripts".into());
         }
-        let mut d = load();
-        d.holds
-            .retain(|h| h.profile != profile || h.subject != subject);
-        save(&d);
+        update(|d| {
+            d.holds
+                .retain(|h| h.profile != profile || h.subject != subject);
+            Ok(())
+        })
+        .map_err(script_update_error)?;
         wake_holds();
         Ok(())
     }
@@ -623,10 +691,15 @@ impl ScriptGuest for Mock {
         if owner() != "page" {
             return Err("only the mock page clears scripts".into());
         }
-        for s in load().sessions {
-            close_live(&s.id);
+        let ids = update(|d| {
+            let ids = d.sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+            *d = Data::default();
+            Ok(ids)
+        })
+        .map_err(script_update_error)?;
+        for id in ids {
+            close_live(&id);
         }
-        save(&Data::default());
         wake_holds();
         Ok(())
     }
@@ -675,8 +748,9 @@ async fn attach_owner(session: String, after: u64, caps: String) -> Attachment {
                 if caller::cancelled() {
                     break;
                 }
-                if state::commit().is_err() {
-                    break;
+                match state::commit() {
+                    Ok(()) | Err(state::StateError::Conflict) => {}
+                    Err(_) => break,
                 }
                 let data = load();
                 let Some(record) = data.sessions.iter().find(|s| s.id == session) else {
@@ -725,7 +799,6 @@ impl Guest for Mock {
         profile: String,
         text: String,
     ) -> Result<RoleAnswer, RoleError> {
-        let mut d = load();
         let who = owner();
         if key.len() > 256 {
             return Err(RoleError::Refused(
@@ -738,84 +811,97 @@ impl Guest for Mock {
                 "serialized ACP text block exceeds 256 KiB".into(),
             ));
         }
-        if let Some(k) = kept(&d, &who, &key) {
-            return if k.call == "role-turn" {
-                match serde_json::from_str::<RoleKeptWire>(&k.value) {
-                    Ok(RoleKeptWire::Ok(v)) => Ok(RoleAnswer {
-                        session: v.session,
-                        turn: v.turn,
-                        answer: v.answer,
-                    }),
-                    Ok(RoleKeptWire::Err(error)) => Err(error.into_error()),
-                    Err(_) => Err(RoleError::Failed(
-                        "stored-result: unreadable key record".into(),
-                    )),
-                }
-            } else {
-                Err(RoleError::Refused(
-                    "key-used: key belongs to another call".into(),
-                ))
-            };
+        if let Some(replay) = role_replay(&load(), &who, &key) {
+            return replay;
         }
         if who == "host" {
             return Err(RoleError::NotAllowed(
                 "caller: host cannot request a role turn".into(),
             ));
         }
-        if !permitted(&d, &who, &profile) {
-            return Err(RoleError::NotAllowed(
-                "profile: caller is not pinned to this role".into(),
-            ));
-        }
-        let script = answer(&d, &profile, &text).map_err(|_| {
-            RoleError::Refused("script-missing: no installed answer for role and subject".into())
-        })?;
-        if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
-            return Err(RoleError::Unavailable(
-                "session-limit: 64 stored sessions per owner; delete a session to free a slot"
-                    .into(),
-            ));
-        }
-        if script.outage {
-            return Err(RoleError::Unavailable("backend: scripted outage".into()));
-        }
-        d.next += 1;
-        let id = format!("mock-{}", d.next);
-        let mut s = Session {
-            id: id.clone(),
-            owner: who.clone(),
-            profile: profile.clone(),
-            title: String::new(),
-            entries: vec![],
-            turn: String::new(),
-            updated: 0,
-        };
-        user_turn(&mut s, &text);
-        d.sessions.push(s);
-        let is_held = held(&d, &profile, &text);
-        if is_held {
-            d.pending.push(PendingRole {
+        let started = update(|d| {
+            if kept(d, &who, &key).is_some() {
+                return Ok(None);
+            }
+            if !permitted(d, &who, &profile) {
+                return Err(RoleError::NotAllowed(
+                    "profile: caller is not pinned to this role".into(),
+                ));
+            }
+            let script = answer(d, &profile, &text).map_err(|_| {
+                RoleError::Refused(
+                    "script-missing: no installed answer for role and subject".into(),
+                )
+            })?;
+            if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
+                return Err(RoleError::Unavailable(
+                    "session-limit: 64 stored sessions per owner; delete a session to free a slot"
+                        .into(),
+                ));
+            }
+            if script.outage {
+                return Err(RoleError::Unavailable("backend: scripted outage".into()));
+            }
+            d.next += 1;
+            let id = format!("mock-{}", d.next);
+            let mut s = Session {
                 id: id.clone(),
                 owner: who.clone(),
-                key: key.clone(),
-                beat_ms: {
-                    #[cfg(all(target_arch = "wasm32", not(test)))]
-                    {
-                        clock_ms()
-                    }
-                    #[cfg(any(test, not(target_arch = "wasm32")))]
-                    {
-                        0
-                    }
-                },
+                profile: profile.clone(),
+                title: String::new(),
+                entries: vec![],
+                turn: String::new(),
+                updated: 0,
+            };
+            user_turn(&mut s, &text);
+            d.sessions.push(s);
+            let is_held = held(d, &profile, &text);
+            if is_held {
+                d.pending.push(PendingRole {
+                    id: id.clone(),
+                    owner: who.clone(),
+                    key: key.clone(),
+                    beat_ms: {
+                        #[cfg(all(target_arch = "wasm32", not(test)))]
+                        {
+                            clock_ms()
+                        }
+                        #[cfg(any(test, not(target_arch = "wasm32")))]
+                        {
+                            0
+                        }
+                    },
+                });
+            }
+            Ok(Some((id, script, is_held)))
+        })
+        .map_err(|error| match error {
+            UpdateError::Change(error) => error,
+            UpdateError::Conflict => RoleError::Unavailable("state: retry limit".into()),
+            UpdateError::Refused => {
+                RoleError::Unavailable("state: could not commit pending turn".into())
+            }
+        })?;
+        let Some((id, script, is_held)) = started else {
+            return role_replay(&load(), &who, &key).unwrap_or_else(|| {
+                Err(RoleError::Failed(
+                    "stored-result: missing key record".into(),
+                ))
             });
-            #[cfg(all(target_arch = "wasm32", not(test)))]
-            timers::after(&id, 1_000)
-                .map_err(|e| RoleError::Unavailable(format!("timer: {e:?}")))?;
+        };
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if is_held {
+            if let Err(error) = timers::after(&id, 1_000) {
+                // The timer is armed only after the state commit. If arming is
+                // refused, remove that pending session so it consumes no slot.
+                let _ = update(|d| {
+                    d.pending.retain(|pending| pending.id != id);
+                    d.sessions.retain(|session| session.id != id);
+                    Ok::<_, ()>(())
+                });
+                return Err(RoleError::Unavailable(format!("timer: {error:?}")));
+            }
         }
-        save(&d);
-        state::commit()
-            .map_err(|_| RoleError::Unavailable("state: could not commit pending turn".into()))?;
         let mut guard = RoleCancel {
             id: id.clone(),
             #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -867,27 +953,28 @@ impl Guest for Mock {
         if is_held {
             loop {
                 monotonic_clock::wait_for(100_000_000).await;
-                if state::commit().is_err() {
-                    return Err(RoleError::Failed(
-                        "cancelled: caller dropped role turn".into(),
-                    ));
-                }
-                let mut d = load();
-                if !held(&d, &profile, &text) {
+                let waiting = update(|d| {
+                    if !held(d, &profile, &text) {
+                        return Ok(false);
+                    }
+                    let Some(p) = d.pending.iter_mut().find(|p| p.id == id) else {
+                        return Err(deleted_role_failure(d, &who, &key, &id).unwrap_or_else(
+                            || RoleError::Failed("cancelled: pending role expired".into()),
+                        ));
+                    };
+                    p.beat_ms = clock_ms();
+                    Ok(true)
+                })
+                .map_err(|error| match error {
+                    UpdateError::Change(error) => error,
+                    UpdateError::Conflict => RoleError::Unavailable("state: retry limit".into()),
+                    UpdateError::Refused => {
+                        RoleError::Failed("cancelled: caller dropped role turn".into())
+                    }
+                })?;
+                if !waiting {
                     break;
                 }
-                let Some(p) = d.pending.iter_mut().find(|p| p.id == id) else {
-                    return Err(
-                        deleted_role_failure(&d, &who, &key, &id).unwrap_or_else(|| {
-                            RoleError::Failed("cancelled: pending role expired".into())
-                        }),
-                    );
-                };
-                p.beat_ms = clock_ms();
-                save(&d);
-                // A concurrent script release can conflict on the fixture's
-                // single state key. The next tick rereads the new snapshot.
-                let _ = state::commit();
             }
         }
         if caller::cancelled() {
@@ -895,16 +982,6 @@ impl Guest for Mock {
                 "cancelled: caller dropped role turn".into(),
             ));
         }
-        let mut d = load();
-        let s = match get_mut(&mut d, &id) {
-            Ok(s) => s,
-            Err(_) => {
-                return Err(deleted_role_failure(&d, &who, &key, &id)
-                    .unwrap_or_else(|| RoleError::Failed("session: pending turn missing".into())));
-            }
-        };
-        let before = s.entries.len();
-        run(s, &script);
         let content: serde_json::Value = serde_json::from_str(&script.answer)
             .map_err(|_| RoleError::Unreadable("answer-json: invalid content".into()))?;
         let answer = content
@@ -939,24 +1016,61 @@ impl Guest for Mock {
             }),
             Err(error) => RoleKeptWire::Err(RoleFailureWire::from_error(error)),
         };
-        d.keys.push(Kept {
-            owner: who,
-            key,
-            call: "role-turn".into(),
-            session: Some(id.clone()),
-            value: serde_json::to_string(&stored).unwrap(),
-        });
+        let value = serde_json::to_string(&stored).unwrap();
+        let entries = update(|d| {
+            if kept(d, &who, &key)
+                .is_some_and(|k| k.call == "role-turn" && k.session.as_deref() == Some(&id))
+            {
+                return Ok(Vec::new());
+            }
+            let s = match get_mut(d, &id) {
+                Ok(s) => s,
+                Err(_) => {
+                    return Err(deleted_role_failure(d, &who, &key, &id).unwrap_or_else(|| {
+                        RoleError::Failed("session: pending turn missing".into())
+                    }));
+                }
+            };
+            let before = s.entries.len();
+            run(s, &script);
+            let entries = s.entries[before..].to_vec();
+            d.keys.push(Kept {
+                owner: who.clone(),
+                key: key.clone(),
+                call: "role-turn".into(),
+                session: Some(id.clone()),
+                value: value.clone(),
+            });
+            if is_held {
+                d.pending.retain(|p| p.id != id);
+            }
+            Ok(entries)
+        })
+        .map_err(|error| match error {
+            UpdateError::Change(error) => error,
+            UpdateError::Conflict => RoleError::Unavailable("state: retry limit".into()),
+            UpdateError::Refused => RoleError::Unavailable("state: commit refused".into()),
+        })?;
+        #[cfg(all(target_arch = "wasm32", not(test)))]
         if is_held {
-            d.pending.retain(|p| p.id != id);
-            #[cfg(all(target_arch = "wasm32", not(test)))]
             let _ = timers::cancel(&id);
         }
-        save(&d);
-        emit_live(
-            &id,
-            &d.sessions.iter().find(|s| s.id == id).unwrap().entries[before..],
-        );
+        emit_live(&id, &entries);
         guard.active = false;
+        if entries.is_empty() {
+            if let Some(k) = kept(&load(), &who, &key) {
+                if let Ok(saved) = serde_json::from_str::<RoleKeptWire>(&k.value) {
+                    return match saved {
+                        RoleKeptWire::Ok(v) => Ok(RoleAnswer {
+                            session: v.session,
+                            turn: v.turn,
+                            answer: v.answer,
+                        }),
+                        RoleKeptWire::Err(error) => Err(error.into_error()),
+                    };
+                }
+            }
+        }
         result
     }
     async fn profiles() -> Vec<ProfileInfo> {
@@ -998,57 +1112,58 @@ impl Guest for Mock {
         overlay: String,
         input: String,
     ) -> Result<String, Error> {
-        let mut d = load();
         let who = owner();
         if key.len() > 256 {
             return Err(Error::TooLarge(256));
         }
-        if let Some(k) = kept(&d, &who, &key) {
-            return if k.call == "start" {
-                Ok(k.value.clone())
-            } else {
-                Err(key_used())
+        update(|d| {
+            if let Some(k) = kept(d, &who, &key) {
+                return if k.call == "start" {
+                    Ok(k.value.clone())
+                } else {
+                    Err(key_used())
+                };
+            }
+            if input.len() > 262144 {
+                return Err(Error::TooLarge(262144));
+            }
+            if serde_json::from_str::<serde_json::Value>(&overlay).is_err() {
+                return Err(refusal("overlay", "invalid JSON"));
+            }
+            if !permitted(d, &who, &profile) {
+                return Err(refusal("profile", "caller is not pinned to this role"));
+            }
+            let script = answer(d, &profile, &input)?;
+            if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
+                return Err(Error::Quota);
+            }
+            if script.outage {
+                return Err(Error::Backend("backend: scripted outage".into()));
+            }
+            d.next += 1;
+            let id = format!("mock-{}", d.next);
+            let mut s = Session {
+                id: id.clone(),
+                owner: who.clone(),
+                profile: profile.clone(),
+                title: String::new(),
+                entries: vec![],
+                turn: String::new(),
+                updated: 0,
             };
-        }
-        if input.len() > 262144 {
-            return Err(Error::TooLarge(262144));
-        }
-        if serde_json::from_str::<serde_json::Value>(&overlay).is_err() {
-            return Err(refusal("overlay", "invalid JSON"));
-        }
-        if !permitted(&d, &who, &profile) {
-            return Err(refusal("profile", "caller is not pinned to this role"));
-        }
-        let script = answer(&d, &profile, &input)?;
-        if d.sessions.iter().filter(|s| s.owner == who).count() >= 64 {
-            return Err(Error::Quota);
-        }
-        if script.outage {
-            return Err(Error::Backend("backend: scripted outage".into()));
-        }
-        d.next += 1;
-        let id = format!("mock-{}", d.next);
-        let mut s = Session {
-            id: id.clone(),
-            owner: who,
-            profile,
-            title: String::new(),
-            entries: vec![],
-            turn: String::new(),
-            updated: 0,
-        };
-        user_turn(&mut s, &input);
-        run(&mut s, &script);
-        d.sessions.push(s);
-        d.keys.push(Kept {
-            owner: owner(),
-            key,
-            call: "start".into(),
-            session: None,
-            value: id.clone(),
-        });
-        save(&d);
-        Ok(id)
+            user_turn(&mut s, &input);
+            run(&mut s, &script);
+            d.sessions.push(s);
+            d.keys.push(Kept {
+                owner: who.clone(),
+                key: key.clone(),
+                call: "start".into(),
+                session: None,
+                value: id.clone(),
+            });
+            Ok(id)
+        })
+        .map_err(session_update_error)
     }
     async fn start_in_folder(
         _key: String,
@@ -1081,48 +1196,54 @@ impl Guest for Mock {
         page(get(&d, &session)?, after, before, max)
     }
     async fn say(session: String, key: String, input: String) -> Result<u64, Error> {
-        let mut d = load();
         let who = owner();
         if key.len() > 256 {
             return Err(Error::TooLarge(256));
         }
-        if let Some(k) = kept(&d, &who, &key) {
-            if k.call != "say" {
-                return Err(key_used());
-            }
-            if let Some(record) = d.sessions.iter().find(|s| s.id == session) {
-                if record.owner != who {
-                    return Err(Error::NotOwner);
+        let (n, entries) = update(|d| {
+            if let Some(k) = kept(d, &who, &key) {
+                if k.call != "say" {
+                    return Err(key_used());
                 }
+                if let Some(record) = d.sessions.iter().find(|s| s.id == session) {
+                    if record.owner != who {
+                        return Err(Error::NotOwner);
+                    }
+                }
+                if k.session.as_deref() != Some(&session) {
+                    return Err(refusal("key", "this key was used for another session"));
+                }
+                return k
+                    .value
+                    .parse()
+                    .map(|n| (n, Vec::new()))
+                    .map_err(|_| key_used());
             }
-            if k.session.as_deref() != Some(&session) {
-                return Err(refusal("key", "this key was used for another session"));
+            if input.len() > 262144 {
+                return Err(Error::TooLarge(262144));
             }
-            return k.value.parse().map_err(|_| key_used());
-        }
-        if input.len() > 262144 {
-            return Err(Error::TooLarge(262144));
-        }
-        let profile = get(&d, &session)?.profile.clone();
-        let script = answer(&d, &profile, &input)?;
-        if script.outage {
-            return Err(Error::Backend("backend: scripted outage".into()));
-        }
-        let s = get_mut(&mut d, &session)?;
-        let before = s.entries.len();
-        user_turn(s, &input);
-        let n = before as u64 + 1;
-        run(s, &script);
-        d.keys.push(Kept {
-            owner: who,
-            key,
-            call: "say".into(),
-            session: Some(session.clone()),
-            value: n.to_string(),
-        });
-        save(&d);
-        let s = d.sessions.iter().find(|s| s.id == session).unwrap();
-        emit_live(&session, &s.entries[before..]);
+            let profile = get_for(d, &session, &who)?.profile.clone();
+            let script = answer(d, &profile, &input)?;
+            if script.outage {
+                return Err(Error::Backend("backend: scripted outage".into()));
+            }
+            let s = get_mut(d, &session)?;
+            let before = s.entries.len();
+            user_turn(s, &input);
+            let n = before as u64 + 1;
+            run(s, &script);
+            let entries = s.entries[before..].to_vec();
+            d.keys.push(Kept {
+                owner: who.clone(),
+                key: key.clone(),
+                call: "say".into(),
+                session: Some(session.clone()),
+                value: n.to_string(),
+            });
+            Ok((n, entries))
+        })
+        .map_err(session_update_error)?;
+        emit_live(&session, &entries);
         Ok(n)
     }
     async fn answer(
@@ -1164,33 +1285,42 @@ impl Guest for Mock {
             .collect())
     }
     async fn rename(session: String, title: String) -> Result<(), Error> {
-        let mut d = load();
-        get_mut(&mut d, &session)?.title = title;
-        save(&d);
-        Ok(())
+        update(|d| {
+            get_mut(d, &session)?.title = title.clone();
+            Ok(())
+        })
+        .map_err(session_update_error)
     }
     async fn delete(session: String) -> Result<(), Error> {
-        let mut d = load();
-        get(&d, &session)?;
-        if let Some(pos) = d.pending.iter().position(|p| p.id == session) {
-            let pending = d.pending.remove(pos);
-            if kept(&d, &pending.owner, &pending.key).is_none() {
-                d.keys.push(Kept {
-                    owner: pending.owner,
-                    key: pending.key,
-                    call: "role-turn".into(),
-                    session: Some(session.clone()),
-                    value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
-                        "deleted: owner deleted the running role session".into(),
-                    )))
-                    .unwrap(),
-                });
+        let pending = update(|d| {
+            get(d, &session)?;
+            let mut pending = false;
+            if let Some(pos) = d.pending.iter().position(|p| p.id == session) {
+                let role = d.pending.remove(pos);
+                pending = true;
+                if kept(d, &role.owner, &role.key).is_none() {
+                    d.keys.push(Kept {
+                        owner: role.owner,
+                        key: role.key,
+                        call: "role-turn".into(),
+                        session: Some(session.clone()),
+                        value: serde_json::to_string(&RoleKeptWire::Err(RoleFailureWire::Failed(
+                            "deleted: owner deleted the running role session".into(),
+                        )))
+                        .unwrap(),
+                    });
+                }
             }
-            #[cfg(all(target_arch = "wasm32", not(test)))]
+            d.sessions.retain(|s| s.id != session);
+            Ok(pending)
+        })
+        .map_err(session_update_error)?;
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        if pending {
             let _ = timers::cancel(&session);
         }
-        d.sessions.retain(|s| s.id != session);
-        save(&d);
+        #[cfg(any(test, not(target_arch = "wasm32")))]
+        let _ = pending;
         close_live(&session);
         Ok(())
     }
@@ -1329,11 +1459,15 @@ mod fake {
     thread_local! {
         static WHO: RefCell<String> = RefCell::new("page".into());
         static KV: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+        static BEFORE_PUT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+        static CONFLICTS: RefCell<usize> = const { RefCell::new(0) };
         static FAIL_COMMIT: RefCell<bool> = const { RefCell::new(false) };
     }
     pub fn reset() {
         WHO.with(|x| *x.borrow_mut() = "page".into());
         KV.with(|x| x.borrow_mut().clear());
+        BEFORE_PUT.with(|x| *x.borrow_mut() = None);
+        CONFLICTS.with(|x| *x.borrow_mut() = 0);
         FAIL_COMMIT.with(|x| *x.borrow_mut() = false);
     }
     pub fn who(value: &str) {
@@ -1341,6 +1475,9 @@ mod fake {
     }
     pub fn fail_commit() {
         FAIL_COMMIT.with(|x| *x.borrow_mut() = true);
+    }
+    pub fn conflicts(count: usize) {
+        CONFLICTS.with(|x| *x.borrow_mut() = count);
     }
     pub mod caller {
         pub fn identity() -> Result<String, ()> {
@@ -1354,18 +1491,51 @@ mod fake {
         }
     }
     pub mod state {
+        #[derive(Debug)]
+        pub enum StateError {
+            Conflict,
+            Refused,
+        }
         pub fn get(key: &str) -> Result<Option<Vec<u8>>, ()> {
             Ok(super::KV.with(|x| x.borrow().get(key).cloned()))
         }
         pub fn put(key: &str, value: &[u8]) -> Result<(), ()> {
             super::KV.with(|x| {
+                super::BEFORE_PUT.with(|before| {
+                    if before.borrow().is_none() {
+                        *before.borrow_mut() = x.borrow().get(key).cloned();
+                    }
+                });
                 x.borrow_mut().insert(key.into(), value.to_vec());
             });
             Ok(())
         }
-        pub fn commit() -> Result<(), ()> {
+        pub fn commit() -> Result<(), StateError> {
+            let conflict = super::CONFLICTS.with(|x| {
+                let mut count = x.borrow_mut();
+                if *count == 0 {
+                    false
+                } else {
+                    *count -= 1;
+                    true
+                }
+            });
+            if conflict {
+                super::BEFORE_PUT.with(|before| {
+                    let old = before.borrow_mut().take();
+                    super::KV.with(|kv| {
+                        if let Some(old) = old {
+                            kv.borrow_mut().insert("mock".into(), old);
+                        } else {
+                            kv.borrow_mut().remove("mock");
+                        }
+                    });
+                });
+                return Err(StateError::Conflict);
+            }
+            super::BEFORE_PUT.with(|x| *x.borrow_mut() = None);
             if super::FAIL_COMMIT.with(|x| *x.borrow()) {
-                Err(())
+                Err(StateError::Refused)
             } else {
                 Ok(())
             }
@@ -1376,6 +1546,31 @@ mod fake {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    #[test]
+    fn s638_ac1_conflict_reloads_and_reapplies_once() {
+        fake::reset();
+        fake::conflicts(2);
+        let next = update(|d| {
+            d.next += 1;
+            Ok::<_, ()>(d.next)
+        })
+        .unwrap();
+        assert_eq!(next, 1);
+        assert_eq!(load().next, 1);
+    }
+    #[test]
+    fn s638_ac3_conflict_retry_is_bounded() {
+        fake::reset();
+        fake::conflicts(8);
+        assert!(matches!(
+            update(|d| {
+                d.next += 1;
+                Ok::<_, ()>(d.next)
+            }),
+            Err(UpdateError::Conflict)
+        ));
+        assert_eq!(load().next, 0);
+    }
     #[test]
     fn s591_p3_1_role_turn_bounds_the_serialized_acp_text_block() {
         fake::reset();
