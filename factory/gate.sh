@@ -82,6 +82,8 @@ if [ -f mock/logic/Cargo.toml ]; then
     fi
     echo "gate: mock Watane contract"
     (cd mock && watane-dev test --json)
+    echo "gate: S638 simultaneous served mock role turns"
+    python3 tests/role_mock.py
   else
     echo "gate: mock Watane contract skipped (watane-dev missing)"
   fi
