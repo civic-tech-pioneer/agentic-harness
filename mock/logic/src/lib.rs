@@ -888,6 +888,11 @@ impl Guest for Mock {
                         }
                     },
                 });
+                // HOST-S-53: the timer commits or rolls back with this pending
+                // record; a conflicted attempt drops its own timer.
+                #[cfg(all(target_arch = "wasm32", not(test)))]
+                timers::after(&id, 1_000)
+                    .map_err(|error| RoleError::Unavailable(format!("timer: {error:?}")))?;
             }
             Ok((Some((id, script, is_held)), true))
         })
@@ -905,25 +910,6 @@ impl Guest for Mock {
                 ))
             });
         };
-        #[cfg(all(target_arch = "wasm32", not(test)))]
-        if is_held {
-            // The host timer is an effect: arm it once, after the retried
-            // state mutation, and commit its registration before awaiting.
-            let armed = timers::after(&id, 1_000)
-                .map_err(|error| RoleError::Unavailable(format!("timer: {error:?}")))
-                .and_then(|_| {
-                    state::commit()
-                        .map_err(|error| RoleError::Unavailable(format!("timer commit: {error:?}")))
-                });
-            if let Err(error) = armed {
-                let _ = update(|d| {
-                    d.pending.retain(|pending| pending.id != id);
-                    d.sessions.retain(|session| session.id != id);
-                    Ok::<_, ()>(())
-                });
-                return Err(error);
-            }
-        }
         let mut guard = RoleCancel {
             id: id.clone(),
             #[cfg(any(test, not(target_arch = "wasm32")))]
