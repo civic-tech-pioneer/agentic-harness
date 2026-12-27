@@ -28,6 +28,17 @@ A's backend is pure watane; its console part (TECHNICAL 17) is this repository's
 
 ## In flight
 
+### S638: the agent mock keeps both of two role turns that end together (#228)
+Upkeep, outside the cap: ranking's `main` is red on it (civic-tech-pioneer/ranking#176, four of ten runs) and every slice there meets it. Sketched 2026-12-27 by Deputy Scissors. Builder Codex, reviewer Claude. The adversary does not run: a test fixture, no boundary.
+Outcomes:
+1. Two held role turns released at the same moment both answer their caller, on the served mock; the same for a turn that ends while a script is installed, held or released. A turn is recorded once, and a replay with its key gives the same answer. Today the second save of the one state key `mock` conflicts and the host refuses the whole call with 409.
+2. No answer, refusal or limit of the mock changes otherwise. The other places in the mock that save after a wait or without a commit are read and named in the PR; those with the same gap are fixed the same way, with one helper.
+3. The PR says what the real kernel does when two role turns of one owner end together, shown by a test that exists or a new one on the scripted backend. If it loses one too, say so with the proof and change nothing there: that is its own slice.
+- Touches: `mock/logic/src/`, `tests/role_mock.py` or a file beside it. Not the kernel, the providers or `wit/`.
+- Constraints: a bounded retry that reads the state again and applies the change again, never a blind write; no retry in a test. A test that fails on main at least twice in ten runs and passes twenty in a row after the fix, in the gate if it takes under 30 seconds. ranking, attitudes, triage and rating pin this mock by commit: say in the PR body which commit they can take.
+- PR body: `Fixes #228`.
+
+
 ### S598: the kernel hands the mod that started a session the identity the host shows that session's tools (Initiative part: context-editor / A3)
 Main line. Sketched 2026-12-19 by Deputy Scissors; W2 (watane S596) merged at 8a8a4c58 the same hour. Builder Codex, reviewer Claude. The adversary runs: it carries a session's identity across the session-privacy fence (V5 "A session is private to the client that started it"; design/TECHNICAL 14). No spec-check of its own: the decompose rounds (agentic-harness r1, watane r2) read the owning sections, and outcome 4 is the spec edit.
 Ledger: https://github.com/civic-tech-pioneer/watane-mods/blob/main/initiatives/context-editor.md. Part A3, verbatim:
